@@ -54,11 +54,19 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
         $<$<COMPILE_LANGUAGE:C,CXX>:-O3>
         $<$<COMPILE_LANGUAGE:C,CXX>:-ffunction-sections>
         $<$<COMPILE_LANGUAGE:C,CXX>:-fdata-sections>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-fstack-protector-strong>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wformat>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-Wformat-security>
     )
+    if(NOT APPLE)
+        add_compile_definitions(_FORTIFY_SOURCE=2)
+    endif()
     if(APPLE)
         add_link_options(LINKER:-dead_strip)
+    elseif(WIN32)
+        add_link_options(LINKER:--gc-sections LINKER:--nxcompat LINKER:--dynamicbase)
     else()
-        add_link_options(LINKER:--gc-sections)
+        add_link_options(LINKER:--gc-sections -Wl,-z,relro,-z,now,-z,noexecstack)
     endif()
 endif()
 

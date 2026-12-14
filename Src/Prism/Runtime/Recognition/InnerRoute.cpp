@@ -152,10 +152,22 @@ namespace Prism::Recognition
                     co_return co_await Admission.Reject(Prism::Fault::Failure{Prism::Fault::Code::IoError});
                 }
                 auto PendingReadFailure = Prism::Fault::Failure{};
-                constexpr std::size_t ReadWindow = 4096U;
+                constexpr std::size_t ReadWindow = ProbeBuf::InlineCapacity;
                 for (;;)
                 {
-                    const auto Snapshot = Buffer.Snapshot();
+                    if (Buffer.Empty())
+                    {
+                        const auto Fill = co_await Buffer.ReadSomeWithTerminal(*Input.Inbound, ReadWindow);
+                        if (Fill.Added == 0U)
+                        {
+                            co_return co_await Admission.Reject(FailureFromFill(Fill));
+                        }
+                        if (Fill.Status != RecognitionStatus::Accepted)
+                        {
+                            PendingReadFailure = FailureFromFill(Fill);
+                        }
+                    }
+                    const auto Snapshot = ProbeSnapshot::FromBorrowed(Buffer.Data());
                     const auto Inspection = co_await InspectCandidates(Snapshot);
                     const auto WinnerResult = SelectWinner(Inspection.Accepted);
                     if (!WinnerResult)

@@ -13,12 +13,12 @@ export type IngressRowPresentation = Readonly<{
     Binding: string;
 }>;
 
-/** @brief 每种传输仅首条配置行代表当前 listener 的运行态快照。 */
+/** @brief TCP 逐个 listener 上报；UDP 与 QUIC 分别只有首条配置行带运行状态。 */
 export function PresentIngressRows(Rows: readonly IngressRecord[]): readonly IngressRuntimeRow[] {
     const SeenTransports = new Set<string>();
     return Rows.map(Value => {
         const Transport = Value.Transport.toLowerCase();
-        const HasRuntimeState = !SeenTransports.has(Transport);
+        const HasRuntimeState = Transport === 'tcp' || !SeenTransports.has(Transport);
         SeenTransports.add(Transport);
         return { Value, HasRuntimeState };
     });
@@ -48,4 +48,43 @@ function BindingOf(Row: IngressRecord, HasRuntimeState: boolean): string {
         : HasRuntimeState
           ? '当前无绑定地址'
           : '绑定状态未单独采集';
+}
+
+/** 服务端在地址末尾追加端口，实际绑定可能与配置的动态端口不同。 */
+export function PortNumber(Row: IngressRecord): string {
+    return /:(\d+)$/.exec(Row.BoundAddress ?? Row.ConfiguredAddress)?.[1] ?? '';
+}
+
+/** 监听清单只有协议类型，没有配置身份。重复声明不重复计入同一个监听项。 */
+export function ListenersByType(Rows: readonly IngressRecord[]) {
+    return GroupListeners(PresentIngressRows(Rows));
+}
+
+/** 先标记运行态再筛选，避免把第二条 UDP 配置当作运行态首项。 */
+export function GroupListeners(Rows: readonly IngressRuntimeRow[]) {
+    const MapByType = new Map<string, IngressRuntimeRow[]>();
+    for (const Row of Rows) {
+        for (const Name of new Set(Row.Value.Protocols.map(Value => Value.toLowerCase()))) {
+            if (!Name) continue;
+            const Current = MapByType.get(Name);
+            if (Current) Current.push(Row);
+            else MapByType.set(Name, [Row]);
+        }
+    }
+    return MapByType;
+}
+
+/** 最近的有效样本仅用于说明覆盖情况，不回填当前读数。 */
+export function PortPeaks(Points: readonly Readonly<{ Time: number; Up: number | null; Down: number | null }>[]) {
+    let Up: number | null = null;
+    let Down: number | null = null;
+    let Last: number | null = null;
+    let Missing = false;
+    for (const Point of Points) {
+        if (Point.Up !== null) Up = Up === null ? Point.Up : Math.max(Up, Point.Up);
+        if (Point.Down !== null) Down = Down === null ? Point.Down : Math.max(Down, Point.Down);
+        if (Point.Up !== null || Point.Down !== null) Last = Point.Time;
+        if (Point.Up === null || Point.Down === null) Missing = true;
+    }
+    return { Up, Down, Last, Missing };
 }

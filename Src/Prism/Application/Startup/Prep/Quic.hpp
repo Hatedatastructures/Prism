@@ -65,6 +65,7 @@ namespace Prism::Application::Startup::QuicServices
             Prism::Boundary::QuicRegistry::Options{.OnEvent = std::move(Events),
                 .AdmissionBudget = Runtime->QuicPacketGateway->AdmissionBudget(),
                 .Classifier = Runtime->DatagramClassifier,
-                .Executor = Runtime->DatagramListener->SharedSocket()->get_executor()});
+                .Executor = Runtime->DatagramListener->SharedSocket()->get_executor(),
+                .Ingress = Runtime->IngressGuard});
     }
 } // namespace Prism::Application::Startup::QuicServices

@@ -78,6 +78,8 @@ namespace Prism::Application::CommandOperationOwner
         Net::awaitable<ShutdownOutcome> Operation;
         /** @brief 命令目标的 generation；零值表示提交时读取当前快照。 */
         Prism::GenerationId ResultGeneration{};
+        /** @brief 向受理和终态事件传递的进程操作种类。 */
+        Prism::Statistics::ProcessAction Action{Prism::Statistics::ProcessAction::None};
     };
 
     /** @brief 保活真实完成所需应用、Router、executor 和目标身份直到终态提交结束。 */
@@ -129,7 +131,7 @@ namespace Prism::Application::CommandOperationOwner
             }
         }
         return Prism::Application::OperationsEventProducer::Identity{Request.State->Process->Id(), Generation,
-            Request.Completion.Id(), Request.Correlation, Request.Target};
+            Request.Completion.Id(), Request.Correlation, Request.Target, Request.Action};
     }
 
     /**

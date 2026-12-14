@@ -1,6 +1,10 @@
 /** @file AssociationFactory.cpp @brief 独占双地址族 socket 的持久 UDP 出站 owner。 */
 #ifdef _WIN32
 #include <winsock2.h>
+#include <mswsock.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #endif
 
 #include <Prism/Network/Dns/Resolver.hpp>
@@ -21,6 +25,7 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/system_error.hpp>
 
+#include <array>
 #include <cassert>
 #include <cerrno>
 #include <chrono>
@@ -43,7 +48,37 @@ namespace Prism::Network
     namespace
     {
         constexpr std::size_t MaxPeers = 4096;
-        constexpr std::size_t MaxReadyReceiveBurst = 8;
+        constexpr std::size_t MaxReadyReceiveBurst = 32;
+
+        auto ConfigureAssociationSocket(Net::ip::udp::socket& Socket) noexcept
+            -> void
+        {
+#ifdef _WIN32
+            BOOL NewBehavior = FALSE;
+            DWORD Returned = 0;
+            (void)::WSAIoctl(static_cast<SOCKET>(Socket.native_handle()), SIO_UDP_CONNRESET, &NewBehavior,
+                sizeof(NewBehavior), nullptr, 0, &Returned, nullptr, nullptr);
+#endif
+            constexpr std::array<int, 3> Candidates{1024 * 1024, 512 * 1024, 256 * 1024};
+            for (const auto Bytes : Candidates)
+            {
+                boost::system::error_code Ignored;
+                Socket.set_option(Net::socket_base::receive_buffer_size(Bytes), Ignored);
+                if (!Ignored)
+                {
+                    break;
+                }
+            }
+            for (const auto Bytes : Candidates)
+            {
+                boost::system::error_code Ignored;
+                Socket.set_option(Net::socket_base::send_buffer_size(Bytes), Ignored);
+                if (!Ignored)
+                {
+                    break;
+                }
+            }
+        }
 
         [[nodiscard]] auto CurrentFailure() noexcept
             -> Prism::Fault::Failure
@@ -139,6 +174,24 @@ namespace Prism::Network
         {
             if (Lane.UnknownClose.Failed())
                 return Lane.UnknownClose;
+#ifdef _WIN32
+            if (Lane.Socket.is_open())
+            {
+                boost::system::error_code Error;
+                Lane.Socket.close(Error);
+                Lane.Ready = false;
+                if (Error)
+                    return Prism::Fault::FromNative(static_cast<std::error_code>(Error));
+            }
+            if (!Lane.Native)
+                return {};
+            if (::closesocket(*Lane.Native) != 0)
+            {
+                const auto Error =
+                    boost::system::error_code(::WSAGetLastError(), boost::system::system_category());
+                return Prism::Fault::FromNative(static_cast<std::error_code>(Error));
+            }
+#else
             if (Lane.Socket.is_open())
             {
                 boost::system::error_code Error;
@@ -150,14 +203,6 @@ namespace Prism::Network
             }
             if (!Lane.Native)
                 return {};
-#ifdef _WIN32
-            if (::closesocket(*Lane.Native) != 0)
-            {
-                const auto Error =
-                    boost::system::error_code(::WSAGetLastError(), boost::system::system_category());
-                return Prism::Fault::FromNative(static_cast<std::error_code>(Error));
-            }
-#else
             if (::close(*Lane.Native) != 0)
             {
                 Lane.UnknownClose = Prism::Fault::FromNative(std::error_code(errno, std::generic_category()));
@@ -193,6 +238,7 @@ namespace Prism::Network
             if (!Error)
             {
                 Lane.Socket.non_blocking(true, Error);
+                ConfigureAssociationSocket(Lane.Socket);
             }
             if (!Error)
                 Lane.Socket.bind(Net::ip::udp::endpoint(Protocol, 0), Error);
@@ -215,9 +261,9 @@ namespace Prism::Network
         struct AssociationState final
         {
             AssociationState(Net::any_io_executor ExecutorValue,
-                Prism::Contract::DatagramAssociationLimits Value)
-                : Executor(std::move(ExecutorValue)), Limits(Value), V4(Executor), V6(Executor),
-                  Wake(Executor)
+                Prism::Contract::DatagramAssociationLimits Value, const OutboundPolicy PolicyValue)
+                : Executor(std::move(ExecutorValue)), Limits(Value), Policy(PolicyValue), V4(Executor),
+                  V6(Executor), Wake(Executor)
             {
             }
 
@@ -294,6 +340,7 @@ namespace Prism::Network
 
             const Net::any_io_executor Executor;
             const Prism::Contract::DatagramAssociationLimits Limits;
+            const OutboundPolicy Policy;
             DatagramLane V4;
             DatagramLane V6;
             Net::steady_timer Wake;
@@ -561,6 +608,36 @@ namespace Prism::Network
             return Error == Net::error::would_block || Error == Net::error::try_again;
         }
 
+        struct LaneReadResult final
+        {
+            std::size_t Bytes{0U};
+            boost::system::error_code Error{};
+        };
+
+        [[nodiscard]] auto WaitAndReadLane(auto& Lane, std::span<std::uint8_t> Scratch,
+            Net::ip::udp::endpoint& Source)
+            -> Net::awaitable<LaneReadResult>
+        {
+            Lane.ReadyReceiveBurst = 0;
+            LaneReadResult Output{};
+#ifdef _WIN32
+            // Windows 上直接走原生 IOCP async_receive_from，避开 async_wait 触发的 select_reactor 64-FD 线程。
+            Output.Bytes = co_await Lane.Socket.async_receive_from(
+                Net::buffer(Scratch.data(), Prism::Contract::DatagramAssoc::ReceiveBufferBytes), Source,
+                Net::redirect_error(Net::use_awaitable, Output.Error));
+#else
+            co_await Lane.Socket.async_wait(Net::socket_base::wait_read,
+                Net::redirect_error(Net::use_awaitable, Output.Error));
+            if (!Output.Error)
+            {
+                Output.Bytes = Lane.Socket.receive_from(
+                    Net::buffer(Scratch.data(), Prism::Contract::DatagramAssoc::ReceiveBufferBytes), Source,
+                    0, Output.Error);
+            }
+#endif
+            co_return Output;
+        }
+
         [[nodiscard]] auto ReceivePacketOwned(Operation Reservation, const bool IsV6,
             std::span<std::uint8_t> Scratch)
             -> Net::awaitable<Prism::Contract::DatagramPacketResult>
@@ -590,41 +667,34 @@ namespace Prism::Network
                             Result.Failure = {Prism::Fault::Code::Canceled};
                             break;
                         }
-
-                        boost::system::error_code Error;
+                        LaneReadResult Read{};
                         if (WaitForReady)
                         {
-                            Lane.ReadyReceiveBurst = 0;
-                            co_await Lane.Socket.async_wait(Net::socket_base::wait_read,
-                                Net::redirect_error(Net::use_awaitable, Error));
-                            if (Error)
-                            {
-                                Result.Failure = FromDatagramError(Error);
-                                break;
-                            }
-                            if (IsCanceled(State, Cancellation))
-                            {
-                                Result.Failure = {Prism::Fault::Code::Canceled};
-                                break;
-                            }
+                            Read = co_await WaitAndReadLane(Lane, Scratch, Result.Source);
+#ifdef _WIN32
+                            if (!Read.Error)
+                                WaitForReady = false;
+#endif
                         }
-
-                        const auto Received = Lane.Socket.receive_from(
-                            Net::buffer(Scratch.data(), Prism::Contract::DatagramAssoc::ReceiveBufferBytes),
-                            Result.Source, 0, Error);
-                        if (Error)
+                        else
+                        {
+                            Read.Bytes = Lane.Socket.receive_from(
+                                Net::buffer(Scratch.data(), Prism::Contract::DatagramAssoc::ReceiveBufferBytes),
+                                Result.Source, 0, Read.Error);
+                        }
+                        if (Read.Error)
                         {
                             if (IsCanceled(State, Cancellation))
                             {
                                 Result.Failure = {Prism::Fault::Code::Canceled};
                                 break;
                             }
-                            if (IsWouldBlock(Error))
+                            if (IsWouldBlock(Read.Error))
                             {
                                 WaitForReady = true;
                                 continue;
                             }
-                            Result.Failure = FromDatagramError(Error);
+                            Result.Failure = FromDatagramError(Read.Error);
                             break;
                         }
                         if (!WaitForReady)
@@ -640,13 +710,12 @@ namespace Prism::Network
                             WaitForReady = true;
                             continue;
                         }
-                        if (Received > State.Limits.MaxPayloadBytes)
+                        if (Read.Bytes > State.Limits.MaxPayloadBytes)
                         {
                             Result.Failure = {Prism::Fault::Code::OversizedMsg};
                             break;
                         }
-
-                        Result.Payload.assign(Scratch.begin(), Scratch.begin() + Received);
+                        Result.Payload.assign(Scratch.begin(), Scratch.begin() + Read.Bytes);
                         break;
                     }
                 }
@@ -774,6 +843,8 @@ namespace Prism::Network
             {
                 if (!IsValidTarget(Target))
                     return {0, {Prism::Fault::Code::InvalidArgument}};
+                if (!Prism::Network::IsAllowedOutboundAddress(Target.address(), State_->Policy))
+                    return {0, {Prism::Fault::Code::Forbidden}};
                 if (Payload.size() > State_->Limits.MaxPayloadBytes)
                     return {0, {Prism::Fault::Code::OversizedMsg}};
                 const auto IsV6 = Target.address().is_v6();
@@ -804,6 +875,8 @@ namespace Prism::Network
             {
                 if (!IsValidTarget(Target))
                     return SendFailure({Prism::Fault::Code::InvalidArgument});
+                if (!Prism::Network::IsAllowedOutboundAddress(Target.address(), State_->Policy))
+                    return SendFailure({Prism::Fault::Code::Forbidden});
                 if (Payload.size() > State_->Limits.MaxPayloadBytes)
                     return SendFailure({Prism::Fault::Code::OversizedMsg});
                 auto Reservation = Reserve(State_, Target.address().is_v6(), true);
@@ -891,8 +964,9 @@ namespace Prism::Network
         };
     } // namespace
 
-    AssocFactory::AssocFactory(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver)
-        : Resolver_(std::move(Resolver))
+    AssocFactory::AssocFactory(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver,
+        const OutboundPolicy Policy)
+        : Resolver_(std::move(Resolver)), Policy_(Policy)
     {
     }
 
@@ -906,7 +980,7 @@ namespace Prism::Network
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         try
         {
-            auto State = std::make_shared<AssociationState>(std::move(Executor), Limits);
+            auto State = std::make_shared<AssociationState>(std::move(Executor), Limits, Policy_);
             return std::unique_ptr<Prism::Contract::DatagramAssoc>(
                 std::make_unique<OutAssoc>(std::move(State)));
         }
@@ -919,11 +993,11 @@ namespace Prism::Network
     auto AssocFactory::Resolve(Prism::Network::Target Target)
         -> Net::awaitable<std::expected<Net::ip::udp::endpoint, Prism::Fault::Failure>>
     {
-        return ResolveOwned(Resolver_, std::move(Target));
+        return ResolveOwned(Resolver_, Policy_, std::move(Target));
     }
 
     auto AssocFactory::ResolveOwned(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver,
-        Prism::Network::Target Target)
+        const OutboundPolicy Policy, Prism::Network::Target Target)
         -> Net::awaitable<std::expected<Net::ip::udp::endpoint, Prism::Fault::Failure>>
     {
         const auto PreviousThrow = co_await Net::this_coro::throw_if_cancelled();
@@ -939,7 +1013,12 @@ namespace Prism::Network
             else if (Target.Port == 0)
                 Result = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             else if (const auto Literal = Prism::Network::IpAddress(Target.Host))
-                Result = Net::ip::udp::endpoint(*Literal, Target.Port);
+            {
+                if (!Prism::Network::IsAllowedOutboundAddress(*Literal, Policy))
+                    Result = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden});
+                else
+                    Result = Net::ip::udp::endpoint(*Literal, Target.Port);
+            }
             else if (const auto* Domain = std::get_if<Prism::Network::DomainName>(&Target.Host.Get()))
             {
                 if (!Resolver)
@@ -948,11 +1027,40 @@ namespace Prism::Network
                 {
                     const auto Addresses = co_await Resolver->AsyncResolve(Domain->View());
                     if (!Addresses)
-                        Result = std::unexpected(Addresses.error());
+                    {
+                        if (Policy != Prism::Network::OutboundPolicy::AllowAll &&
+                            Addresses.error().Code == Prism::Fault::Code::Blocked)
+                        {
+                            Result = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden});
+                        }
+                        else
+                        {
+                            Result = std::unexpected(Addresses.error());
+                        }
+                    }
                     else if (Addresses->Empty())
                         Result = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed});
                     else
-                        Result = Net::ip::udp::endpoint((*Addresses)[0], Target.Port);
+                    {
+                        std::optional<Net::ip::address> Selected;
+                        std::size_t BlockedCount = 0;
+                        for (const auto& Candidate : *Addresses)
+                        {
+                            if (!Prism::Network::IsAllowedOutboundAddress(Candidate, Policy))
+                            {
+                                ++BlockedCount;
+                                continue;
+                            }
+                            Selected = Candidate;
+                            break;
+                        }
+                        if (Selected)
+                            Result = Net::ip::udp::endpoint(*Selected, Target.Port);
+                        else if (BlockedCount > 0U)
+                            Result = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden});
+                        else
+                            Result = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed});
+                    }
                 }
             }
             else

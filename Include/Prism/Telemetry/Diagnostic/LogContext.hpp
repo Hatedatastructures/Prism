@@ -1,5 +1,5 @@
 /** @file LogContext.hpp
- * @brief 无分配派生的不可变观察上下文与四槽 per-call 借用。
+ * @brief 有界的不可变观察上下文与四槽调用期借用，常规派生走静态池。
  */
 #pragma once
 #include <Prism/Telemetry/Diagnostic/Context/Epoch.hpp>

@@ -119,7 +119,7 @@ namespace Prism::Network::Dns
 
     RulesEngine::RulesEngine(RulesOptions Options) : NetsV6_(std::move(Options.BlacklistV6))
     {
-        auto InsertAddress = [this](const boost::asio::ip::address& Address)
+        for (const auto& Address : Options.BlacklistAddrs)
         {
             if (Address.is_v4())
             {
@@ -129,10 +129,6 @@ namespace Prism::Network::Dns
             {
                 BlacklistV6_.insert(Address.to_v6().to_bytes());
             }
-        };
-        for (const auto& Address : Options.BlacklistAddrs)
-        {
-            InsertAddress(Address);
         }
         NetsV4_.reserve(Options.BlacklistV4.size());
         for (const auto& Network : Options.BlacklistV4)
@@ -174,7 +170,14 @@ namespace Prism::Network::Dns
             {
                 throw Detail::RuleConfigurationError();
             }
-            InsertAddress(Address);
+            if (Address.is_v4())
+            {
+                BlacklistV4_.insert(Address.to_v4().to_uint());
+            }
+            else
+            {
+                BlacklistV6_.insert(Address.to_v6().to_bytes());
+            }
         }
     }
 

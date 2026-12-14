@@ -178,6 +178,10 @@ namespace Prism::Network::Dialer
             {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::NotSupported, {}});
             }
+            if (!Prism::Network::IsAllowedOutboundAddress(*Literal, Options.Outbound))
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden, {}});
+            }
             Candidates.emplace_back(*Literal, Target.Port);
             co_return Candidates;
         }
@@ -199,18 +203,63 @@ namespace Prism::Network::Dialer
         }
         if (!Addresses)
         {
+            if (Options.Outbound != Prism::Network::OutboundPolicy::AllowAll &&
+                Addresses.error().Code == Prism::Fault::Code::Blocked)
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden, {}});
+            }
             co_return std::unexpected(Addresses.error());
         }
+        std::size_t BlockedCount = 0;
+        std::vector<Tcp::endpoint> V4Candidates;
+        std::vector<Tcp::endpoint> V6Candidates;
         for (const auto& Address : *Addresses)
         {
             if (Address.is_v6() && !Options.EnableIpv6)
             {
                 continue;
             }
-            Candidates.emplace_back(Address, Target.Port);
+            if (!Prism::Network::IsAllowedOutboundAddress(Address, Options.Outbound))
+            {
+                ++BlockedCount;
+                continue;
+            }
+            if (Address.is_v6())
+            {
+                V6Candidates.emplace_back(Address, Target.Port);
+            }
+            else
+            {
+                V4Candidates.emplace_back(Address, Target.Port);
+            }
+        }
+        // RFC 8305 地址族交错排序并限制最多 8 个候选，避免超大 CDN 应答触发并发建连风暴。
+        constexpr std::size_t MaxRaceCandidates = 8U;
+        const auto TotalCount = (std::min)(V4Candidates.size() + V6Candidates.size(), MaxRaceCandidates);
+        Candidates.reserve(TotalCount);
+        std::size_t V4Index = 0;
+        std::size_t V6Index = 0;
+        while (Candidates.size() < TotalCount)
+        {
+            if (V4Index < V4Candidates.size())
+            {
+                Candidates.push_back(V4Candidates[V4Index++]);
+                if (Candidates.size() >= TotalCount)
+                {
+                    break;
+                }
+            }
+            if (V6Index < V6Candidates.size())
+            {
+                Candidates.push_back(V6Candidates[V6Index++]);
+            }
         }
         if (Candidates.empty())
         {
+            if (BlockedCount > 0U)
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden, {}});
+            }
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed, {}});
         }
         co_return Candidates;
@@ -246,7 +295,11 @@ namespace Prism::Network::Dialer
             }
             Value.Socket.open(State->Candidates[Index].protocol(), ConnectError);
             if (!ConnectError)
+            {
                 Value.Socket.set_option(Tcp::no_delay(true), ConnectError);
+                boost::system::error_code KeepAliveError;
+                Value.Socket.set_option(Net::socket_base::keep_alive(true), KeepAliveError);
+            }
             if (ConnectError)
                 break;
             if (IsLoopback)
@@ -662,6 +715,320 @@ namespace Prism::Network::Dialer
         co_return State->Outcome;
     }
 
+    namespace
+    {
+        constexpr std::size_t InvalidDialWheelSlot = (std::numeric_limits<std::size_t>::max)();
+
+        struct DirectAttempt final
+        {
+            explicit DirectAttempt(const Net::any_io_executor& Value) : Socket(Value)
+            {
+            }
+
+            Tcp::socket Socket;
+            std::optional<Net::steady_timer> Timer;
+            std::size_t WheelSlot{InvalidDialWheelSlot};
+            bool Finished{false};
+            bool TimedOut{false};
+        };
+
+        // 每工作线程共享粗粒度拨号超时轮（Timeout >= 500ms 启用）：
+        // 活跃拨号数归零即销毁定时器，零悬垂 io_context 引用；稳态高并发下消除每连接 steady_timer 构造与 cancel IOCP 投递。
+        struct CoarseDialWheel final
+        {
+            struct Entry final
+            {
+                std::chrono::steady_clock::time_point Deadline;
+                std::weak_ptr<DirectAttempt> Target;
+            };
+
+            std::uintptr_t ContextTag{0U};
+            std::optional<Net::steady_timer> Timer;
+            std::vector<Entry> Entries;
+            std::size_t ActiveCount{0U};
+            bool Armed{false};
+
+            auto OnTick(const boost::system::error_code& Error) noexcept -> void
+            {
+                if (Error || !Armed)
+                    return;
+                const auto Now = std::chrono::steady_clock::now();
+                std::size_t WriteIdx = 0U;
+                for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
+                {
+                    auto Target = Entries[ReadIdx].Target.lock();
+                    if (!Target || Target->Finished)
+                    {
+                        if (Target)
+                            Target->WheelSlot = InvalidDialWheelSlot;
+                        continue;
+                    }
+                    if (Now >= Entries[ReadIdx].Deadline)
+                    {
+                        Target->WheelSlot = InvalidDialWheelSlot;
+                        Target->TimedOut = true;
+                        boost::system::error_code CancelError;
+                        Target->Socket.cancel(CancelError);
+                        continue;
+                    }
+                    if (WriteIdx != ReadIdx)
+                        Entries[WriteIdx] = std::move(Entries[ReadIdx]);
+                    Target->WheelSlot = WriteIdx;
+                    ++WriteIdx;
+                }
+                Entries.resize(WriteIdx);
+                if (ActiveCount == 0U && Entries.empty())
+                {
+                    Armed = false;
+                    Timer.reset();
+                    return;
+                }
+                ScheduleTick();
+            }
+
+            auto ScheduleTick() -> void
+            {
+                if (!Timer || !Armed)
+                    return;
+                Timer->expires_after(std::chrono::milliseconds(250));
+                Timer->async_wait([this](const boost::system::error_code& Error) noexcept { OnTick(Error); });
+            }
+
+            [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
+                const std::chrono::steady_clock::time_point Deadline,
+                const std::shared_ptr<DirectAttempt>& Target) -> bool
+            {
+                const auto Tag = reinterpret_cast<std::uintptr_t>(&Executor.context());
+                if (ContextTag != Tag)
+                {
+                    if (ActiveCount != 0U)
+                        return false;
+                    Armed = false;
+                    Timer.reset();
+                    Entries.clear();
+                    ContextTag = Tag;
+                }
+                Target->WheelSlot = Entries.size();
+                Entries.push_back(Entry{Deadline, Target});
+                ++ActiveCount;
+                if (!Armed)
+                {
+                    Timer.emplace(Executor);
+                    Armed = true;
+                    ScheduleTick();
+                }
+                return true;
+            }
+
+            auto Unregister(DirectAttempt& Target) noexcept -> void
+            {
+                const auto Slot = Target.WheelSlot;
+                Target.WheelSlot = InvalidDialWheelSlot;
+                if (Slot < Entries.size())
+                {
+                    const auto Last = Entries.size() - 1U;
+                    if (Slot != Last)
+                    {
+                        Entries[Slot] = std::move(Entries[Last]);
+                        if (auto Moved = Entries[Slot].Target.lock())
+                            Moved->WheelSlot = Slot;
+                    }
+                    Entries.pop_back();
+                }
+                if (ActiveCount == 0U)
+                    return;
+                --ActiveCount;
+                if (ActiveCount == 0U)
+                {
+                    Armed = false;
+                    Entries.clear();
+                    Timer.reset();
+                }
+            }
+        };
+
+        [[nodiscard]] auto ThreadDialWheel() noexcept
+            -> CoarseDialWheel&
+        {
+            static thread_local CoarseDialWheel Wheel{};
+            return Wheel;
+        }
+
+        struct DirectTimerGuard final
+        {
+            std::shared_ptr<DirectAttempt> State;
+            bool UsesWheel{false};
+
+            ~DirectTimerGuard() noexcept
+            {
+                if (!State)
+                    return;
+                State->Finished = true;
+                if (UsesWheel)
+                {
+                    ThreadDialWheel().Unregister(*State);
+                    return;
+                }
+                if (State->Timer)
+                {
+                    try
+                    {
+                        (void)State->Timer->cancel();
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+            }
+        };
+
+        struct DirectFinishContext final
+        {
+            DirectAttempt& Attempt;
+            StageObservation& Observation;
+            boost::system::error_code ConnectError;
+            std::optional<std::chrono::steady_clock::time_point> Deadline;
+            bool Cancelled{false};
+        };
+
+        [[nodiscard]] auto FinishDirectConnect(DirectFinishContext& Context)
+            -> std::expected<Tcp::socket, Prism::Fault::Failure>
+        {
+            const bool PastDeadline = Context.Deadline && std::chrono::steady_clock::now() >= *Context.Deadline;
+            if (!Context.ConnectError)
+            {
+                if (Context.Attempt.TimedOut || PastDeadline)
+                {
+                    boost::system::error_code CloseError;
+                    Context.Attempt.Socket.close(CloseError);
+                    Context.Observation.Complete(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
+                }
+                Context.Observation.Complete(Prism::Fault::Failure{});
+                if (Context.Cancelled)
+                {
+                    boost::system::error_code CloseError;
+                    Context.Attempt.Socket.close(CloseError);
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
+                }
+                return std::move(Context.Attempt.Socket);
+            }
+            boost::system::error_code CloseError;
+            Context.Attempt.Socket.close(CloseError);
+            if (Context.Attempt.TimedOut || PastDeadline)
+            {
+                Context.Observation.Complete(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
+            }
+            if (Context.Cancelled)
+            {
+                Context.Observation.Complete(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
+            }
+            const auto Mapped = Prism::Fault::Failure{Prism::Fault::ToCode(Context.ConnectError), Context.ConnectError};
+            Context.Observation.Complete(Mapped);
+            return std::unexpected(Mapped);
+        }
+
+        [[nodiscard]] auto ConnectSingleDirect(const DialOptions& Options,
+            const Net::any_io_executor& CallerExecutor, const Tcp::endpoint& Endpoint)
+            -> Net::awaitable<std::expected<Tcp::socket, Prism::Fault::Failure>>
+        {
+            std::shared_ptr<DirectAttempt> Direct;
+            try
+            {
+                Direct = std::make_shared<DirectAttempt>(CallerExecutor);
+            }
+            catch (...)
+            {
+                co_return std::unexpected(ExceptionFailure(std::current_exception()));
+            }
+            DirectTimerGuard Guard{Direct, false};
+            std::optional<std::chrono::steady_clock::time_point> Deadline;
+            if (Options.Timeout.count() > 0)
+            {
+                Deadline = std::chrono::steady_clock::now() + Options.Timeout;
+                if (Options.Timeout >= std::chrono::milliseconds(500) &&
+                    ThreadDialWheel().Register(CallerExecutor, *Deadline, Direct))
+                {
+                    Guard.UsesWheel = true;
+                }
+                else
+                {
+                    Direct->Timer.emplace(CallerExecutor);
+                    Direct->Timer->expires_at(*Deadline);
+                    Direct->Timer->async_wait(
+                        [Direct](const boost::system::error_code& WaitError) noexcept
+                        {
+                            if (WaitError || Direct->Finished)
+                                return;
+                            Direct->TimedOut = true;
+                            boost::system::error_code CancelError;
+                            Direct->Socket.cancel(CancelError);
+                        });
+                }
+            }
+            StageObservation Observation(Options.Observation,
+                Prism::Foundation::NetworkLatencyStage::TcpConnect);
+            boost::system::error_code ConnectError;
+            const bool IsLoopback = Endpoint.address().is_loopback();
+            std::size_t AttemptCount{1U};
+            if (IsLoopback)
+                AttemptCount = 3U;
+            for (std::size_t AttemptIndex = 0; AttemptIndex < AttemptCount; ++AttemptIndex)
+            {
+                if (Deadline && std::chrono::steady_clock::now() >= *Deadline)
+                    Direct->TimedOut = true;
+                if (Direct->TimedOut || !!(co_await Net::this_coro::cancellation_state).cancelled())
+                {
+                    ConnectError = Net::error::operation_aborted;
+                    break;
+                }
+                if (Direct->Socket.is_open())
+                {
+                    boost::system::error_code CloseError;
+                    Direct->Socket.close(CloseError);
+                }
+                Direct->Socket.open(Endpoint.protocol(), ConnectError);
+                if (!ConnectError)
+                {
+                    Direct->Socket.set_option(Tcp::no_delay(true), ConnectError);
+                    boost::system::error_code KeepAliveError;
+                    Direct->Socket.set_option(Net::socket_base::keep_alive(true), KeepAliveError);
+                }
+                if (ConnectError)
+                    break;
+                if (IsLoopback)
+                    ConfigureLoopbackSocket(Direct->Socket);
+                co_await Direct->Socket.async_connect(Endpoint,
+                    Net::redirect_error(Net::use_awaitable, ConnectError));
+                if (!ConnectError || Direct->TimedOut ||
+                    !!(co_await Net::this_coro::cancellation_state).cancelled() ||
+                    AttemptIndex + 1U == AttemptCount || !IsRetryableLoopbackConnect(ConnectError))
+                    break;
+            }
+            Direct->Finished = true;
+            if (Guard.UsesWheel)
+            {
+                Guard.UsesWheel = false;
+                ThreadDialWheel().Unregister(*Direct);
+            }
+            else if (Direct->Timer)
+            {
+                try
+                {
+                    (void)Direct->Timer->cancel();
+                }
+                catch (...)
+                {
+                }
+            }
+            const bool Cancelled = !!(co_await Net::this_coro::cancellation_state).cancelled();
+            DirectFinishContext Finish{*Direct, Observation, ConnectError, Deadline, Cancelled};
+            co_return FinishDirectConnect(Finish);
+        }
+    } // namespace
+
     auto Dialer::Connect(Prism::Network::Target Target)
         -> Net::awaitable<std::expected<Tcp::socket, Prism::Fault::Failure>>
     {
@@ -669,17 +1036,15 @@ namespace Prism::Network::Dialer
         if (!!(co_await Net::this_coro::cancellation_state).cancelled())
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         if (Target.Host.Empty() || Target.Port == 0)
-        {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, {}});
-        }
 
         std::optional<Tcp::endpoint> LiteralEndpoint;
         if (const auto Literal = Prism::Network::IpAddress(Target.Host))
         {
             if (Literal->is_v6() && !Options_.EnableIpv6)
-            {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::NotSupported, {}});
-            }
+            if (!Prism::Network::IsAllowedOutboundAddress(*Literal, Options_.Outbound))
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden, {}});
             LiteralEndpoint.emplace(*Literal, Target.Port);
         }
 
@@ -697,264 +1062,18 @@ namespace Prism::Network::Dialer
             if (!!(co_await Net::this_coro::cancellation_state).cancelled())
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
             if (!Candidates)
-            {
                 co_return std::unexpected(Candidates.error());
-            }
         }
         const auto CallerExecutor = co_await Net::this_coro::executor;
         if ((LiteralEndpoint || Candidates->size() == 1U) && !Options_.Connect &&
             Prism::Executor::IsStrand(CallerExecutor))
         {
-            struct DirectAttempt final
-            {
-                explicit DirectAttempt(const Net::any_io_executor& Value) : Socket(Value)
-                {
-                }
-
-                Tcp::socket Socket;
-                std::optional<Net::steady_timer> Timer;
-                bool Finished{false};
-                bool TimedOut{false};
-            };
-
-            // 每工作线程共享粗粒度拨号超时轮（Timeout >= 500ms 启用）：
-            // 活跃拨号数归零即销毁定时器，零悬垂 io_context 引用；稳态高并发下消除每连接 steady_timer 构造与 cancel IOCP 投递。
-            struct CoarseDialWheel final
-            {
-                struct Entry final
-                {
-                    std::chrono::steady_clock::time_point Deadline;
-                    std::weak_ptr<DirectAttempt> Target;
-                };
-
-                std::uintptr_t ContextTag{0U};
-                std::optional<Net::steady_timer> Timer;
-                std::vector<Entry> Entries;
-                std::size_t ActiveCount{0U};
-                bool Armed{false};
-
-                auto ScheduleTick() -> void
-                {
-                    if (!Timer || !Armed)
-                        return;
-                    Timer->expires_after(std::chrono::milliseconds(250));
-                    Timer->async_wait(
-                        [this](const boost::system::error_code& Error) noexcept
-                        {
-                            if (Error || !Armed)
-                                return;
-                            const auto Now = std::chrono::steady_clock::now();
-                            std::size_t WriteIdx = 0U;
-                            for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
-                            {
-                                auto Target = Entries[ReadIdx].Target.lock();
-                                if (!Target || Target->Finished)
-                                    continue;
-                                if (Now >= Entries[ReadIdx].Deadline)
-                                {
-                                    Target->TimedOut = true;
-                                    boost::system::error_code CancelError;
-                                    Target->Socket.cancel(CancelError);
-                                    continue;
-                                }
-                                if (WriteIdx != ReadIdx)
-                                    Entries[WriteIdx] = std::move(Entries[ReadIdx]);
-                                ++WriteIdx;
-                            }
-                            Entries.resize(WriteIdx);
-                            if (ActiveCount == 0U && Entries.empty())
-                            {
-                                Armed = false;
-                                Timer.reset();
-                                return;
-                            }
-                            ScheduleTick();
-                        });
-                }
-
-                [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
-                    const std::chrono::steady_clock::time_point Deadline,
-                    const std::shared_ptr<DirectAttempt>& Target) -> bool
-                {
-                    const auto Tag = reinterpret_cast<std::uintptr_t>(&Executor.context());
-                    if (ContextTag != Tag)
-                    {
-                        if (ActiveCount != 0U)
-                            return false;
-                        Armed = false;
-                        Timer.reset();
-                        Entries.clear();
-                        ContextTag = Tag;
-                    }
-                    Entries.push_back(Entry{Deadline, Target});
-                    ++ActiveCount;
-                    if (!Armed)
-                    {
-                        Timer.emplace(Executor);
-                        Armed = true;
-                        ScheduleTick();
-                    }
-                    return true;
-                }
-
-                auto Unregister() noexcept -> void
-                {
-                    if (ActiveCount == 0U)
-                        return;
-                    --ActiveCount;
-                    if (ActiveCount == 0U)
-                    {
-                        Armed = false;
-                        Entries.clear();
-                        Timer.reset();
-                    }
-                }
-            };
-
-            static thread_local CoarseDialWheel ThreadDialWheel{};
-
-            struct DirectTimerGuard final
-            {
-                std::shared_ptr<DirectAttempt> State;
-                bool UsesWheel{false};
-
-                ~DirectTimerGuard() noexcept
-                {
-                    if (!State)
-                        return;
-                    State->Finished = true;
-                    if (UsesWheel)
-                    {
-                        ThreadDialWheel.Unregister();
-                        return;
-                    }
-                    if (State->Timer)
-                    {
-                        try
-                        {
-                            (void)State->Timer->cancel();
-                        }
-                        catch (...)
-                        {
-                        }
-                    }
-                }
-            };
-
-            std::shared_ptr<DirectAttempt> Direct;
-            try
-            {
-                Direct = std::make_shared<DirectAttempt>(CallerExecutor);
-            }
-            catch (...)
-            {
-                co_return std::unexpected(ExceptionFailure(std::current_exception()));
-            }
-            DirectTimerGuard Guard{Direct, false};
-            if (Options_.Timeout.count() > 0)
-            {
-                if (Options_.Timeout >= std::chrono::milliseconds(500) &&
-                    ThreadDialWheel.Register(CallerExecutor,
-                        std::chrono::steady_clock::now() + Options_.Timeout, Direct))
-                {
-                    Guard.UsesWheel = true;
-                }
-                else
-                {
-                    Direct->Timer.emplace(CallerExecutor);
-                    Direct->Timer->expires_after(Options_.Timeout);
-                    Direct->Timer->async_wait(
-                        [Direct](const boost::system::error_code& WaitError) noexcept
-                        {
-                            if (WaitError || Direct->Finished)
-                                return;
-                            Direct->TimedOut = true;
-                            boost::system::error_code CancelError;
-                            Direct->Socket.cancel(CancelError);
-                        });
-                }
-            }
-            const auto& Endpoint = LiteralEndpoint ? *LiteralEndpoint : (*Candidates)[0];
-            StageObservation Observation(Options_.Observation,
-                Prism::Foundation::NetworkLatencyStage::TcpConnect);
-            boost::system::error_code ConnectError;
-            const bool IsLoopback = Endpoint.address().is_loopback();
-            constexpr std::size_t MaxLoopbackAttempts = 3U;
-            std::size_t AttemptCount{1U};
-            if (IsLoopback)
-            {
-                AttemptCount = MaxLoopbackAttempts;
-            }
-            for (std::size_t AttemptIndex = 0; AttemptIndex < AttemptCount; ++AttemptIndex)
-            {
-                if (Direct->TimedOut || !!(co_await Net::this_coro::cancellation_state).cancelled())
-                {
-                    ConnectError = Net::error::operation_aborted;
-                    break;
-                }
-                if (Direct->Socket.is_open())
-                {
-                    boost::system::error_code CloseError;
-                    Direct->Socket.close(CloseError);
-                }
-                Direct->Socket.open(Endpoint.protocol(), ConnectError);
-                if (!ConnectError)
-                    Direct->Socket.set_option(Tcp::no_delay(true), ConnectError);
-                if (ConnectError)
-                    break;
-                if (IsLoopback)
-                    ConfigureLoopbackSocket(Direct->Socket);
-                co_await Direct->Socket.async_connect(Endpoint,
-                    Net::redirect_error(Net::use_awaitable, ConnectError));
-                if (!ConnectError)
-                    break;
-                if (Direct->TimedOut || !!(co_await Net::this_coro::cancellation_state).cancelled())
-                    break;
-                if (AttemptIndex + 1U == AttemptCount || !IsRetryableLoopbackConnect(ConnectError))
-                    break;
-            }
-            Direct->Finished = true;
-            if (Guard.UsesWheel)
-            {
-                Guard.UsesWheel = false;
-                ThreadDialWheel.Unregister();
-            }
-            else if (Direct->Timer)
-            {
-                try
-                {
-                    (void)Direct->Timer->cancel();
-                }
-                catch (...)
-                {
-                }
-            }
-            if (!ConnectError)
-            {
-                Observation.Complete(Prism::Fault::Failure{});
-                if (!!(co_await Net::this_coro::cancellation_state).cancelled())
-                {
-                    boost::system::error_code CloseError;
-                    Direct->Socket.close(CloseError);
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
-                }
-                co_return std::move(Direct->Socket);
-            }
-            boost::system::error_code CloseError;
-            Direct->Socket.close(CloseError);
-            if (Direct->TimedOut)
-            {
-                Observation.Complete(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
-            }
-            if (!!(co_await Net::this_coro::cancellation_state).cancelled())
-            {
-                Observation.Complete(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
-            }
-            Observation.Complete(Prism::Fault::Failure{Prism::Fault::ToCode(ConnectError), ConnectError});
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::ToCode(ConnectError), ConnectError});
+            Tcp::endpoint Endpoint{};
+            if (LiteralEndpoint)
+                Endpoint = *LiteralEndpoint;
+            else
+                Endpoint = (*Candidates)[0];
+            co_return co_await ConnectSingleDirect(Options_, CallerExecutor, Endpoint);
         }
         Net::any_io_executor RaceExecutor;
         std::shared_ptr<Race> State;
@@ -965,13 +1084,9 @@ namespace Prism::Network::Dialer
             State->Observation = Options_.Observation;
             State->Connect = Options_.Connect;
             if (LiteralEndpoint)
-            {
                 State->Candidates.push_back(*LiteralEndpoint);
-            }
             else
-            {
                 State->Candidates = std::move(*Candidates);
-            }
         }
         catch (...)
         {
@@ -997,9 +1112,7 @@ namespace Prism::Network::Dialer
         if (!Outcome.Winner)
         {
             if (Outcome.Expired)
-            {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
-            }
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::ToCode(Outcome.LastError), Outcome.LastError});
         }
@@ -1014,7 +1127,7 @@ namespace Prism::Network::Services
         : Resolver_(std::make_shared<Prism::Network::Dns::Resolver>(Options.Executor, Options.Dns)),
           Dialer_(Options.Executor,
               Prism::Network::Dialer::DialOptions{Options.Timeout, Options.EnableIpv6, Resolver_,
-                  Options.Observation})
+                  Options.Observation, {}, Options.Outbound})
     {
     }
 
@@ -1045,7 +1158,8 @@ namespace Prism::Network
 {
     DialEgress::DialEgress(StreamEgressOptions Options)
         : Dialer_(Options.Executor,
-              Prism::Network::Dialer::DialOptions{Options.Timeout, true, std::move(Options.Resolver)})
+              Prism::Network::Dialer::DialOptions{Options.Timeout, Options.EnableIpv6,
+                  std::move(Options.Resolver), {}, {}, Options.Outbound})
     {
     }
 

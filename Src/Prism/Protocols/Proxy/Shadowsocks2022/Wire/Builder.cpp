@@ -376,18 +376,22 @@ namespace Prism::Shadowsocks2022
     } // namespace detail
 
     ChunkCodec::ChunkCodec(std::span<const std::uint8_t> Key, std::size_t StartNonce)
-        : Key_(Key.begin(), Key.end())
     {
+        if (Key.size() <= Key_.size())
+        {
+            std::memcpy(Key_.data(), Key.data(), Key.size());
+            KeyLen_ = static_cast<std::uint8_t>(Key.size());
+        }
         for (std::size_t I = 0; I < StartNonce; ++I)
         {
-            detail::IncNonce(Nonce_);
+            detail::IncNonce12(Nonce_);
         }
     }
 
     auto ChunkCodec::Context()
         -> Prism::Crypto::AeadContext*
     {
-        if (Key_.size() != detail::AesKeyLen)
+        if (KeyLen_ != detail::AesKeyLen)
         {
             return nullptr;
         }
@@ -395,7 +399,7 @@ namespace Prism::Shadowsocks2022
         {
             try
             {
-                Context_.emplace(Prism::Crypto::AeadCipher::Aes128Gcm, Key_);
+                Context_.emplace(Prism::Crypto::AeadCipher::Aes128Gcm, Key());
             }
             catch (const std::bad_alloc&)
             {
@@ -409,7 +413,7 @@ namespace Prism::Shadowsocks2022
         -> bool
     {
         if (Data.size() < AeadTagLen || Out.size() != Data.size() - AeadTagLen ||
-            !detail::ValidAeadInput(detail::AeadInput{Key_, Nonce_, Data.first(Out.size())}))
+            !detail::ValidAeadInput(detail::AeadInput{Key(), Nonce_, Data.first(Out.size())}))
         {
             return false;
         }
@@ -496,7 +500,7 @@ namespace Prism::Shadowsocks2022
     [[nodiscard]] auto ChunkCodec::SealRaw(std::span<const std::uint8_t> Plain)
         -> std::vector<std::uint8_t>
     {
-        if (!detail::ValidAeadInput(detail::AeadInput{Key_, Nonce_, Plain}) ||
+        if (!detail::ValidAeadInput(detail::AeadInput{Key(), Nonce_, Plain}) ||
             Plain.size() > (std::numeric_limits<std::size_t>::max)() - AeadTagLen)
         {
             return {};

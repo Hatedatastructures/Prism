@@ -54,7 +54,7 @@ namespace Prism::Shadowtls::Detail
     auto RecordRx::Available() const noexcept
         -> std::size_t
     {
-        return Carry_.size() - CarryOffset_;
+        return CarryEnd_ - CarryOffset_;
     }
 
     auto RecordRx::Data() const noexcept
@@ -67,10 +67,10 @@ namespace Prism::Shadowtls::Detail
         -> void
     {
         CarryOffset_ += Count;
-        if (CarryOffset_ == Carry_.size())
+        if (CarryOffset_ == CarryEnd_)
         {
-            Carry_.clear();
             CarryOffset_ = 0;
+            CarryEnd_ = 0;
         }
     }
 
@@ -167,47 +167,43 @@ namespace Prism::Shadowtls::Detail
         -> boost::asio::awaitable<std::optional<Prism::IoResult>>
     {
         constexpr std::size_t BatchCapacity = 4U * (TlsHdrsize + HmacSize + MaxTlsPlaintext);
+        if (Carry_.size() < BatchCapacity)
+        {
+            Carry_.resize(BatchCapacity);
+        }
         if (CarryOffset_ != 0U)
         {
             const auto Remaining = Available();
-            std::memmove(Carry_.data(), Data(), Remaining);
-            Carry_.resize(Remaining);
+            if (Remaining != 0U)
+            {
+                std::memmove(Carry_.data(), Data(), Remaining);
+            }
+            CarryEnd_ = Remaining;
             CarryOffset_ = 0;
         }
-        const auto Room = BatchCapacity - Carry_.size();
+        const auto Room = BatchCapacity - CarryEnd_;
         if (Room == 0U)
-            co_return Prism::IoResult{0, ToFaultFailure(FailureFromError(Error::BadLength, Carry_.size()))};
-        const auto WriteBase = Carry_.size();
-        Carry_.resize(WriteBase + Room);
+            co_return Prism::IoResult{0, ToFaultFailure(FailureFromError(Error::BadLength, CarryEnd_))};
+        const auto WriteBase = CarryEnd_;
         const auto SocketView =
             std::span<std::byte>(reinterpret_cast<std::byte*>(Carry_.data() + WriteBase), Room);
         Prism::IoResult Chunk;
-        try
-        {
-            if (Fast)
-                Chunk = co_await Fast->ReadSome(SocketView);
-            else
-                Chunk = co_await Carrier->ReadSome(SocketView);
-        }
-        catch (...)
-        {
-            Carry_.resize(WriteBase);
-            throw;
-        }
+        if (Fast)
+            Chunk = co_await Fast->ReadSome(SocketView);
+        else
+            Chunk = co_await Carrier->ReadSome(SocketView);
         if (Chunk.Bytes > Room)
         {
-            Carry_.resize(WriteBase);
             Terminal_ = FailureFromFault({Prism::Fault::Code::InvalidArgument});
             co_return Prism::IoResult{0, ToFaultFailure(*Terminal_)};
         }
-        if (Chunk.Bytes != Room)
-            Carry_.resize(WriteBase + Chunk.Bytes);
+        CarryEnd_ = WriteBase + Chunk.Bytes;
         if (Chunk.Failure.Failed())
         {
             Terminal_ = FailureFromFault(Chunk.Failure);
             co_return std::nullopt;
         }
-        if (Chunk.Bytes == 0 && Carry_.empty())
+        if (Chunk.Bytes == 0 && CarryEnd_ == CarryOffset_)
             co_return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
         co_return std::nullopt;
     }

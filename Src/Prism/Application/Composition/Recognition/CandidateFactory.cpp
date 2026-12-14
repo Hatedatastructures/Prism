@@ -16,6 +16,44 @@
 
 namespace Prism::Composition::Recognition
 {
+    namespace detail
+    {
+        [[nodiscard]] auto InspectAnyTlsHash(const Core::ProbeSnapshot& Snapshot,
+            const std::array<std::uint8_t, 32>& ExpectedHash) noexcept
+            -> Core::MatchState
+        {
+            const auto Data = detail::SnapshotBytes(Snapshot);
+            if (Data.size() < ExpectedHash.size())
+            {
+                return Core::MatchState::NeedMore;
+            }
+            const std::string_view Got(reinterpret_cast<const char*>(Data.data()), ExpectedHash.size());
+            const std::string_view Expected(reinterpret_cast<const char*>(ExpectedHash.data()),
+                ExpectedHash.size());
+            if (!Prism::ConstantTimeEqual(Got, Expected))
+            {
+                return Core::MatchState::Rejected;
+            }
+            return Core::MatchState::Authenticated;
+        }
+
+        [[nodiscard]] auto PrepareAnyTlsHash(const Core::PrepareContext& Context,
+            const std::array<std::uint8_t, 32>& ExpectedHash) noexcept
+            -> Core::PrepareResult
+        {
+            const auto State = InspectAnyTlsHash(Context.Snapshot, ExpectedHash);
+            if (State == Core::MatchState::NeedMore)
+            {
+                return detail::NeedMore(Context.Candidate);
+            }
+            if (State == Core::MatchState::Authenticated)
+            {
+                return detail::Accepted(Context.Candidate);
+            }
+            return detail::NoMatch(Context.Candidate);
+        }
+    } // namespace detail
+
     namespace ConfiguredDetail
     {
 
@@ -125,38 +163,11 @@ namespace Prism::Composition::Recognition
         Spec.RequiresAuthentication = true;
         Spec.Fallback = true;
         Spec.MinimumBytes = Prism::Anytls::AuthFrameHdrlen;
+        Spec.InspectSatisfiesPrepare = true;
         Spec.Inspect = [ExpectedHash](const Core::ProbeSnapshot& Snapshot)
-        {
-            const auto Data = detail::SnapshotBytes(Snapshot);
-            if (Data.size() < ExpectedHash.size())
-            {
-                return Core::MatchState::NeedMore;
-            }
-            const std::string_view Got(reinterpret_cast<const char*>(Data.data()), ExpectedHash.size());
-            const std::string_view Expected(reinterpret_cast<const char*>(ExpectedHash.data()),
-                ExpectedHash.size());
-            if (!Prism::ConstantTimeEqual(Got, Expected))
-            {
-                return Core::MatchState::Rejected;
-            }
-            return Core::MatchState::Authenticated;
-        };
+        { return detail::InspectAnyTlsHash(Snapshot, ExpectedHash); };
         Spec.SyncPrepare = [ExpectedHash](const Core::PrepareContext& Context) -> Core::PrepareResult
-        {
-            const auto Data = detail::SnapshotBytes(Context.Snapshot);
-            if (Data.size() < ExpectedHash.size())
-            {
-                return detail::NeedMore(Context.Candidate);
-            }
-            const std::string_view Got(reinterpret_cast<const char*>(Data.data()), ExpectedHash.size());
-            const std::string_view Expected(reinterpret_cast<const char*>(ExpectedHash.data()),
-                ExpectedHash.size());
-            if (!Prism::ConstantTimeEqual(Got, Expected))
-            {
-                return detail::NoMatch(Context.Candidate);
-            }
-            return detail::Accepted(Context.Candidate);
-        };
+        { return detail::PrepareAnyTlsHash(Context, ExpectedHash); };
         Spec.Prepare = [SyncPrepare = Spec.SyncPrepare](
                            Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
         { co_return SyncPrepare(Context); };

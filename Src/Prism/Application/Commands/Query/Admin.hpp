@@ -11,6 +11,8 @@
 #include <Prism/Infra/Memory/Metrics.hpp>
 #include <Prism/Runtime/Network/TrafficCounter.hpp>
 
+#include <boost/asio/awaitable.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -32,12 +34,62 @@ namespace Prism::Application::OperationsManagementQueries
     using QueryRes = Prism::Operations::QueryRes;
 
     /**
-     * @brief 从同一发布记录收集账户值快照。
-     * @param State 同步借用的运行时句柄，可为空。
-     * @return 账户快照；运行时、发布记录或账户存储不可用时返回空列表。
+     * @brief 从当前目录定位绑定的账本所有者。
+     * @param State 控制线程借用的应用状态。
+     * @param Key 已配置的稳定账户键。
+     * @return 账户不存在或未装配持久化时为空。
      */
-    [[nodiscard]] auto MakeAccountValues(const std::shared_ptr<RuntimeState>& State)
-        -> std::vector<Prism::Operations::AccountSnapshot>;
+    [[nodiscard]] auto FindBudget(const RuntimeState& State, std::string_view Key)
+        -> std::shared_ptr<Prism::Account::XferBudget>;
+
+    /**
+     * @brief 将已授权的额度调整提交到当前代次的账户账本。
+     * @param State 按值保活的控制线程运行状态。
+     * @param Command 拥有账户、代次、周期、修订、调整参数和幂等键的命令。
+     * @return 等待持久回执，返回完成、冲突、拒绝或不可用状态。
+     */
+    [[nodiscard]] auto AdjustUsage(std::shared_ptr<RuntimeState> State, Prism::Operations::AdjustCommand Command)
+        -> boost::asio::awaitable<Prism::Operations::CommandResult>;
+
+    /**
+     * @brief 查询同一时刻的历史序列。
+     * @param State 控制线程同步借用的状态。
+     * @param Read 按顺序读取的查询条件。
+     * @param Correlation 关联请求的编号。
+     * @return 返回历史窗口，未启用统计时不可用。
+     */
+    [[nodiscard]] auto MakeHistory(const RuntimeState& State, const Prism::Operations::HistoryRead& Read,
+        Prism::RequestId Correlation)
+        -> QueryRes;
+
+    /**
+     * @brief 查询已发布账户的当前周期。
+     * @param State 按值保活的运行时。
+     * @param Read 自持有的账户键。
+     * @param Correlation 关联请求的编号。
+     * @return 等待账本读取，未找到、持久化失败或代次变化时返回对应查询状态。
+     */
+    [[nodiscard]] auto ReadUsage(std::shared_ptr<RuntimeState> State, Prism::Operations::UsageRead Read,
+        Prism::RequestId Correlation)
+        -> boost::asio::awaitable<QueryRes>;
+
+    /**
+     * @brief 检索当前代次的公开目录，会话只按精确编号查询。
+     * @param State 当前控制线程借用的运行时。
+     * @param Read 搜索文本与条数限制。
+     * @param Correlation 关联请求的编号。
+     * @return 匹配项或运行时不可用状态。
+     */
+    [[nodiscard]] auto Search(const RuntimeState& State, const Prism::Operations::SearchRead& Read,
+        Prism::RequestId Correlation)
+        -> QueryRes;
+
+    /**
+     * @brief 在控制线程为新发布代次建立资源与延迟采样目录。
+     * @param State 当前运行状态，未启用统计或管理服务时不采集。
+     */
+    auto ConfigureHistory(RuntimeState& State)
+        -> void;
 
     /**
      * @brief 读取当前系统时钟的 Unix 毫秒时间。
@@ -87,11 +139,11 @@ namespace Prism::Application::OperationsManagementQueries
     }
 
     /**
-     * @brief 查找受支持协议名称对应的类型值。
-     * @param Name 同步借用的协议名称。
-     * @return 匹配时返回类型数值，否则返回空值。
+     * @brief 按协议装配使用的内建目录查找统计身份。
+     * @param Builtin 同步借用的内建协议键，独立于用户配置的实例名称。
+     * @return 匹配协议时返回统计类型数值，载体或未知项返回空值。
      */
-    [[nodiscard]] auto ProtocolTypeForName(const std::string_view Name)
+    [[nodiscard]] auto ProtocolTypeForBuiltin(const std::string_view Builtin)
         -> std::optional<std::uint64_t>;
 
     /**
@@ -231,8 +283,14 @@ namespace Prism::Application::OperationsManagementQueries
                 return MakeOperations(State, Value, Query.Correlation);
             else if constexpr (std::is_same_v<ValueType, Prism::Operations::SessionTraceRead>)
                 return MakeTrace(State, Value, Query.Correlation);
-            else
+            else if constexpr (std::is_same_v<ValueType, Prism::Operations::EventsRead>)
+            {
                 return MakeEvents(State, Value, Query.Correlation);
+            }
+            else
+            {
+                return QueryRes::Invalid(Query.Correlation);
+            }
         }
     };
 

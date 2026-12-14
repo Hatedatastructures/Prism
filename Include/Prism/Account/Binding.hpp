@@ -5,6 +5,7 @@
 #include <Prism/Account/Material.hpp>
 #include <Prism/Account/Policy/Policy.hpp>
 #include <Prism/Account/Runtime.hpp>
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 
 #include <memory>
 #include <utility>
@@ -95,4 +96,12 @@ namespace Prism::Account
         /** @brief 共享的账户运行时账本。 */
         const std::shared_ptr<AccountRuntime> Runtime_;
     };
+
+    /**
+     * @brief 在逻辑传输开始时取得账户共享的有效载荷预算。
+     * @param Binding 同步借用的根连接或子流绑定，匿名传输可为空。
+     * @return 有运行时账本时始终返回共享预算以感知重载策略；无账本且无限制时返回空指针，否则返回错误。
+     */
+    [[nodiscard]] auto TransferFor(const std::shared_ptr<const AccountBinding>& Binding) noexcept
+        -> Contract::PayloadAccess;
 } // namespace Prism::Account

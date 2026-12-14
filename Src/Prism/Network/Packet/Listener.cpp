@@ -44,12 +44,54 @@
 #ifndef UDP_SEND_MSG_SIZE
 #define UDP_SEND_MSG_SIZE 2
 #endif
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+#elif defined(__linux__)
+#include <cerrno>
+#include <netinet/udp.h>
+#include <sys/socket.h>
 #endif
 
 namespace Prism::Boundary
 {
     namespace
     {
+        /**
+         * @brief 配置监听 UDP 套接字的内核缓冲并关闭 Windows ICMP 重置中断。
+         * @param Socket 已打开的 UDP 套接字。
+         */
+        auto ConfigureDatagramSocketBuffers(Net::ip::udp::socket& Socket) noexcept
+            -> void
+        {
+#ifdef _WIN32
+            BOOL NewBehavior = FALSE;
+            DWORD Returned = 0;
+            (void)::WSAIoctl(static_cast<SOCKET>(Socket.native_handle()), SIO_UDP_CONNRESET, &NewBehavior,
+                sizeof(NewBehavior), nullptr, 0, &Returned, nullptr, nullptr);
+#endif
+            constexpr std::array<int, 4> Candidates{8 * 1024 * 1024, 4 * 1024 * 1024, 2 * 1024 * 1024,
+                1024 * 1024};
+            for (const auto Bytes : Candidates)
+            {
+                boost::system::error_code Ignored;
+                Socket.set_option(Net::socket_base::receive_buffer_size(Bytes), Ignored);
+                if (!Ignored)
+                {
+                    break;
+                }
+            }
+            for (const auto Bytes : Candidates)
+            {
+                boost::system::error_code Ignored;
+                Socket.set_option(Net::socket_base::send_buffer_size(Bytes), Ignored);
+                if (!Ignored)
+                {
+                    break;
+                }
+            }
+        }
+
         /**
          * @brief 将当前异常转换为系统错误码。
          * @return 保留原生系统错误；分配失败返回内存错误，其他异常返回 I/O 错误。
@@ -538,6 +580,36 @@ namespace Prism::Boundary
                 return UsoSendResult::Unsupported;
             }
             return UsoSendResult::Failed;
+#elif defined(__linux__) && defined(UDP_SEGMENT)
+            iovec Buffer{};
+            Buffer.iov_base = Owner->UsoStaging.data();
+            Buffer.iov_len = Segments.TotalBytes;
+            std::array<std::uint8_t, CMSG_SPACE(sizeof(std::uint16_t))> Control{};
+            msghdr Message{};
+            Message.msg_name = const_cast<sockaddr*>(Peer.data());
+            Message.msg_namelen = static_cast<socklen_t>(Peer.size());
+            Message.msg_iov = &Buffer;
+            Message.msg_iovlen = 1;
+            Message.msg_control = Control.data();
+            Message.msg_controllen = Control.size();
+            auto* Header = CMSG_FIRSTHDR(&Message);
+            Header->cmsg_level = SOL_UDP;
+            Header->cmsg_type = UDP_SEGMENT;
+            Header->cmsg_len = CMSG_LEN(sizeof(std::uint16_t));
+            const auto SegmentSize = static_cast<std::uint16_t>(Segments.SegmentBytes);
+            std::memcpy(CMSG_DATA(Header), &SegmentSize, sizeof(SegmentSize));
+            const auto Sent = ::sendmsg(Owner->Socket.native_handle(), &Message, MSG_NOSIGNAL);
+            if (Sent >= 0 && static_cast<std::size_t>(Sent) == Segments.TotalBytes)
+            {
+                Owner->UsoState = UsoSupport::Supported;
+                return UsoSendResult::Success;
+            }
+            const auto Error = errno;
+            if (Sent < 0 && (Error == EINVAL || Error == EOPNOTSUPP || Error == ENOPROTOOPT || Error == EIO))
+            {
+                return UsoSendResult::Unsupported;
+            }
+            return UsoSendResult::Failed;
 #else
             (void)Owner;
             (void)Peer;
@@ -900,12 +972,12 @@ namespace Prism::Boundary
             }
             std::array<ReceivedPacket, Detail::ReceiveWindow::Depth> Packets;
             std::size_t Count = 0U;
-            for (; Count < Packets.size(); ++Count)
+            const auto ReadyTotal = ReceiveSlots->ReadyCount();
+            for (; Count < ReadyTotal && Count < Packets.size(); ++Count)
             {
-                auto& Slot = ReceiveSlots->At((Index + Count) % Packets.size());
-                if (!Slot.Completed)
-                    break;
-                if (Slot.Error)
+                const auto SlotIdx = ReceiveSlots->ReadyIndexAt(Count);
+                auto& Slot = ReceiveSlots->At(SlotIdx);
+                if (!Slot.Completed || Slot.Error)
                     break;
                 Packets[Count] = {std::span(Slot.Buffer).first(Slot.Size), Slot.Peer};
             }
@@ -972,7 +1044,12 @@ namespace Prism::Boundary
     auto IsRecoverableReceiveError(const boost::system::error_code Error) noexcept
         -> bool
     {
-        return Error == Net::error::connection_refused || Error == Net::error::connection_reset;
+        return Error == Net::error::connection_refused || Error == Net::error::connection_reset ||
+            Error == Net::error::message_size || Error == Net::error::no_buffer_space ||
+            Error == Net::error::no_memory || Error == Net::error::host_unreachable ||
+            Error == Net::error::network_unreachable || Error == Net::error::connection_aborted ||
+            Error == Net::error::interrupted || Error == Net::error::try_again ||
+            Error == Net::error::would_block;
     }
 
     DatagramSender::DatagramSender(std::shared_ptr<Net::ip::udp::socket> Socket) : Socket_(std::move(Socket))
@@ -1079,6 +1156,7 @@ namespace Prism::Boundary
         if (!Error)
         {
             State->Socket.non_blocking(true, Error);
+            ConfigureDatagramSocketBuffers(State->Socket);
         }
 #if !defined(_WIN32)
         if (!Error)

@@ -94,7 +94,7 @@ namespace Prism::Runtime::Detail
             SlotValue.Value = std::move(CommandValue);
             Result = WorkerDispatchResult::Accepted;
         }
-        SlotValue.Sequence.store(Reserved.Position + 1, std::memory_order_release);
+        SlotValue.Sequence.store(Reserved.Position + 1, std::memory_order_seq_cst);
         return PostOutcome{Result, true};
     }
 

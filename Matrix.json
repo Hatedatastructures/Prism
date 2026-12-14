@@ -1,12 +1,12 @@
 {
   "SchemaVersion": 1,
   "Runtime": {
-    "WorkerCount": 8,
+    "WorkerCount": 4,
     "RequiredCapabilities": [],
     "SessionTimeout": 180000,
     "BytePool": {
-      "InitialBytes": 8388608,
-      "GrowthBytes": 16777216,
+      "InitialBytes": 4194304,
+      "GrowthBytes": 8388608,
       "LimitBytes": 268435456
     }
   },

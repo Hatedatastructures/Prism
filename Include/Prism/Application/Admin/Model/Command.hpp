@@ -138,6 +138,38 @@ namespace Prism::Operations
         std::string ConfigurationJson;
     };
 
+    /** @brief 当前周期允许的两类调整。 */
+    enum class AdjustKind : std::uint8_t
+    {
+        /** @brief 增加有限额度。 */
+        AddAllowance,
+        /** @brief 释放异常终止后无法确定结算结果的占用。 */
+        ReleaseUncertain,
+    };
+
+    /** @brief 仅针对已核对代次、周期和账本版本的调整请求。 */
+    struct AdjustCommand final
+    {
+        /** @brief 关联请求标识。 */
+        Prism::RequestId Correlation{};
+        /** @brief 打开调整表单时的配置代次。 */
+        Prism::GenerationId Generation{};
+        /** @brief 稳定账户标识。 */
+        std::string Key;
+        /** @brief 账本周期起点，单位为 Unix 毫秒。 */
+        std::uint64_t CycleStart{0};
+        /** @brief 预期账本修订。 */
+        std::uint64_t Revision{0};
+        /** @brief 增加额度或释放异常占用。 */
+        AdjustKind Kind{AdjustKind::AddAllowance};
+        /** @brief 要调整的正字节数。 */
+        std::uint64_t Bytes{0};
+        /** @brief 调用者提供的原因，仅写入账本。 */
+        std::string Reason;
+        /** @brief 持久化端去重使用的幂等键。 */
+        std::string RequestKey;
+    };
+
     /** @brief 请求撤销账户，并可同时关闭其会话。 */
     struct RevokeCommand final
     {
@@ -213,7 +245,7 @@ namespace Prism::Operations
 
     /** @brief 管理面支持的命令值及其具体参数。 */
     using CommandValue = std::variant<ReloadCommand, RevokeCommand, CancelCommand, StreamResetCommand,
-        ProcessDrainCommand, WorkerDrainCommand>;
+        ProcessDrainCommand, WorkerDrainCommand, AdjustCommand>;
 
     /** @brief 封装一种管理命令及其参数。 */
     struct Command final

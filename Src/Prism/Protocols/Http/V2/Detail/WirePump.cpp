@@ -662,12 +662,7 @@ namespace Prism::Http2::Detail
         auto Writable = Session_->WritableBytes(Current.StreamId);
         if (Writable == 0)
         {
-            const auto Flushed = co_await FlushBatch();
-            if (!Flushed)
-            {
-                co_return false;
-            }
-            if (FirstFailure_.Failed() || Closed_)
+            if (!co_await FlushBatch() || FirstFailure_.Failed() || Closed_)
                 co_return false;
             Writable = Session_->WritableBytes(Current.StreamId);
             if (Writable == 0 && InputClosed_)
@@ -700,52 +695,37 @@ namespace Prism::Http2::Detail
             }
             Writable = Session_->WritableBytes(Current.StreamId);
             if (Writable == 0)
-            {
                 co_return true;
-            }
         }
         const auto FrameLimit =
             (std::min)(static_cast<std::size_t>(Session_->PeerMaxFrameSize()), FrameReserve - 9U);
-        const auto PrefixRemaining = Current.Offset < Current.Payload.size();
-        std::size_t Remaining;
-        if (PrefixRemaining)
+        std::span<const std::byte> Pending;
+        if (Current.Offset < Current.Payload.size())
         {
-            Remaining = Current.Payload.size() - Current.Offset;
+            Pending = std::span<const std::byte>(Current.Payload).subspan(Current.Offset);
         }
         else
         {
-            Remaining = Current.Borrowed.size() - (Current.Offset - Current.Payload.size());
+            Pending = Current.Borrowed.subspan(Current.Offset - Current.Payload.size());
         }
-        auto Count = (std::min)((std::min)(Writable, FrameLimit), Remaining);
+        auto Count = (std::min)((std::min)(Writable, FrameLimit), Pending.size());
         if (!WithinBudget(Count + 9U, WireBudget))
         {
-            const auto Flushed = co_await FlushBatch();
-            if (!Flushed)
-                co_return false;
-            if (FirstFailure_.Failed() || Closed_)
+            if (!co_await FlushBatch() || FirstFailure_.Failed() || Closed_)
                 co_return false;
             Writable = Session_->WritableBytes(Current.StreamId);
             if (Writable == 0)
                 co_return true;
             const auto CurrentFrameLimit =
                 (std::min)(static_cast<std::size_t>(Session_->PeerMaxFrameSize()), FrameReserve - 9U);
-            Count = (std::min)((std::min)(Writable, CurrentFrameLimit), Remaining);
+            Count = (std::min)((std::min)(Writable, CurrentFrameLimit), Pending.size());
             if (!WithinBudget(Count + 9U, WireBudget))
             {
                 (void)RejectOverBudget();
                 co_return false;
             }
         }
-        std::span<const std::byte> Fragment;
-        if (PrefixRemaining)
-        {
-            Fragment = std::span<const std::byte>(Current.Payload).subspan(Current.Offset, Count);
-        }
-        else
-        {
-            Fragment = Current.Borrowed.subspan(Current.Offset - Current.Payload.size(), Count);
-        }
-        const auto Status = Session_->AppendData({Current.StreamId, Fragment, false}, Batch_);
+        const auto Status = Session_->AppendData({Current.StreamId, Pending.first(Count), false}, Batch_);
         if (Status == SubmitDataStatus::Blocked)
         {
             // 即使控制状态暂时与快照不一致，也要让读驱动有机会处理信用更新。
@@ -756,23 +736,19 @@ namespace Prism::Http2::Detail
         {
             auto Code = Prism::Fault::Code::InvalidArgument;
             if (Status == SubmitDataStatus::Closed)
-            {
                 Code = Prism::Fault::Code::ConnectionAborted;
-            }
             RecordFailure({Code});
             co_return false;
         }
         Current.Offset += Count;
-        // 同步 plane 写在热路径内联完成不挂起：装配循环必须让出 executor，
-        // 否则写协程独霸串行域，读 driver 无法运行处理 WINDOW_UPDATE，信用永远不来。
-        co_await Net::post(Session_->Executor(), Net::use_awaitable);
-        if (Batch_.size() >= FlushThreshold)
+        YieldBytes_ += Count;
+        if (Batch_.size() >= FlushThreshold && !co_await FlushBatch())
+            co_return false;
+        constexpr std::size_t YieldBudgetBytes = 256U * 1024U;
+        if (YieldBytes_ >= YieldBudgetBytes)
         {
-            const auto Flushed = co_await FlushBatch();
-            if (!Flushed)
-            {
-                co_return false;
-            }
+            YieldBytes_ = 0U;
+            co_await Net::post(Session_->Executor(), Net::use_awaitable);
         }
         co_return true;
     }

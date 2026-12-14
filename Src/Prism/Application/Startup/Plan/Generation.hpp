@@ -152,7 +152,10 @@ namespace Prism::Application::Startup::GenerationPhase
             return std::unexpected(
                 Startup::MakeStartupError(StartupErrorCode::Runtime, "Accounts", "账户身份准备owner不可用"));
         }
+        const auto RootSlots =
+            Prism::Account::ComputeRootLeaseSlots(Phase.Generation->Configuration().Runtime.MaxConnections);
         auto Store = std::make_shared<Prism::Account::AccountStore>(Prism::Account::StoreOptions{
+            .RootLeaseSlots = RootSlots,
             .WorkerCount = static_cast<std::uint32_t>(Phase.Generation->Configuration().Runtime.WorkerCount),
             .RuntimeRegistry = Identities->RuntimeRegistry(),
             .RevokeRuntimesOnSeal = false});
@@ -191,12 +194,6 @@ namespace Prism::Application::Startup::GenerationPhase
             const auto Endpoint = BoundaryStartup::MakeEndpoint(TcpConfigurations[Index], Index);
             if (!Endpoint)
                 return std::unexpected(Endpoint.error());
-            if (const auto Credentials = ConfigurationStartup::ValidateSampleCredentials(
-                    Phase.Generation->Configuration(), *Endpoint);
-                !Credentials)
-            {
-                return std::unexpected(Credentials.error());
-            }
             if (const auto Available = BoundaryStartup::CheckBindAvailable(*Endpoint, Index); !Available)
             {
                 return std::unexpected(Available.error());

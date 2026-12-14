@@ -64,6 +64,8 @@ namespace Prism::Composition::Provider
     {
         /** @brief 已准备的 Reality 配置。 */
         Prism::Reality::PreparedConfig Config;
+        /** @brief 认证失败时向伪装目标站点的回落透传选项。 */
+        std::optional<Recognition::RealityFallbackOptions> Fallback{};
     };
 
     /** @brief ShadowTLS 载体的准备材料。 */

@@ -89,9 +89,9 @@ namespace Prism::Boundary
     {
     public:
         /** @brief 单连接重组 CRYPTO 缓冲容量上限。 */
-        static constexpr std::size_t Capacity = 4096U;
+        static constexpr std::size_t Capacity = 8192U;
         /** @brief 最多跟踪的非连续区间数。 */
-        static constexpr std::size_t MaxRanges = 8U;
+        static constexpr std::size_t MaxRanges = 16U;
 
         /**
          * @brief 解密一条 QUIC v1/v2 Initial 包并将其中 CRYPTO 帧合并至重组缓冲。
@@ -123,8 +123,8 @@ namespace Prism::Boundary
 
         /** @brief 首个合法 Initial 包的 QUIC 版本号。 */
         std::uint32_t Version_{0};
-        /** @brief 固定容量 CRYPTO 重组缓冲。 */
-        std::array<std::uint8_t, Capacity> Buffer_{};
+        /** @brief 固定容量 CRYPTO 重组缓冲（仅在 ContiguousLen_ 范围内有效，免去构造清零）。 */
+        std::array<std::uint8_t, Capacity> Buffer_;
         /** @brief 已合并的非重叠写入区间。 */
         std::array<Range, MaxRanges> Ranges_{};
         /** @brief 有效区间数量。 */

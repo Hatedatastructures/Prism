@@ -71,8 +71,12 @@ int main(int Argc, char** Argv)
             Request.LaneCount = LaneCount;
             Request.ForwardOrder = ForwardOrder;
             Request.ServerFirst = ForwardOrder;
+            std::printf("running mux round=%zu lanes=%zu total=%zu block=%zu fragment=%zu\n",
+                Round + 1U, LaneCount, Request.Input.Total, Request.Input.Block, Request.Input.Fragment);
+            std::fflush(stdout);
             const auto Result = TransferPerfMux::RunRound(Request);
             TransferPerfMux::PrintRound(Result);
+            std::fflush(stdout);
             AllValid = Result.Valid() && AllValid;
         }
     }

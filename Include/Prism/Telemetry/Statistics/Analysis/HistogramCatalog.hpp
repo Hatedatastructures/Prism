@@ -57,5 +57,11 @@ namespace Prism::Statistics
         std::vector<HistoryProtocol> Protocols;
         /** @brief 本代入站入口映射。 */
         std::vector<HistoryIngress> Ingresses;
+        /** @brief 当前工作线程数。 */
+        std::uint64_t Workers{0};
+        /** @brief 配置采样周期，单位为毫秒。 */
+        std::uint64_t Interval{1'000U};
+        /** @brief 内存历史字节预算；零表示使用默认内存记录上限。 */
+        std::uint64_t MemoryBudgetBytes{0U};
     };
 } // namespace Prism::Statistics

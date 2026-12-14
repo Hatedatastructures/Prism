@@ -39,21 +39,6 @@ namespace Prism::Restls::Detail
     namespace Net = boost::asio;
     using Net::experimental::awaitable_operators::operator||;
 
-    namespace HandshakeDetail
-    {
-        /**
-         * @brief 把传输层退休失败投影为 Restls 失败。
-         * @param Value 仅在本次调用期间借用的传输层失败。
-         * @return 保留 Restls 分类与原生原因的失败值。
-         */
-        [[nodiscard]] inline auto RetirementFailure(const Prism::Fault::Failure& Value) noexcept
-            -> Failure
-        {
-            const auto Native = Prism::Fault::ToNative(Value);
-            return {MapWireError(Native), Native};
-        }
-    } // namespace HandshakeDetail
-
     /**
      * @brief 单个 Restls 服务端中间人请求 owner。
      * @note 失败时尝试关闭并排空已有传输。
@@ -190,23 +175,23 @@ namespace Prism::Restls::Detail
                 Failure CleanupFailure;
                 if (!TargetRetirement)
                 {
-                    CleanupFailure = HandshakeDetail::RetirementFailure(TargetRetirement.error());
+                    CleanupFailure = WireFailure(TargetRetirement.error());
                 }
                 if (!ConnectionRetirement)
                 {
                     CleanupFailure = PreserveFirstFailure(CleanupFailure,
-                        HandshakeDetail::RetirementFailure(ConnectionRetirement.error()));
+                        WireFailure(ConnectionRetirement.error()));
                 }
                 co_return std::unexpected(PreserveFirstFailure(Initialized.error(), CleanupFailure));
             }
             if (!TargetRetirement)
             {
                 const auto ConnectionRetirement = co_await RetireConnection(std::move(Connection));
-                const auto TargetFailure = HandshakeDetail::RetirementFailure(TargetRetirement.error());
+                const auto TargetFailure = WireFailure(TargetRetirement.error());
                 Failure CleanupFailure;
                 if (!ConnectionRetirement)
                 {
-                    CleanupFailure = HandshakeDetail::RetirementFailure(ConnectionRetirement.error());
+                    CleanupFailure = WireFailure(ConnectionRetirement.error());
                 }
                 co_return std::unexpected(PreserveFirstFailure(TargetFailure, CleanupFailure));
             }
@@ -228,7 +213,7 @@ namespace Prism::Restls::Detail
             {
                 auto Dialed = co_await Options_.DialTarget(std::span<const std::uint8_t>(ClientHello));
                 if (!Dialed)
-                    co_return std::unexpected(HandshakeDetail::RetirementFailure(Dialed.error()));
+                    co_return std::unexpected(WireFailure(Dialed.error()));
                 if (!*Dialed)
                     co_return std::unexpected(ProtocolFailure(Prism::Error::NotOpen));
                 co_return std::move(*Dialed);
@@ -259,7 +244,7 @@ namespace Prism::Restls::Detail
         {
             const auto Retired = co_await Retirement::RetireAndDrain(std::move(Inbound));
             if (!Retired)
-                Primary = PreserveFirstFailure(Primary, HandshakeDetail::RetirementFailure(Retired.error()));
+                Primary = PreserveFirstFailure(Primary, WireFailure(Retired.error()));
             co_return std::unexpected(Primary);
         }
 
@@ -276,9 +261,9 @@ namespace Prism::Restls::Detail
             const auto Target = co_await Retirement::RetireAndDrain(std::move(Session->Target));
             const auto Client = co_await Retirement::RetireAndDrain(std::move(Session->Client));
             if (!Target)
-                Primary = PreserveFirstFailure(Primary, HandshakeDetail::RetirementFailure(Target.error()));
+                Primary = PreserveFirstFailure(Primary, WireFailure(Target.error()));
             if (!Client)
-                Primary = PreserveFirstFailure(Primary, HandshakeDetail::RetirementFailure(Client.error()));
+                Primary = PreserveFirstFailure(Primary, WireFailure(Client.error()));
             co_return std::unexpected(Primary);
         }
 

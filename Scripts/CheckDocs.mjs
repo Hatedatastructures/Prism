@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 // 校验问题台账、生产源码和可选文档范围内的仓库文件路径是否存在且大小写完全匹配。
 // 用法：node Scripts/CheckDocs.mjs [--full]
@@ -54,7 +55,7 @@ const isRetired = (p) => deletedSet.has(p) || [...retiredDirs].some((d) => d && 
 
 const buckets = { retired: [], mainOnly: [], wrongPath: [], unknown: [], caseMismatch: [], historical: [] };
 // 双树引用是合法写法；执行树里不存在、主树里存在的路径单独归一类，不算笔误。
-const MAIN_ROOT = process.env.PRISM_MAIN_TREE || "I:/code/Prism";
+const MAIN_ROOT = process.env.PRISM_MAIN_TREE || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 主树存在性也必须**逐段大小写校核**：`fs.existsSync` 在 Windows 上大小写不敏感，
 // 会把「主树只有 Protocols/」与「主树只有 protocols/」两种事实判成一样，从而把真实错拼
 // 豁免成「跨树引用」。本仓库正在做双树对账（E-39/E-44），这个豁免若不准就会直接吞掉缺陷。

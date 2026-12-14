@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useId } from 'react';
-import { ArrowRight, Bell, CircleAlert, TriangleAlert } from 'lucide-react';
+import { ArrowRight, CircleAlert, TriangleAlert } from 'lucide-react';
 import { NavLink } from 'react-router';
 import { FormatTime } from '../../Components/Ui';
 import type { EventPage } from '../../Services/DataSource';
@@ -31,11 +31,8 @@ export function AlertPeek(
 
     return (
         <section className="overview-alerts" aria-labelledby={Heading}>
-            <header className="overview-card-heading">
-                <h2 id={Heading}>
-                    <Bell aria-hidden="true" />
-                    近期告警
-                </h2>
+            <header className="overview-heading">
+                <h2 id={Heading}>近期告警</h2>
                 <NavLink className="overview-link" to={WithTime('/events', Input.Params)}>
                     查看事件
                     <ArrowRight aria-hidden="true" />
@@ -43,27 +40,34 @@ export function AlertPeek(
             </header>
             <div className="overview-alert-body">
                 {Alerts.length > 0 ? (
-                    <ul className="divide-y" aria-label="当前进程的告警预览">
+                    <ul aria-label="当前进程的告警预览">
                         {Alerts.map(Event => {
                             const IsError = Event.Severity === 'error';
                             const Icon = IsError ? CircleAlert : TriangleAlert;
                             const Message = Event.Message || Event.Kind;
+                            const Target = new URLSearchParams({
+                                event: Event.Id,
+                                sequence: String(Event.Sequence),
+                                process: Event.ProcessId,
+                                generation: Event.GenerationId,
+                            });
                             return (
-                                <li key={Event.Id} className="overview-alert-row">
-                                    <span className="overview-alert-icon" data-error={IsError}>
-                                        <Icon aria-hidden="true" />
-                                    </span>
-                                    <div className="min-w-0">
-                                        <p className="truncate font-medium" title={Message}>
-                                            {Message}
-                                        </p>
-                                        <p className="text-xs text-muted-foreground">
-                                            {IsError ? '错误' : '警告'}
-                                        </p>
-                                    </div>
-                                    <time className="overview-alert-time" dateTime={Event.Time}>
-                                        {FormatTime(Event.Time)}
-                                    </time>
+                                <li key={Event.Id}>
+                                    <NavLink className="overview-alert-row" to={WithTime(`/events?${Target}`, Input.Params)}>
+                                        <span className="overview-alert-icon" data-error={IsError}>
+                                            <Icon aria-hidden="true" />
+                                        </span>
+                                        <div className="min-w-0">
+                                            <p className="truncate" title={Message}>{Message}</p>
+                                            <p className="overview-alert-meta">
+                                                {IsError ? '错误' : '警告'} · #{Event.Sequence}
+                                                {Event.WorkerId && ` · ${Event.WorkerId}`}
+                                            </p>
+                                        </div>
+                                        <time className="overview-alert-time" dateTime={Event.Time}>
+                                            {FormatTime(Event.Time)}
+                                        </time>
+                                    </NavLink>
                                 </li>
                             );
                         })}

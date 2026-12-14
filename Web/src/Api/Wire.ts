@@ -116,16 +116,10 @@ export function FailureText(Value: unknown): string | null {
     return `${Text(Item.code)}${Item.native_category ? ` (${Text(Item.native_category)}:${String(Item.native_value)})` : ''}`;
 }
 
-/**
- * @brief 解码管理接口的启动身份。
- * @param Value 服务端返回的原始数据。
- * @return 已验证的实例身份、能力和命令凭据；必需字段无效时抛出错误。
- */
-/** @note 仅接受 API 版本 2；实例键须含非空白字符，进程实例标识和命令令牌分别为 32 和 64 个十六进制字符。 */
-export function DecodeBootstrap(Value: unknown): BootstrapSnapshot &
-    Readonly<{
-        CommandToken: string;
-    }> {
+function DecodeCommonIdentity(Value: unknown): {
+    Item: Record<string, unknown>;
+    Snapshot: BootstrapSnapshot;
+} {
     const Item = RecordValue(Value);
     if (Item.api_version !== '2') {
         throw new Error('Operations API 版本不匹配，需要版本 2');
@@ -136,16 +130,44 @@ export function DecodeBootstrap(Value: unknown): BootstrapSnapshot &
     if (typeof Item.process_incarnation !== 'string' || !/^[0-9a-f]{32}$/i.test(Item.process_incarnation)) {
         throw new Error('Bootstrap process_incarnation 字段无效');
     }
+    return {
+        Item,
+        Snapshot: {
+            ApiVersion: '2',
+            InstanceKey: Text(Item.instance_key),
+            ProcessId: Decimal(Item.process_id),
+            Incarnation: Text(Item.process_incarnation),
+            Capabilities: List(Item.capabilities).map(Text),
+        },
+    };
+}
+
+/**
+ * @brief 解码不含命令凭据的管理接口实例身份与能力。
+ * @param Value 服务端返回的原始数据。
+ * @return 已验证的实例身份与能力快照；必需字段无效时抛出错误。
+ */
+export function DecodeMetadata(Value: unknown): BootstrapSnapshot {
+    return { ...DecodeCommonIdentity(Value).Snapshot, ReadOnly: true };
+}
+
+/**
+ * @brief 解码管理接口的启动身份。
+ * @param Value 服务端返回的原始数据。
+ * @return 已验证的实例身份、能力和命令凭据；必需字段无效时抛出错误。
+ */
+/** @note 仅接受 API 版本 2；实例键须含非空白字符，进程实例标识和命令令牌分别为 32 和 64 个十六进制字符。 */
+export function DecodeBootstrap(Value: unknown): BootstrapSnapshot &
+    Readonly<{
+        CommandToken: string;
+    }> {
+    const { Item, Snapshot } = DecodeCommonIdentity(Value);
     if (typeof Item.command_token !== 'string' || !/^[0-9a-f]{64}$/i.test(Item.command_token)) {
         throw new Error('Bootstrap command_token 字段无效');
     }
     return {
-        ApiVersion: '2',
-        InstanceKey: Text(Item.instance_key),
-        ProcessId: Decimal(Item.process_id),
-        Incarnation: Text(Item.process_incarnation),
+        ...Snapshot,
         CommandToken: Text(Item.command_token),
-        Capabilities: List(Item.capabilities).map(Text),
     };
 }
 
@@ -224,6 +246,7 @@ export function DecodeTracePage(Input: unknown): TracePage {
 /** @brief 操作记录和命令结果共同接受的状态值。 */
 const OperationStates: readonly string[] = [
     'accepted',
+    'running',
     'completed',
     'rejected',
     'unavailable',

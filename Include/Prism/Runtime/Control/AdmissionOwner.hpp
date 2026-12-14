@@ -15,52 +15,13 @@
 #include <Prism/Runtime/WorkGroup.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
-#include <atomic>
-#include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-
-namespace Prism::Runtime
-{
-    /**
-     * @class AffinityBalancer
-     * @brief 为每次准入原子轮转选择 worker。
-     */
-    class AffinityBalancer
-    {
-    public:
-        /**
-         * @brief 创建工作线程轮转选择器。
-         * @param WorkerCount 可选工作线程数量；零按一处理。
-         */
-        explicit AffinityBalancer(std::size_t WorkerCount);
-
-        /**
-         * @brief 原子轮转选择一个工作线程下标。
-         * @return 从零开始的工作线程下标。
-         */
-        [[nodiscard]] auto Select() const noexcept
-            -> std::size_t;
-
-        /**
-         * @brief 查询参与轮转的工作线程数。
-         * @return 至少为一的工作线程数。
-         */
-        [[nodiscard]] auto WorkerCount() const noexcept
-            -> std::size_t;
-
-    private:
-        /** @brief 参与轮转的工作线程数。 */
-        std::size_t WorkerCount_{1};
-        /** @brief 下一次选择使用的原子序号。 */
-        mutable std::atomic_size_t Next_{0};
-    };
-} // namespace Prism::Runtime
 
 namespace Prism::Runtime::Detail
 {
@@ -81,6 +42,8 @@ namespace Prism::Runtime::Detail
         Prism::WorkerId Worker{};
         /** @brief 准入时固定的配置代次。 */
         Prism::Foundation::GenerationPin GenerationPin;
+        /** @brief 已知的入站对端 IP 地址；空值时由接收阶段懒惰读取。 */
+        std::optional<Net::ip::address> PeerAddress;
     };
 
     /** @brief 真实 listener 准入事务，拥有 quota 到 transport/drain 的全部冷路径交接。 */
@@ -94,8 +57,6 @@ namespace Prism::Runtime::Detail
             Net::any_io_executor ListenerExecutor;
             /** @brief 监听器共享连接配额。 */
             std::shared_ptr<ConnectionGate::Quota> ConnectionQuota;
-            /** @brief 借用的工作线程选择器。 */
-            AffinityBalancer& Balancer;
             /** @brief 可选的借用工作线程组。 */
             WorkGroup* Workers{nullptr};
             /** @brief 取得当前配置代次的发布器。 */
@@ -103,8 +64,10 @@ namespace Prism::Runtime::Detail
             /** @brief 可选的借用回调，用于取得代次使用租约。 */
             const std::function<std::expected<Prism::Foundation::GenerationUseLease, Prism::Fault::Failure>(
                 const Prism::Foundation::GenerationPin&)>* AcquireGenerationUse{nullptr};
-            /** @brief 可选的预选工作线程标识；有效时直接复用 accept 阶段已选定的目标 worker。 */
+            /** @brief 配置工作线程组时必须提供的线程标识，由接收循环选定并核对。 */
             Prism::WorkerId PreselectedWorker{};
+            /** @brief 可选的已提取对端 IP 地址；非空时避免重复查询 remote_endpoint。 */
+            std::optional<Net::ip::address> PeerAddress;
         };
 
         /** @brief 保存选定工作线程及其准入回执和代次预约。 */
@@ -122,6 +85,8 @@ namespace Prism::Runtime::Detail
             Prism::Foundation::GenerationPin GenerationPin;
             /** @brief 可选的代次使用租约。 */
             Prism::Foundation::GenerationUseLease GenerationUse;
+            /** @brief 已读取的对端 IP 地址。 */
+            std::optional<Net::ip::address> PeerAddress;
         };
 
         /**

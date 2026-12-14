@@ -32,9 +32,8 @@ namespace Prism::Boundary
     auto QuicConnectionRegistryCloseOwner::Find(const Reservation* Value) const noexcept
         -> std::shared_ptr<Owner>
     {
-        const auto It = std::find_if(Owners_.begin(), Owners_.end(),
-            [Value](const auto& Pair) { return Pair.second->Admission.get() == Value; });
-        if (It == Owners_.end())
+        const auto It = OwnersByReservation_.find(Value);
+        if (It == OwnersByReservation_.end())
         {
             return {};
         }
@@ -55,10 +54,37 @@ namespace Prism::Boundary
             return {};
         }
         auto Value = std::make_shared<Owner>(Owner{std::move(Input.LeaseValue),
-            std::move(Input.ReservationValue), {std::move(Input.ConnectionId)}, {}, false});
+            std::move(Input.ReservationValue), {std::move(Input.ConnectionId)}, {}, false, false, {}, {},
+            false, 0U, std::move(Input.IpLease), std::move(Input.BindingId)});
         const auto [It, Inserted] = Owners_.emplace(Identity, Value);
         if (Inserted)
         {
+            const auto* ReservationKey = Value->Admission.get();
+            auto ReservationInserted = false;
+            auto CidIt = OwnersByCid_.end();
+            try
+            {
+                ReservationInserted = OwnersByReservation_.emplace(ReservationKey, Value).second;
+                CidIt = OwnersByCid_.emplace(Value->ConnectionIds.front(), Value);
+                if (!Value->BindingId.empty())
+                {
+                    std::lock_guard Lock(BindingCountsMutex_);
+                    ++ActiveByBinding_[Value->BindingId];
+                }
+            }
+            catch (...)
+            {
+                if (CidIt != OwnersByCid_.end())
+                {
+                    OwnersByCid_.erase(CidIt);
+                }
+                if (ReservationInserted)
+                {
+                    OwnersByReservation_.erase(ReservationKey);
+                }
+                Owners_.erase(It);
+                throw;
+            }
             return Value;
         }
         return It->second;
@@ -67,10 +93,27 @@ namespace Prism::Boundary
     auto QuicConnectionRegistryCloseOwner::AddConnectionId(Owner& Value, QuicCid ConnectionId)
         -> void
     {
-        if (std::find(Value.ConnectionIds.begin(), Value.ConnectionIds.end(), ConnectionId) ==
+        if (std::find(Value.ConnectionIds.begin(), Value.ConnectionIds.end(), ConnectionId) !=
             Value.ConnectionIds.end())
         {
-            Value.ConnectionIds.push_back(std::move(ConnectionId));
+            return;
+        }
+        Value.ConnectionIds.push_back(ConnectionId);
+        try
+        {
+            if (Value.LeaseValue)
+            {
+                const auto OwnerIt = Owners_.find(Value.LeaseValue->Identity());
+                if (OwnerIt != Owners_.end() && OwnerIt->second.get() == &Value)
+                {
+                    OwnersByCid_.emplace(std::move(ConnectionId), OwnerIt->second);
+                }
+            }
+        }
+        catch (...)
+        {
+            Value.ConnectionIds.pop_back();
+            throw;
         }
     }
 
@@ -78,32 +121,63 @@ namespace Prism::Boundary
         const std::span<const std::byte> ConnectionId) const
         -> std::shared_ptr<Owner>
     {
-        std::shared_ptr<Owner> MatchOwner;
-        for (const auto& Pair : Owners_)
+        const auto [First, Last] = OwnersByCid_.equal_range(ConnectionId);
+        if (First == Last)
         {
-            const auto Match =
-                std::find_if(Pair.second->ConnectionIds.begin(), Pair.second->ConnectionIds.end(),
-                    [ConnectionId](const QuicCid& Candidate)
-                    {
-                        return Candidate.size() == ConnectionId.size() &&
-                            std::equal(Candidate.begin(), Candidate.end(), ConnectionId.begin());
-                    });
-            if (Match != Pair.second->ConnectionIds.end())
-            {
-                if (MatchOwner)
-                {
-                    return {};
-                }
-                MatchOwner = Pair.second;
-            }
+            return {};
         }
-        return MatchOwner;
+        auto Next = First;
+        ++Next;
+        if (Next != Last)
+        {
+            return {};
+        }
+        return First->second;
     }
 
     auto QuicConnectionRegistryCloseOwner::Retire(const OwnerIdentity Identity)
         -> void
     {
-        Owners_.erase(Identity);
+        const auto It = Owners_.find(Identity);
+        if (It == Owners_.end())
+        {
+            return;
+        }
+        const auto OwnerPtr = It->second;
+        const auto BindingId = OwnerPtr->BindingId;
+        if (OwnerPtr->Admission)
+        {
+            OwnersByReservation_.erase(OwnerPtr->Admission.get());
+        }
+        for (const auto& Cid : OwnerPtr->ConnectionIds)
+        {
+            const auto [First, Last] = OwnersByCid_.equal_range(Cid);
+            for (auto CidIt = First; CidIt != Last; ++CidIt)
+            {
+                if (CidIt->second == OwnerPtr)
+                {
+                    OwnersByCid_.erase(CidIt);
+                    break;
+                }
+            }
+        }
+        Owners_.erase(It);
+        if (!BindingId.empty())
+        {
+            std::lock_guard Lock(BindingCountsMutex_);
+            const auto CountIt = ActiveByBinding_.find(BindingId);
+            if (CountIt != ActiveByBinding_.end())
+            {
+                if (CountIt->second <= 1U)
+                {
+                    ActiveByBinding_.erase(CountIt);
+                }
+                else
+                {
+                    --CountIt->second;
+                }
+            }
+        }
     }
 
     auto QuicConnectionRegistryCloseOwner::RequestClose(Owner& Value)
@@ -151,5 +225,23 @@ namespace Prism::Boundary
         -> std::size_t
     {
         return Owners_.size();
+    }
+
+    auto QuicConnectionRegistryCloseOwner::ActiveCountByBinding(const std::string_view BindingId) const noexcept
+        -> std::size_t
+    {
+        if (BindingId.empty())
+        {
+            return 0U;
+        }
+        std::lock_guard Lock(BindingCountsMutex_);
+        for (const auto& [Key, Count] : ActiveByBinding_)
+        {
+            if (Key == BindingId)
+            {
+                return Count;
+            }
+        }
+        return 0U;
     }
 } // namespace Prism::Boundary

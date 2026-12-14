@@ -99,6 +99,7 @@ namespace Prism::Application::OperationsEventProducer
             Event.Process = Operation.Process;
             Event.Operation = Operation.Operation.Value();
             Event.Kind = Specification.Kind;
+            Event.Action = Operation.Action;
             Event.Severity = Specification.Severity;
             Event.Terminal = Specification.Terminal;
             std::visit([&Event](const auto& Target) { ApplyTarget(Event, Target); }, Operation.Target);
@@ -148,7 +149,8 @@ namespace Prism::Application::OperationsEventProducer
                 Generation = Snapshot->Id();
             }
         }
-        return Identity{Process, Generation, Input.Operation, Input.Correlation, Input.Target};
+        return Identity{Process, Generation, Input.Operation, Input.Correlation, Input.Target,
+            Prism::Statistics::ProcessAction::Drain};
     }
 
     auto Append(const std::shared_ptr<Prism::Application::App::AppState>& State,

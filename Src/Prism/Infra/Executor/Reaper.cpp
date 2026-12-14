@@ -46,13 +46,20 @@ namespace Prism::Executor
     auto ExecutorReaper::CanDispatch(const boost::asio::any_io_executor& Executor) noexcept
         -> bool
     {
-        if (!Executor)
+        try
+        {
+            if (!Executor)
+                return false;
+            if (const auto Context = IoContextOwner::Find(Executor))
+                return Context->CanDispatch();
+            if (auto* ExternalIo = FindIo(Executor))
+                return !ExternalIo->stopped();
+            return true;
+        }
+        catch (...)
+        {
             return false;
-        if (const auto Context = IoContextOwner::Find(Executor))
-            return Context->CanDispatch();
-        if (auto* ExternalIo = FindIo(Executor))
-            return !ExternalIo->stopped();
-        return true;
+        }
     }
 
     ExecutorReaper::ExecutorReaper(Construction, boost::asio::any_io_executor Value)

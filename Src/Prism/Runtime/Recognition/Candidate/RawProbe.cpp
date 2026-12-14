@@ -152,8 +152,8 @@ namespace Prism::Recognition
     auto RawProbe::Inspect(Prism::SharedIoTransport Transport, std::shared_ptr<ProbeBuf> Buffer)
         -> Net::awaitable<RawIngressProbeResult>
     {
-        const auto Fill = co_await Buffer->ReadSomeWithTerminal(*Transport, 1U);
-        const auto Data = Buffer->Data();
+        auto Fill = co_await Buffer->ReadSomeWithTerminal(*Transport, ProbeBuf::InlineCapacity);
+        auto Data = Buffer->Data();
         if (Data.empty())
         {
             co_return ReplayResult(*Buffer,
@@ -167,46 +167,41 @@ namespace Prism::Recognition
                 RawIngressProbeResult{RawIngressKind::Cleartext, Prism::Fault::Code::Success,
                     Prism::Fault::ToNative(Fill.Failure), Prism::Error::None, std::move(Transport), {}});
         }
-        if (Fill.Status != RecognitionStatus::Accepted)
-        {
-            co_return ReplayResult(*Buffer,
-                Rejected(RejectedInput{std::move(Transport), MapFill(Fill.Status, Fill.Failure),
-                    Prism::Fault::ToNative(Fill.Failure)}));
-        }
 
-        auto PrefixFill = co_await Buffer->ReadSomeWithTerminal(*Transport, 1U);
-        auto PrefixData = Buffer->Data();
-        if (HasTlsVersionMismatch(PrefixData))
+        auto PrefixFill = Fill;
+        while (Data.size() < 2U)
+        {
+            if (PrefixFill.Status != RecognitionStatus::Accepted)
+            {
+                co_return ReplayResult(*Buffer,
+                    Rejected(RejectedInput{std::move(Transport),
+                        MapFill(PrefixFill.Status, PrefixFill.Failure),
+                        Prism::Fault::ToNative(PrefixFill.Failure)}));
+            }
+            PrefixFill = co_await Buffer->ReadSomeWithTerminal(*Transport, ProbeBuf::InlineCapacity);
+            Data = Buffer->Data();
+        }
+        if (HasTlsVersionMismatch(Data))
         {
             co_return ReplayResult(*Buffer,
                 RawIngressProbeResult{RawIngressKind::Cleartext, Prism::Fault::Code::Success,
                     Prism::Fault::ToNative(PrefixFill.Failure), Prism::Error::None, std::move(Transport),
                     {}});
         }
-        if (PrefixFill.Status != RecognitionStatus::Accepted)
-        {
-            co_return ReplayResult(*Buffer,
-                Rejected(RejectedInput{std::move(Transport), MapFill(PrefixFill.Status, PrefixFill.Failure),
-                    Prism::Fault::ToNative(PrefixFill.Failure)}));
-        }
 
-        while (PrefixData.size() < TlsRecordHeaderSize)
+        while (Data.size() < TlsRecordHeaderSize)
         {
-            PrefixFill =
-                co_await Buffer->ReadSomeWithTerminal(*Transport, TlsRecordHeaderSize - PrefixData.size());
-            PrefixData = Buffer->Data();
-            if (PrefixData.size() < TlsRecordHeaderSize)
+            if (PrefixFill.Status != RecognitionStatus::Accepted)
             {
-                if (PrefixFill.Status != RecognitionStatus::Accepted)
-                {
-                    co_return ReplayResult(*Buffer,
-                        Rejected(RejectedInput{std::move(Transport),
-                            MapFill(PrefixFill.Status, PrefixFill.Failure),
-                            Prism::Fault::ToNative(PrefixFill.Failure)}));
-                }
+                co_return ReplayResult(*Buffer,
+                    Rejected(RejectedInput{std::move(Transport),
+                        MapFill(PrefixFill.Status, PrefixFill.Failure),
+                        Prism::Fault::ToNative(PrefixFill.Failure)}));
             }
+            PrefixFill = co_await Buffer->ReadSomeWithTerminal(*Transport, ProbeBuf::InlineCapacity);
+            Data = Buffer->Data();
         }
-        if (!HasPlausibleTlsRecordHeader(PrefixData))
+        if (!HasPlausibleTlsRecordHeader(Data))
         {
             co_return ReplayResult(*Buffer,
                 RawIngressProbeResult{RawIngressKind::Cleartext, Prism::Fault::Code::Success,

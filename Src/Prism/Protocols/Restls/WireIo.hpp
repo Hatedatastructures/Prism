@@ -25,28 +25,7 @@ namespace Prism::Restls::Detail
     namespace Net = boost::asio;
 
     /**
-     * @brief 原生错误 → Restls 分类；Native 仍由 WireFailure 原样保存。
-     * @param ErrorCode 待分类的原生错误码。
-     * @return 无错误返回 None；EOF、取消和超时分别返回对应分类，其余返回 IoError。
-     */
-    [[nodiscard]] inline auto MapWireError(const std::error_code& ErrorCode) noexcept
-        -> Prism::Error
-    {
-        if (!ErrorCode)
-            return Prism::Error::None;
-        const auto Code = Prism::Fault::ToCode(ErrorCode);
-        if (Code == Prism::Fault::Code::Eof)
-            return Prism::Error::UnexpectedEof;
-        if (Code == Prism::Fault::Code::Canceled ||
-            ErrorCode == std::make_error_code(std::errc::operation_canceled))
-            return Prism::Error::Canceled;
-        if (Code == Prism::Fault::Code::Timeout || ErrorCode == std::make_error_code(std::errc::timed_out))
-            return Prism::Error::Timeout;
-        return Prism::Error::IoError;
-    }
-
-    /**
-     * @brief 映射 Restls 分类，并仅保留输入携带的原生 I/O cause。
+     * @brief 将已分类的拨号、传输或退休失败连同实际原生原因交给 Restls。
      * @param Value 待分类的失败信息。
      * @param Bytes 已处理的 wire 字节数。
      * @return 包含映射分类、原生原因和进度的 Restls 失败。
@@ -55,8 +34,7 @@ namespace Prism::Restls::Detail
         const std::size_t Bytes = 0) noexcept
         -> Failure
     {
-        const auto Classification = Prism::Fault::ToNative(Value);
-        return {MapWireError(Classification), Value.Native, Bytes};
+        return {Value.Code, Value.Native, Bytes};
     }
 
     /**
@@ -67,7 +45,7 @@ namespace Prism::Restls::Detail
     [[nodiscard]] inline auto InvalidProgress(const std::size_t Bytes = 0) noexcept
         -> Failure
     {
-        return {Prism::Error::IoError, std::make_error_code(std::errc::io_error), Bytes};
+        return {Prism::Fault::Code::IoError, std::make_error_code(std::errc::io_error), Bytes};
     }
 
     /**
@@ -98,7 +76,7 @@ namespace Prism::Restls::Detail
             Failure FailureValue;
             if (Read.Failure.Code == Prism::Fault::Code::WouldBlock)
             {
-                FailureValue = {Prism::Error::UnexpectedEof, {}, Read.Bytes};
+                FailureValue = {Prism::Fault::Code::Eof, {}, Read.Bytes};
             }
             else
             {
@@ -137,7 +115,7 @@ namespace Prism::Restls::Detail
     }
 
     /**
-     * @brief 将一条记录帧读入调用方复用缓冲；TLS alert 映射为 UnexpectedEof。
+     * @brief 将一条记录帧读入调用方复用缓冲；TLS alert 映射为 Eof。
      * @param Transport 读取 owner 的共享引用，须保持有效至协程结束。
      * @param[out] Wire 接收完整记录的复用缓冲；失败时清空。
      * @param[in,out] PendingTerminal 保存的终态，须保持有效至协程结束。
@@ -160,7 +138,7 @@ namespace Prism::Restls::Detail
         }
         if (Header[0] == 0x15)
         {
-            co_return std::unexpected(Failure{Prism::Error::UnexpectedEof, {}, Header.size()});
+            co_return std::unexpected(Failure{Prism::Fault::Code::Eof, {}, Header.size()});
         }
 
         const auto PayloadLength = (static_cast<std::size_t>(Header[3]) << 8U) | Header[4];
@@ -168,7 +146,7 @@ namespace Prism::Restls::Detail
             Header[0] == TlsApplicationData && PayloadLength < AuthHdrlen;
         if (HasApplicationAuthenticationHeader || PayloadLength > MaxRecordPayload)
         {
-            co_return std::unexpected(Failure{Prism::Error::BadLength, {}, Header.size()});
+            co_return std::unexpected(Failure{Prism::Fault::Code::BadMessage, {}, Header.size()});
         }
 
         Wire.resize(TlsHdrlen + PayloadLength);
@@ -191,7 +169,7 @@ namespace Prism::Restls::Detail
     }
 
     /**
-     * @brief 读取一条记录帧；TLS alert 映射为 UnexpectedEof。
+     * @brief 读取一条记录帧；TLS alert 映射为 Eof。
      * @param Transport 读取 owner 的共享引用，须保持有效至协程结束。
      * @param[in,out] PendingTerminal 保存的终态，须保持有效至协程结束。
      * @return 等待读取结束；成功返回 record，失败返回分类和进度。

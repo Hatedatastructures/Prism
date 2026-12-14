@@ -12,9 +12,11 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -210,7 +212,8 @@ namespace Prism::Runtime
         {
             Workers_.push_back(std::make_shared<Worker>(Worker::Options{Value.Process,
                 Prism::WorkerId{static_cast<std::uint64_t>(Index + 1)}, Value.Generation,
-                Value.MailboxCapacity, Value.Dns, Publication_, Value.Bytes, SharedBytes, Value.Storage}));
+                Value.MailboxCapacity, Value.Dns, Publication_, Value.Bytes, SharedBytes, Value.Storage,
+                Value.Outbound, Value.EnableIpv6}));
         }
     }
 
@@ -263,6 +266,109 @@ namespace Prism::Runtime
         -> std::size_t
     {
         return Workers_.size();
+    }
+
+    WorkGroup::ListenerCursor::ListenerCursor(WorkGroup* Group) noexcept : Group_(Group)
+    {
+        if (Group_ && Group_->Size() > 1U)
+        {
+            const auto Index = Group_->NextListener_.fetch_add(1U, std::memory_order_relaxed);
+            Next_.store(Index, std::memory_order_relaxed);
+        }
+    }
+
+    auto WorkGroup::ListenerCursor::Select() noexcept
+        -> Worker*
+    {
+        if (!Group_)
+        {
+            return nullptr;
+        }
+        const auto& Workers = Group_->Workers_;
+        const auto Count = Workers.size();
+        if (Count == 0U || Group_->Stopping_.load(std::memory_order_acquire))
+        {
+            return nullptr;
+        }
+        if (Count == 1U)
+        {
+            if (!Workers.front()->IsAccepting())
+            {
+                return nullptr;
+            }
+            return Workers.front().get();
+        }
+        const auto Start = Next_.fetch_add(1U, std::memory_order_relaxed) % Count;
+        auto* First = Workers[Start].get();
+        if (First->IsAccepting())
+        {
+            auto BestLoad = First->ActiveLoad();
+            if (BestLoad == 0U)
+            {
+                return First;
+            }
+            auto* Best = First;
+            if (Count <= 8U)
+            {
+                for (std::size_t Offset = 1U; Offset < Count; ++Offset)
+                {
+                    auto* Candidate = Workers[(Start + Offset) % Count].get();
+                    if (!Candidate->IsAccepting())
+                    {
+                        continue;
+                    }
+                    const auto CandidateLoad = Candidate->ActiveLoad();
+                    if (CandidateLoad < BestLoad)
+                    {
+                        Best = Candidate;
+                        BestLoad = CandidateLoad;
+                        if (BestLoad == 0U)
+                        {
+                            break;
+                        }
+                    }
+                }
+                return Best;
+            }
+            const std::array<std::size_t, 2U> Probes{(Start + 1U) % Count, (Start + Count / 2U) % Count};
+            for (const auto ProbeIndex : Probes)
+            {
+                auto* Candidate = Workers[ProbeIndex].get();
+                if (!Candidate->IsAccepting())
+                {
+                    continue;
+                }
+                const auto CandidateLoad = Candidate->ActiveLoad();
+                if (CandidateLoad < BestLoad)
+                {
+                    Best = Candidate;
+                    BestLoad = CandidateLoad;
+                }
+            }
+            return Best;
+        }
+        // 轮到已排空的线程时查找仍开放且负载最轻的入口。
+        Worker* Fallback = nullptr;
+        std::size_t FallbackLoad = (std::numeric_limits<std::size_t>::max)();
+        for (std::size_t Offset = 1U; Offset < Count; ++Offset)
+        {
+            auto* Candidate = Workers[(Start + Offset) % Count].get();
+            if (!Candidate->IsAccepting())
+            {
+                continue;
+            }
+            const auto CandidateLoad = Candidate->ActiveLoad();
+            if (Fallback == nullptr || CandidateLoad < FallbackLoad)
+            {
+                Fallback = Candidate;
+                FallbackLoad = CandidateLoad;
+                if (FallbackLoad == 0U)
+                {
+                    break;
+                }
+            }
+        }
+        return Fallback;
     }
 
     auto WorkGroup::RequestReclaimIdle() const
@@ -512,6 +618,19 @@ namespace Prism::Runtime
         -> bool
     {
         return Stopping_.load(std::memory_order_acquire);
+    }
+
+    auto WorkGroup::HasActiveTasks() const noexcept
+        -> bool
+    {
+        for (const auto& WorkerValue : Workers_)
+        {
+            if (WorkerValue && WorkerValue->Snapshot().ActiveTasks != 0U)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     auto WorkGroup::Snapshot() const

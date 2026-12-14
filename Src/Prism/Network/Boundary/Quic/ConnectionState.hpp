@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <expected>
 #include <functional>
 #include <map>
@@ -282,6 +283,14 @@ namespace Prism::Boundary
             -> std::size_t;
 
         /**
+         * @brief 按协议绑定标识查询当前保留的活跃连接数。
+         * @param BindingId 同步借用的协议绑定标识。
+         * @return 对应绑定的活跃连接数。
+         */
+        [[nodiscard]] auto ActiveConnectionCountByBinding(std::string_view BindingId) const noexcept
+            -> std::size_t;
+
+        /**
          * @brief 查询注册表的物理退休标志。
          * @return 已确认退休时为 true，否则为 false。
          */
@@ -474,45 +483,25 @@ namespace Prism::Boundary
             const std::shared_ptr<QuicConnectionRegistryCloseOwner::Owner>& Owner)
             -> void;
 
-        /**
-         * @brief 判断对端地址是否存在索引。
-         * @param Peer 同步借用的对端地址。
-         * @return 有索引为 true，否则为 false。
-         */
+        /** @brief 判断对端地址是否存在索引。 */
         [[nodiscard]] auto HasPeer(const Udp::endpoint& Peer) const
             -> bool;
 
-        /**
-         * @brief 判断对端地址是否有指定身份的 owner 条目。
-         * @param Peer 同步借用的对端地址。
-         * @param Identity 待匹配的 owner 身份指针。
-         * @return 找到匹配条目为 true，否则为 false。
-         */
+        /** @brief 判断对端地址是否有指定身份的 owner 条目。 */
         [[nodiscard]] auto HasPeerOwner(const Udp::endpoint& Peer,
             const Prism::Contract::QuicConnectionOwner* Identity) const
             -> bool;
 
-        /**
-         * @brief 判断指定 owner 是否已有其他对端地址的条目。
-         * @param Identity 待匹配的 owner 身份指针。
-         * @param Peer 同步借用的对端地址。
-         * @return 存在其他对端地址的条目为 true，否则为 false。
-         */
+        /** @brief 判断指定 owner 是否已有其他对端地址的条目。 */
         [[nodiscard]] auto HasOwnerAtDifferentPeer(const Prism::Contract::QuicConnectionOwner* Identity,
             const Udp::endpoint& Peer) const
             -> bool;
 
-        /**
-         * @brief 删除指定 owner 的全部 CID 别名及索引。
-         * @param Identity 待匹配的 owner 身份指针。
-         */
+        /** @brief 删除指定 owner 的全部 CID 别名及索引。 */
         auto EraseAliases(const Prism::Contract::QuicConnectionOwner* Identity)
             -> void;
 
-        /**
-         * @brief 根据容量预约退休对应 owner 并完成预约。
-         * @param Reservation 用于定位 owner 的预约指针。
-         */
+        /** @brief 根据容量预约退休对应 owner 并完成预约。 */
         auto RetireOwner(const QuicBudget::Reservation* Reservation)
             -> void;
 
@@ -549,6 +538,10 @@ namespace Prism::Boundary
         auto UpdatePhysicalRetirement() noexcept
             -> void;
 
+        /** @brief 清空多包 Initial 重组暂存及到期队列。 */
+        auto ClearPendingInitials() noexcept
+            -> void;
+
         /** @brief 注册表配置及注入的资源。 */
         Options Options_;
         /** @brief 唯一连接 owner 及关闭状态的持有者。 */
@@ -565,25 +558,34 @@ namespace Prism::Boundary
         /** @brief 多 QUIC 共享端口下的多包 Initial CRYPTO 重组暂存条目。 */
         struct PendingInitial final
         {
+            /** @brief 单调递增的暂存序号，避免同 CID 重用时误删新条目。 */
+            std::uint64_t Sequence{0};
             /** @brief 首次收到该 DCID 的时间戳。 */
             std::chrono::steady_clock::time_point CreatedAt{};
+            /** @brief 当前重组所属的远端端点。 */
+            Udp::endpoint Peer;
             /** @brief 关联的 CRYPTO 重组器。 */
             QuicInitialAssembler Assembler{};
-            /** @brief 按到达顺序保存的原始 Initial 包，选定协议后按序回放。 */
+            /** @brief 按到达顺序保存的原始 Initial 包。 */
             std::vector<std::vector<std::byte>> Packets{};
+            /** @brief 多包重组期间暂持的源 IP 并发租约。 */
+            Prism::Foundation::IngressLease IpLease{};
         };
 
-        /** @brief 最大并发等待重组的 DCID 数量。 */
-        static constexpr std::size_t MaxPendingInitials{64U};
-        /** @brief 单个 DCID 最多暂存的 Initial 包数量。 */
-        static constexpr std::size_t MaxPendingInitialPackets{4U};
         /** @brief 多包重组暂存表类型。 */
-        using PendingInitialMap = std::unordered_map<Cid, PendingInitial, QuicConnectionIdHash, QuicConnectionIdEqual>;
+        using PendingInitialMap =
+            std::unordered_map<Cid, PendingInitial, QuicConnectionIdHash, QuicConnectionIdEqual>;
+        /** @brief 多包 Initial 到期队列类型。 */
+        using PendingInitialQueue = std::deque<std::pair<std::uint64_t, Cid>>;
 
         /** @brief 按 CID 保存连接 owner 与对端地址的索引。 */
         EntryMap Entries_;
         /** @brief 多 QUIC 共享端口等待多包重组分流的暂存表。 */
         PendingInitialMap PendingInitials_;
+        /** @brief 按入队顺序跟踪多包 Initial 暂存条目（序号、CID）的有界到期队列。 */
+        PendingInitialQueue PendingInitialOrder_;
+        /** @brief 下一个分配的多包 Initial 暂存序号。 */
+        std::uint64_t NextPendingInitialSequence_{0};
         // 指向 Entries_ 中稳定的 key；同一 peer 可有多个 alias 和等待退休的旧 owner。
         /** @brief 按对端地址查找 CID 条目的索引。 */
         std::multimap<Udp::endpoint, const Cid*> PeerIndex_;

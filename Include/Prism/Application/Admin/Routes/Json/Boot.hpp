@@ -15,12 +15,13 @@ namespace Prism::Operations::HttpDetail
 {
 
     /** @brief 已装配路由能力；数据可用性由每次查询返回的实时状态表达。 */
-    inline constexpr std::array<std::string_view, 25> BootstrapCapabilities{"overview.read", "ingresses.read",
+    inline constexpr std::array<std::string_view, 31> BootstrapCapabilities{"overview.read", "ingresses.read",
         "groups.read", "protocols.read", "operations.read", "health.read", "metrics.read", "workers.read",
         "accounts.read", "accounts.revoke", "sessions.read", "sessions.cancel", "streams.read",
         "streams.reset", "tasks.read", "tasks.cancel", "generations.read", "events.read", "operations.status",
         "configuration.read", "configuration.reload.validate", "configuration.reload.apply",
-        "configuration.reload.persist", "workers.drain", "process.drain"};
+        "configuration.reload.persist", "workers.drain", "process.drain", "events.filter.process",
+        "history.read", "history.batch", "accounts.usage.read", "accounts.usage.adjust", "search.read"};
 
     /**
      * @brief 序列化真实进程身份和唯一启动期凭据；不写入日志或错误响应。
@@ -28,6 +29,14 @@ namespace Prism::Operations::HttpDetail
      * @return 成功返回含凭据的 JSON；有界写入失败时返回空值。
      */
     [[nodiscard]] auto SerializeBootstrap(const BootstrapIdentity& Identity)
+        -> std::optional<std::string>;
+
+    /**
+     * @brief 序列化不含命令凭据的实例身份与能力清单，供只读控制台加载。
+     * @param Identity 同步借用的启动身份。
+     * @return 成功返回不含命令凭据的 JSON；有界写入失败时返回空值。
+     */
+    [[nodiscard]] auto SerializeMetadata(const BootstrapIdentity& Identity)
         -> std::optional<std::string>;
 
     /**

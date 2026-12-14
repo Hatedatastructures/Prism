@@ -49,91 +49,90 @@ namespace Prism::Application::Shutdown
     inline auto FinalizeRuntimeResources(const std::shared_ptr<App::AppState>& State) noexcept
         -> void
     {
-        if (State->ResourcesFinalized.load(std::memory_order_acquire))
-            return;
-        const auto OperationsDrained =
-            State->OperationsShutdown.load(std::memory_order_acquire) == ShutdownStage::Completed;
-        if (State->ManagementController && OperationsDrained)
+        try
         {
-            const auto ManagementJoined = Detail::JoinManagementController(State);
-            if (!ManagementJoined)
+            if (State->ResourcesFinalized.load(std::memory_order_acquire))
+                return;
+            const auto OperationsDrained =
+                State->OperationsShutdown.load(std::memory_order_acquire) == ShutdownStage::Completed;
+            if (State->ManagementController && OperationsDrained)
             {
-                MarkShutdownDrainFailed(State, ManagementJoined.error());
+                const auto ManagementJoined = Detail::JoinManagementController(State);
+                if (!ManagementJoined)
+                {
+                    MarkShutdownDrainFailed(State, ManagementJoined.error());
+                    State->FinalizeFailedShutdown();
+                    return;
+                }
+            }
+            const auto WorkerDrainMissing = State->Process && State->WorkersStarted &&
+                !State->WorkerShutdownSucceeded.load(std::memory_order_acquire);
+            const auto OperationsDrainMissing = State->ManagementController && !OperationsDrained;
+            const auto DataPlaneDrained =
+                State->DataPlaneShutdown.load(std::memory_order_acquire) == ShutdownStage::Completed;
+            if (!DataPlaneDrained || WorkerDrainMissing || OperationsDrainMissing ||
+                State->ClosingResources->IsSealed() ||
+                State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
+            {
+                MarkShutdownDrainFailed(State);
                 State->FinalizeFailedShutdown();
                 return;
             }
-        }
-        const auto WorkerDrainMissing = State->Process && State->WorkersStarted &&
-            !State->WorkerShutdownSucceeded.load(std::memory_order_acquire);
-        const auto OperationsDrainMissing = State->ManagementController && !OperationsDrained;
-        const auto DataPlaneDrained =
-            State->DataPlaneShutdown.load(std::memory_order_acquire) == ShutdownStage::Completed;
-        if (!DataPlaneDrained || WorkerDrainMissing || OperationsDrainMissing ||
-            State->ClosingResources->IsSealed() ||
-            State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
-        {
-            MarkShutdownDrainFailed(State);
-            State->FinalizeFailedShutdown();
-            return;
-        }
-        State->ManagementController.reset();
-        if (State->Process)
-        {
-            State->StopWorkers();
-        }
-        if (State->Diagnose)
-        {
-            State->Diagnose->BeginShutdown();
-        }
-        State->Services.reset();
-        State->Traffic.reset();
-        State->DnsResolver.reset();
-        State->Generation.reset();
-        State->Accounts = {};
-        try
-        {
+            State->ManagementController.reset();
+            if (State->Process)
+            {
+                State->StopWorkers();
+            }
+            if (State->Diagnose)
+            {
+                State->Diagnose->BeginShutdown();
+            }
+            State->Services.reset();
+            State->Traffic.reset();
+            State->DnsResolver.reset();
+            State->Generation.reset();
+            State->Accounts = {};
             StorageLifecycle::Join(State);
+            State->StorageOwner.reset();
+            if (State->Diagnose)
+            {
+                const auto Receipt = State->Diagnose->FinalizeShutdown();
+                if (Receipt.Status == Prism::Diagnose::SubmissionStatus::Failed)
+                {
+                    State->ObservationFailures.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            State->Diagnose.reset();
+            State->WorkerContexts.clear();
+            State->RootContext = Prism::Diagnose::LogContext::Empty();
+            State->ClosingResources->Collect();
+            if (State->ClosingResources->IsSealed() ||
+                State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
+            {
+                MarkShutdownDrainFailed(State);
+                State->FinalizeFailedShutdown();
+                return;
+            }
+            State->Process.reset();
+            State->ClosingResources->Collect();
+            if (State->ClosingResources->IsSealed() ||
+                State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
+            {
+                MarkShutdownDrainFailed(State);
+                State->FinalizeFailedShutdown();
+                return;
+            }
+            State->ResourcesFinalized.store(true, std::memory_order_release);
+            if (State->FailedOwnerRetained.load(std::memory_order_acquire))
+            {
+                State->FinalizeFailedShutdown();
+                State->ClosingResources->Collect();
+            }
         }
-        catch (const std::exception&)
+        catch (...)
         {
             MarkShutdownDrainFailed(State, ShutdownOperation::FailureFromException(std::current_exception()));
             State->FinalizeFailedShutdown();
-            return;
-        }
-        State->StorageOwner.reset();
-        if (State->Diagnose)
-        {
-            const auto Receipt = State->Diagnose->FinalizeShutdown();
-            if (Receipt.Status == Prism::Diagnose::SubmissionStatus::Failed)
-            {
-                State->ObservationFailures.fetch_add(1, std::memory_order_relaxed);
-            }
-        }
-        State->Diagnose.reset();
-        State->WorkerContexts.clear();
-        State->RootContext = Prism::Diagnose::LogContext::Empty();
-        State->ClosingResources->Collect();
-        if (State->ClosingResources->IsSealed() ||
-            State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
-        {
-            MarkShutdownDrainFailed(State);
-            State->FinalizeFailedShutdown();
-            return;
-        }
-        State->Process.reset();
-        State->ClosingResources->Collect();
-        if (State->ClosingResources->IsSealed() ||
-            State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
-        {
-            MarkShutdownDrainFailed(State);
-            State->FinalizeFailedShutdown();
-            return;
-        }
-        State->ResourcesFinalized.store(true, std::memory_order_release);
-        if (State->FailedOwnerRetained.load(std::memory_order_acquire))
-        {
-            State->FinalizeFailedShutdown();
-            State->ClosingResources->Collect();
         }
     }
 

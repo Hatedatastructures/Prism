@@ -12,7 +12,7 @@ const Routes: readonly Route[] = [
     { Id: 'UserGroups', Path: '/user-groups', Name: '用户组' },
     { Id: 'Sessions', Path: '/sessions', Name: 'Session 追踪' },
     { Id: 'Events', Path: '/events', Name: '事件流' },
-    { Id: 'Ingresses', Path: '/ingresses', Name: '代理入口' },
+    { Id: 'Ingresses', Path: '/ingresses', Name: '端口' },
     { Id: 'Protocols', Path: '/protocols', Name: '协议分析' },
     { Id: 'Resources', Path: '/resources', Name: '资源与数据质量' },
     { Id: 'Configuration', Path: '/configuration', Name: '配置' },
@@ -70,6 +70,37 @@ for (const Route of Routes) {
                 await expect(page.getByRole('group', { name: /识别准入累计延迟分位桶下界/ })).toBeVisible();
             }
             await AssertNoAxeViolations(page, TestInfo, `axe-${Route.Id}-${ThemeCase.Id}`);
+            if (Route.Id === 'Protocols') {
+                await page.getByRole('button', { name: '清单视图', exact: true }).click();
+                await expect(page.locator('.protocol-spark')).toHaveCount(4);
+                await AssertNoAxeViolations(page, TestInfo, `axe-Protocols-list-${ThemeCase.Id}`);
+                await page.getByRole('button', { name: '图表视图', exact: true }).click();
+            }
+            if (Route.Id === 'Workers' || Route.Id === 'Protocols') {
+                const Worker = Route.Id === 'Workers';
+                await page.getByRole('button', { name: Worker ? /worker-02/ : /VLESS vless/ }).click();
+                const Drawer = page.getByRole('dialog', { name: Worker ? '线程诊断' : '协议诊断' });
+                await expect(Drawer.locator('.time-series-chart__bars')).toHaveCount(1);
+                await AssertNoAxeViolations(page, TestInfo, `axe-${Route.Id}-detail-${ThemeCase.Id}`);
+                if (Worker) {
+                    await Drawer.getByRole('tab', { name: /关联连接/ }).click();
+                    await expect(Drawer.getByRole('link', { name: 'session-1002' })).toBeVisible();
+                    await AssertNoAxeViolations(page, TestInfo, `axe-worker-sessions-${ThemeCase.Id}`);
+                }
+            }
+            if (Route.Id === 'Sessions') {
+                await page.getByRole('button', { name: '查看清单', exact: true }).click();
+                await page.getByRole('button', { name: '显示统计', exact: true }).click();
+                await expect(page.getByRole('button', { name: 'session-1001', exact: true })).toBeVisible();
+                await AssertNoAxeViolations(page, TestInfo, `axe-session-analysis-${ThemeCase.Id}`);
+            }
+            if (Route.Id === 'Accounts') {
+                if (page.viewportSize()!.width < 768)
+                    await page.getByRole('button', { name: /northstar acct-northstar/ }).click();
+                await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
+                await expect(page.getByRole('table', { name: '账户关联 Session 摘要' })).toBeVisible();
+                await AssertNoAxeViolations(page, TestInfo, `axe-account-sessions-${ThemeCase.Id}`);
+            }
         });
     }
 }
@@ -116,7 +147,7 @@ for (const ThemeCase of Themes) {
         await expect(page.getByRole('alert')).toBeVisible();
         await AssertNoAxeViolations(page, TestInfo, `axe-invalid-configuration-${ThemeCase.Id}`);
 
-        await page.goto('/sessions?source=demo');
+        await page.goto('/sessions?source=demo&view=list');
         await WaitForPageReady(page);
         await expect(page.getByRole('button', { name: 'session-1001', exact: true })).toBeVisible();
         const FilterButton = page.getByRole('button', { name: '筛选', exact: true });

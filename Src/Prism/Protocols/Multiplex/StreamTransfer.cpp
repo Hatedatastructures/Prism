@@ -160,8 +160,8 @@ namespace Prism::Mux
         }
 
         /**
-         * @brief 请求发送虚拟流 FIN。
-         * @return 开始前取消时返回 Canceled；否则等待提交尝试并返回成功，不保证帧已写出。
+         * @brief 请求发送虚拟流 FIN 并传播真实发送结果。
+         * @return 开始前取消时返回 Canceled；否则等待 FIN 发送结果。
          * @note 调用方须保活本适配器至协程结束。
          */
         [[nodiscard]] auto ShutdownWrite()
@@ -171,7 +171,9 @@ namespace Prism::Mux
             const auto Cancellation = co_await Net::this_coro::cancellation_state;
             if (!!Cancellation.cancelled())
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
-            Owner_->Submit(Termination::Fin);
+            const auto Result = co_await Owner_->ShutdownWriteResult();
+            if (Result.Failure.Failed())
+                co_return std::unexpected(Result.Failure);
             co_return ControlResult{};
         }
 
@@ -262,8 +264,9 @@ namespace Prism::Mux
     auto StreamTx::StartWriteShutdown(Completion Handler)
         -> void
     {
-        Submit(Termination::Fin);
-        Prism::IoTransport::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {}});
+        auto Owner = std::static_pointer_cast<StreamTx>(IoTransport::shared_from_this());
+        Net::co_spawn(Executor(), ShutdownWriteResult(),
+            StreamIoCompletion{std::move(Owner), std::move(Handler)});
     }
 
     auto StreamTx::DrainTerminations()
@@ -341,7 +344,7 @@ namespace Prism::Mux
 
         if (Request.Action == Termination::Fin)
         {
-            co_await Request.Handle->Shutdown();
+            (void)co_await Request.Handle->Shutdown();
         }
         else if (Request.Action == Termination::Reset)
         {
@@ -349,9 +352,38 @@ namespace Prism::Mux
         }
         else
         {
-            co_await Request.Handle->Shutdown();
+            (void)co_await Request.Handle->Shutdown();
             co_await Request.Handle->Close();
         }
+    }
+
+    auto StreamTx::ShutdownWriteResult()
+        -> Net::awaitable<Prism::IoResult>
+    {
+        struct FenceGuard final
+        {
+            std::shared_ptr<Prism::Lifecycle::DrainFence> Barrier;
+
+            ~FenceGuard()
+            {
+                if (Barrier)
+                {
+                    Barrier->Leave();
+                }
+            }
+        };
+
+        if (!Terminations_->Enter())
+        {
+            co_return Prism::IoResult{0, {Prism::Fault::Code::Blocked}};
+        }
+        FenceGuard Guard{Terminations_};
+        const auto ErrorValue = co_await Handle_->Shutdown();
+        if (ErrorValue)
+        {
+            co_return Prism::IoResult{0, Prism::Fault::FromNative(ErrorValue)};
+        }
+        co_return Prism::IoResult{0, {}};
     }
 
     auto StreamTx::ReadPartial(const std::span<std::byte> Buffer)

@@ -107,6 +107,21 @@ namespace Prism::Http3::Detail
             co_return co_await Barrier_->Drain();
         }
 
+        /** @brief 在完成回调中通知会话并归还屏障预约。 */
+        static auto FinishTrackedTask(const std::shared_ptr<Owner>& Session,
+            const std::shared_ptr<Prism::Lifecycle::DrainFence>& Guard, std::exception_ptr Error) noexcept
+            -> void
+        {
+            try
+            {
+                Session->OnTrackedTaskComplete(std::move(Error));
+            }
+            catch (...)
+            {
+            }
+            Guard->Leave();
+        }
+
         /**
          * @brief 预约并启动会话任务，在完成通知后归还预约。
          * @tparam Work 可由 co_spawn 启动的任务类型。
@@ -128,11 +143,8 @@ namespace Prism::Http3::Detail
             try
             {
                 Net::co_spawn(std::move(Executor), std::move(Task),
-                    [Self = std::move(CompletionOwner), Barrier = Barrier_](std::exception_ptr Error)
-                    {
-                        Self->OnTrackedTaskComplete(std::move(Error));
-                        Barrier->Leave();
-                    });
+                    [Self = std::move(CompletionOwner), Barrier = Barrier_](std::exception_ptr Error) noexcept
+                    { FinishTrackedTask(Self, Barrier, std::move(Error)); });
             }
             catch (...)
             {

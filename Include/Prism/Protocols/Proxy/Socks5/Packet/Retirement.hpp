@@ -25,6 +25,7 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/system_error.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <exception>
@@ -192,31 +193,15 @@ namespace Prism::Socks5
         }
 
         /**
-         * @brief 借用出站 UDP 套接字。
+         * @brief 按地址族索引借用出站 UDP 套接字（0 为 IPv4，1 为 IPv6）。
+         * @param FamilyIndex 出站地址族索引。
          * @return 本对象持有的套接字引用，有效期不超过本对象。
          */
-        [[nodiscard]] auto Egress() noexcept
+        [[nodiscard]] auto Egress(const std::size_t FamilyIndex) noexcept
             -> Socket&
         {
-            return Egress_;
+            return Egress_[FamilyIndex];
         }
-
-        /**
-         * @brief 读取已登记的出站 UDP 协议。
-         * @return 有值为当前记录的协议，无值表示尚未登记或已清除。
-         */
-        [[nodiscard]] auto EgressProtocol() const noexcept
-            -> std::optional<Net::ip::udp>
-        {
-            return EgressProtocol_;
-        }
-
-        /**
-         * @brief 登记出站 UDP 协议。
-         * @param Protocol 要记录的协议。
-         */
-        auto SetEgressProtocol(Net::ip::udp Protocol) noexcept
-            -> void;
 
         /**
          * @brief 取得控制连接的共享所有权。
@@ -234,13 +219,6 @@ namespace Prism::Socks5
          */
         [[nodiscard]] auto ReadControlEndpoints() const
             -> std::expected<ControlEndpointSnapshot, Failure>;
-
-        /**
-         * @brief 取消并关闭出站套接字，关闭后清除所记协议。
-         * @return 成功或关闭、取消中的首个失败。
-         */
-        auto CloseEgress() noexcept
-            -> Failure;
 
         /**
          * @brief 获取关联操作的取消槽。
@@ -447,10 +425,8 @@ namespace Prism::Socks5
         Net::experimental::concurrent_channel<void(boost::system::error_code)> Changes_;
         /** @brief 接收客户端包的入站套接字。 */
         Net::ip::udp::socket Ingress_;
-        /** @brief 收发目标包的出站套接字。 */
-        Net::ip::udp::socket Egress_;
-        /** @brief 当前登记的出站地址族。 */
-        std::optional<Net::ip::udp> EgressProtocol_;
+        /** @brief 分别收发 IPv4 与 IPv6 目标包的独立出站套接字。 */
+        std::array<Net::ip::udp::socket, 2> Egress_;
         /** @brief 接管的 TCP 控制连接。 */
         std::shared_ptr<Conn<>> Tcp_;
         /** @brief 控制连接各载体层的活动 owner，排空后释放。 */

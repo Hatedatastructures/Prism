@@ -9,6 +9,7 @@
 
 #include <boost/asio/awaitable.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -116,6 +117,8 @@ namespace Prism::Foundation
         Prism::SessionId Session{};
         /** @brief 实测耗时，单位为微秒。 */
         std::uint64_t DurationMicroseconds{0};
+        /** @brief TCP 监听序号，零表示未归属。 */
+        std::uint64_t Ingress{0};
     };
 
     /**
@@ -185,6 +188,18 @@ namespace Prism::Foundation
             -> void = 0;
 
         /**
+         * @brief 尝试提交一次合并的双向字节进度。
+         * @param Event 仅包含增量的 Bytes 事件，接收者不借用调用方状态。
+         * @return 队列暂满且未计入丢弃时返回 false，调用方保留增量。其余情况返回 true。
+         */
+        [[nodiscard]] virtual auto TryProgress(TrafficEvent Event) noexcept
+            -> bool
+        {
+            Report(Event);
+            return true;
+        }
+
+        /**
          * @brief 在应用控制 executor 刷新此前接收的报告并退休精确动态 scope。
          * @param Owner 按值移交的数值身份；调用者须先完成业务关闭和 producer drain。
          * @return 成功表示控制执行器已刷新并退休该 scope；开始前取消、执行器不可运行、
@@ -230,6 +245,13 @@ namespace Prism::Foundation
          * @param Way 流量方向。
          */
         auto Transfer(std::size_t Count, Direction Way) const noexcept
+            -> void;
+
+        /**
+         * @brief 在中继执行域批量提交两方向尚未报告的字节数。
+         * @param[in,out] Pending 顺序为上行和下行，仅在观察端接手后清零。
+         */
+        auto PublishProgress(std::array<std::size_t, 2>& Pending) const noexcept
             -> void;
 
         /**

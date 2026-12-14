@@ -29,7 +29,7 @@ test('各工作区在当前宽度下无整页横向溢出', async ({ page }) => 
 
 test('连接清单和独立详情各自使用同样的工作宽度', async ({ page }) => {
     const Width = page.viewportSize()!.width;
-    await page.goto('/sessions?source=demo');
+    await page.goto('/sessions?source=demo&view=analysis');
     await expect(page.getByRole('heading', { name: '连接', exact: true })).toBeVisible();
     const SessionTable = Records(page, 'Session 列表');
     const Directory = page.getByRole('region', { name: 'Session 连接列表', exact: true });
@@ -71,7 +71,7 @@ test('连接清单和独立详情各自使用同样的工作宽度', async ({ pa
     if (Width >= 1280) await expect(TotalUpload).toBeInViewport();
 });
 
-test('宽屏概览按入口调度与账户协议分区排列', async ({ page }) => {
+test('概览调度随趋势展示，宽屏端口、账户与协议在同一排', async ({ page }) => {
     await page.goto('/?source=demo');
     const Protocol = page.getByText('协议使用', { exact: true });
     const Worker = page.getByText('Worker 调度', { exact: true });
@@ -90,11 +90,12 @@ test('宽屏概览按入口调度与账户协议分区排列', async ({ page }) 
     expect(IngressBounds).not.toBeNull();
     expect(AccountBounds).not.toBeNull();
     if (page.viewportSize()!.width >= 1280) {
-        expect(Math.abs(IngressBounds!.y - WorkerBounds!.y)).toBeLessThan(3);
+        expect(Math.abs(IngressBounds!.y - AccountBounds!.y)).toBeLessThan(3);
         expect(Math.abs(AccountBounds!.y - ProtocolBounds!.y)).toBeLessThan(3);
         expect(WorkerBounds!.y).toBeLessThan(AccountBounds!.y);
     } else {
-        expect(WorkerBounds!.y).toBeGreaterThan(IngressBounds!.y);
+        expect(WorkerBounds!.y).toBeLessThan(IngressBounds!.y);
+        expect(IngressBounds!.y).toBeLessThan(AccountBounds!.y);
         expect(ProtocolBounds!.y).toBeGreaterThan(AccountBounds!.y);
     }
 });

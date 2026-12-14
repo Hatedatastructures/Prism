@@ -113,6 +113,15 @@ namespace Prism::Network::Dns
             -> std::optional<IpList>;
 
         /**
+         * @brief 在独占锁下对未丢弃的命中条目执行一次轻量 LRU 提升。
+         * @param Domain 借用的查询域名。
+         * @param QTypeValue DNS 查询类型。
+         * @note 仅更新已有条目的 LRU 位置，不分配内存也不驱逐表项。
+         */
+        auto Touch(std::string_view Domain, std::uint16_t QTypeValue) noexcept
+            -> void;
+
+        /**
          * @brief 按配置钳制 TTL 并写入结果。
          * @param Input 拥有域名和地址的写入值。
          * @note 正缓存的钳制后 TTL 不大于零时不写入。

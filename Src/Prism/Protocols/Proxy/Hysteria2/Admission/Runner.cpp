@@ -266,6 +266,7 @@ namespace Prism::Hysteria2
         switch (Error)
         {
         case AuthError::StreamQuota:
+        case AuthError::AccountQuota:
             return AdmissionError::StreamQuota;
         case AuthError::Closed:
             return AdmissionError::Closed;

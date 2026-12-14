@@ -3,7 +3,6 @@
 
 #include <atomic>
 #include <cstddef>
-#include <cstdint>
 #include <memory_resource>
 #include <optional>
 
@@ -49,25 +48,18 @@ namespace Prism::Memory
 
         /**
          * @brief 在所属执行域采样空闲状态。
-         * @return 没有活动块且连续五次无新分配并释放底层池时返回 true，否则返回 false。
+         * @return 无活动块并在本次维护释放了底层池时返回 true，否则返回 false。
          */
         [[nodiscard]] auto ReclaimIdle() noexcept
             -> bool
         {
-            if (!Pool_)
-                return false;
-            if (Outstanding_ != 0U || AllocationEpoch_ != LastEpoch_)
+            if (!Pool_ || Outstanding_ != 0U)
             {
-                LastEpoch_ = AllocationEpoch_;
-                IdleSamples_ = 0U;
                 return false;
             }
-            if (++IdleSamples_ < 5U)
-                return false;
             Pool_->release();
             Pool_.reset();
             HasPool_.store(false, std::memory_order_release);
-            IdleSamples_ = 0U;
             return true;
         }
 
@@ -88,7 +80,6 @@ namespace Prism::Memory
             }
             auto* Result = Pool_->allocate(Bytes, Alignment);
             ++Outstanding_;
-            ++AllocationEpoch_;
             return Result;
         }
 
@@ -127,11 +118,5 @@ namespace Prism::Memory
         std::atomic<bool> HasPool_{false};
         /** @brief 尚未归还的分配数量。 */
         std::size_t Outstanding_{0U};
-        /** @brief 成功分配后推进的计数。 */
-        std::uint64_t AllocationEpoch_{0U};
-        /** @brief 上次维护观察到的分配计数。 */
-        std::uint64_t LastEpoch_{0U};
-        /** @brief 连续空闲且无新分配的维护采样数。 */
-        std::size_t IdleSamples_{0U};
     };
 } // namespace Prism::Memory

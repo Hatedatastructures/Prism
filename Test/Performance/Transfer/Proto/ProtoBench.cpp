@@ -75,8 +75,10 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     constexpr std::size_t TotalBytes = 256ULL * 1024 * 1024;
     constexpr std::size_t BlockSize = 262144;
-    const auto ExpectedInputHash = PayloadHash(TotalBytes);
-
+    if (argc > 1 && std::strcmp(argv[1], "--check-series") == 0)
+    {
+        return ProtocolTransferBench::CheckProtocolSeries();
+    }
     if (argc > 1 && std::strcmp(argv[1], "--diagnose-preflight") == 0)
     {
         return RunPreflightDiagnosis();
@@ -87,11 +89,12 @@ int main(int argc, char** argv)
     }
     if (argc > 1)
     {
-        std::printf("usage: ProtocolTransferBench [--diagnose|--diagnose-preflight]\n");
+        std::printf("usage: ProtocolTransferBench [--diagnose|--diagnose-preflight|--check-series]\n");
         std::fflush(stdout);
         return 2;
     }
 
+    const auto ExpectedInputHash = PayloadHash(TotalBytes);
     bool AllValid = true;
     AllValid = RunAllocationPreflight() && AllValid;
     AllValid = RunFailurePreflightCase() && AllValid;

@@ -9,6 +9,7 @@ test.beforeEach(async ({ page }) => {
 test('账户 Session 摘要只有一个横向滚动区域，Tab 与方向键实际移动表格', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 1000 });
     await page.goto('/accounts?source=demo&account=acct-northstar');
+    await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
     const Table = page.getByRole('table', { name: '账户关联 Session 摘要', exact: true });
     await expect(Table.getByRole('row')).toHaveCount(3);
     const Scroller = page.getByRole('region', { name: '账户关联 Session 摘要，可横向滚动', exact: true });
@@ -127,6 +128,7 @@ test('配置差异正常换行时不虚报横向溢出，保留全部列与准�
 test('390px 提示独立于表格阴影，320px 实际换行后仍不扩大阴影区域', async ({ page }, TestInfo) => {
     await page.setViewportSize({ width: 390, height: 1000 });
     await page.goto('/accounts?source=demo&account=acct-northstar');
+    await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
     const Table = page.getByRole('table', { name: '账户关联 Session 摘要', exact: true });
     const Scroller = page.getByRole('region', { name: '账户关联 Session 摘要，可横向滚动', exact: true });
     await ExpectOverflowOwner(Table, Scroller);

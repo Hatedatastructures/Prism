@@ -44,9 +44,11 @@ namespace Prism::Gun::Grpc
                 {
                     return false;
                 }
-                if (ExpectedLength_ > Payload_.capacity())
+                constexpr std::size_t MaxEagerReserveBytes = 64U * 1024U;
+                const auto ReserveBytes = (std::min)(ExpectedLength_, MaxEagerReserveBytes);
+                if (ReserveBytes > Payload_.capacity())
                 {
-                    Payload_.reserve(ExpectedLength_);
+                    Payload_.reserve(ReserveBytes);
                 }
                 HasExpectedLength_ = true;
             }

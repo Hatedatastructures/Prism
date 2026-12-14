@@ -17,7 +17,7 @@
 namespace Prism::Account::Detail
 {
     /** @brief 全部可变窗口状态只在实际 rate transaction 内访问。 */
-    struct RateBucket final
+    struct alignas(64) RateBucket final
     {
         /** @brief 已记录的窗口编号。 */
         std::uint64_t Window{0U};

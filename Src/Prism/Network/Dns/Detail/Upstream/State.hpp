@@ -179,7 +179,9 @@ namespace Prism::Network::Dns::Detail
             const std::array<std::uint8_t, 11> Opt{0, 0, 0x29, 0x04, 0xD0, 0, 0, 0, 0, 0, 0};
             std::memcpy(Query.Wire.data() + Offset, Opt.data(), Opt.size());
             Offset += Opt.size();
-            Query.Wire[10] = 1;
+            // ARCOUNT 是网络字节序的 16 位计数。本次只追加一条 OPT 记录。
+            Query.Wire[10] = 0;
+            Query.Wire[11] = 1;
             Query.Size = Offset;
             return true;
         }

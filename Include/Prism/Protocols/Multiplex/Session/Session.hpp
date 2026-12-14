@@ -123,12 +123,12 @@ namespace Prism::Mux
         auto PushData(std::uint32_t StreamId, std::span<const std::uint8_t> Data)
             -> Net::awaitable<ProtocolEc> override;
 
-        /// @brief 尝试发送 FIN。
+        /// @brief 发送 FIN。
         /// @param StreamId 目标流标识。
-        /// @return 等待发送尝试结束；载体关闭或写入失败时不返回错误。
+        /// @return 等待发送结束并返回协议错误码；成功时无错误。
         /// @note 异步取消或等待异常可传播。
         auto SendFin(std::uint32_t StreamId)
-            -> Net::awaitable<void> override;
+            -> Net::awaitable<ProtocolEc> override;
 
         /// @brief 尝试发送 RST。
         /// @param StreamId 目标流标识。
@@ -286,14 +286,17 @@ namespace Prism::Mux
         /// @brief 将帧加入唯一 writer 队列。
         /// @param Frame 移交的帧字节。
         /// @param[out] ErrorCode 接收拒绝原因或清零。
+        /// @param AllowControlSlack 为 true 时为控制/终止帧保留有界附加预算。
         /// @return 请求节点；会话关闭或预算不足时为空，并分别写入 BrokenPipe 或 BadLength。
-        auto EnqueueWrite(std::vector<std::uint8_t> Frame, ProtocolEc& ErrorCode)
+        auto EnqueueWrite(std::vector<std::uint8_t> Frame, ProtocolEc& ErrorCode,
+            bool AllowControlSlack = false)
             -> std::shared_ptr<WriteRequest>;
 
         /// @brief 入队帧并等待写入结果。
         /// @param Frame 按值接管的帧。
+        /// @param AllowControlSlack 为 true 时为控制/终止帧保留有界附加预算。
         /// @return 等待完成后返回写入错误码；取消等待可抛异常，已入队请求仍由 writer 持有。
-        auto RawWrite(std::vector<std::uint8_t> Frame)
+        auto RawWrite(std::vector<std::uint8_t> Frame, bool AllowControlSlack = false)
             -> Net::awaitable<ProtocolEc>;
 
         /// @brief 经已接管的数据面写完整帧。

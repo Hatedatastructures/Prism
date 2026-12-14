@@ -8,9 +8,11 @@ test('入口与协议历史保留选择身份和时间范围', async ({ page }) 
     await page.goto('/ingresses?source=demo&range=1h');
     const Entry = page.getByRole('button', { name: /tcp-main/ });
     await Entry.click();
-    const EntryDetails = page.getByRole('region', { name: 'tcp-main 入口详情', exact: true });
+    const EntryDetails = page.getByRole('region', { name: 'tcp-main 端口趋势', exact: true });
     await expect(EntryDetails).toBeVisible();
-    await expect(EntryDetails.getByText('TCP 上下行速率', { exact: true })).toBeVisible();
+    await expect(EntryDetails.getByRole('heading', { name: 'TCP 上下行速率', exact: true })).toBeVisible();
+    await expect(EntryDetails.getByText('上下行速率', { exact: true })).toBeVisible();
+    await expect(EntryDetails.getByRole('heading', { name: '识别准入延迟', exact: true })).toBeVisible();
     await expect(EntryDetails.getByText('识别准入延迟', { exact: true })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('ingress')).toBe('tcp-main');
     expect(new URL(page.url()).searchParams.get('range')).toBe('1h');
@@ -19,15 +21,17 @@ test('入口与协议历史保留选择身份和时间范围', async ({ page }) 
     expect(new URL(page.url()).searchParams.get('source')).toBe('demo');
 
     await page.goto('/protocols?source=demo&range=1h');
-    const ProtocolTable = Records(page, '协议类型运行明细表');
+    const ProtocolTable = Records(page, '协议记录');
     await RecordRows(ProtocolTable).filter({ hasText: 'VLESS' }).getByRole('button').click();
-    const ProtocolDetails = page.getByRole('region', { name: 'VLESS 协议详情', exact: true });
-    await expect(ProtocolDetails.getByText('VLESS 上下行速率', { exact: true })).toBeVisible();
-    await expect(ProtocolDetails.getByText('VLESS 识别准入延迟', { exact: true })).toBeVisible();
+    const ProtocolDetails = page.getByRole('region', { name: 'VLESS 协议趋势', exact: true });
+    await expect(ProtocolDetails.getByRole('heading', { name: 'VLESS 上下行速率', exact: true })).toBeVisible();
+    await expect(ProtocolDetails.getByText('上下行速率', { exact: true })).toBeVisible();
+    await expect(ProtocolDetails.getByRole('heading', { name: 'VLESS 识别准入延迟', exact: true })).toBeVisible();
+    await expect(ProtocolDetails.getByText('识别准入延迟', { exact: true })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('protocol')).toBe('vless');
     expect(new URL(page.url()).searchParams.get('range')).toBe('1h');
     await page.reload();
-    await expect(page.getByRole('region', { name: 'VLESS 协议详情', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'VLESS 协议趋势', exact: true })).toBeVisible();
 });
 
 test('用户组活动范围限于已载入关系，Session 深链按完整身份核验', async ({ page }) => {
@@ -74,8 +78,8 @@ test('低计数任务趋势使用不重复的整数刻度', async ({ page }) => 
     await page.goto('/workers?source=demo');
     const WorkerDirectory = page.getByRole('region', { name: 'Worker 清单', exact: true });
     const WorkerTable = Records(WorkerDirectory, 'Worker 列表');
-    if ((page.viewportSize()?.width ?? 0) <= 767)
-        await RecordRows(WorkerTable).first().getByRole('button').first().click();
+    await expect(page.getByRole('region', { name: 'Worker 详情' })).toHaveCount(0);
+    await RecordRows(WorkerTable).first().getByRole('button').first().click();
     const WorkerDetail = page.getByRole('region', { name: 'Worker 详情', exact: true });
     await WorkerDetail.getByRole('combobox', { name: 'Worker 趋势类型', exact: true }).click();
     await page.getByRole('option', { name: '连接与账户', exact: true }).click();
@@ -122,15 +126,18 @@ test('入口身份、承载与协议集中在单一记录，不重复展示能�
     await page.goto('/ingresses?source=demo');
     const Width = page.viewportSize()?.width ?? 0;
     await expect(page.getByRole('heading', { name: '配置覆盖', exact: true })).toHaveCount(0);
-    const IngressTable = Records(page, '代理入口运行明细表');
+    const IngressTable = Records(page, '端口运行明细表');
     if (Width >= 768) {
+        await expect(page.getByRole('list', { name: '端口记录' }).getByRole('listitem')).toHaveCount(3);
+        await page.getByRole('button', { name: '端口对照表' }).click();
         await expect(
-            IngressTable.getByRole('columnheader', { name: '传输 / 入口 ID', exact: true }),
+            IngressTable.getByRole('columnheader', { name: '传输 / 端口', exact: true }),
         ).toBeVisible();
         await expect(IngressTable.getByRole('columnheader', { name: '承载方式', exact: true })).toBeVisible();
     } else {
         await expect(IngressTable.getByRole('listitem')).toHaveCount(3);
-        await IngressTable.getByRole('listitem').first().locator('summary').click();
+        await expect(IngressTable.getByRole('listitem').first().locator('summary')).toHaveCount(0);
+        await expect(IngressTable.getByRole('listitem').first().getByText('承载方式')).toBeVisible();
         await expect(IngressTable.getByRole('listitem').first()).toContainText('承载方式');
     }
     const FirstIngress = RecordRows(IngressTable).filter({ hasText: 'tcp-main' });
@@ -148,19 +155,18 @@ test('概览按工作目标分组，并从运行状态开始', async ({ page }) 
     await expect(page.getByRole('region', { name: '运行趋势', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: '连接活动', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Worker 运行面', exact: true })).toHaveCount(0);
-    const IngressAndScheduling = page.getByRole('region', { name: '入口和调度', exact: true });
-    await expect(IngressAndScheduling.getByRole('heading', { name: '监听端口', exact: true })).toBeVisible();
-    await expect(
-        IngressAndScheduling.getByRole('heading', { name: 'Worker 调度', exact: true }),
-    ).toBeVisible();
-    const AccountsAndProtocols = page.getByRole('region', { name: '账户和协议', exact: true });
-    await expect(AccountsAndProtocols.getByRole('heading', { name: '账户使用', exact: true })).toBeVisible();
-    await expect(AccountsAndProtocols.getByRole('heading', { name: '协议使用', exact: true })).toBeVisible();
+    const Directory = page.getByRole('region', { name: '端口、账户与协议', exact: true });
+    await expect(Directory.getByRole('heading', { name: '监听端口', exact: true })).toBeVisible();
+    const Scheduling = page.getByRole('region', { name: '线程分流', exact: true });
+    await expect(Scheduling.getByRole('heading', { name: 'Worker 调度', exact: true })).toBeVisible();
+    await expect(Scheduling.getByRole('listitem')).toHaveCount(4);
+    await expect(Directory.getByRole('heading', { name: '账户使用', exact: true })).toBeVisible();
+    await expect(Directory.getByRole('heading', { name: '协议使用', exact: true })).toBeVisible();
 });
 
 test('实时 Session 可暂停列表轮询并说明活动快照的游标范围', async ({ page }) => {
     const Mock = await InstallSessionOperationsMock(page);
-    await page.goto('/sessions?source=live');
+    await page.goto('/sessions?source=live&view=list');
 
     await expect(
         page.getByText(
@@ -234,7 +240,7 @@ test('Worker 分配口径在区块内统一说明，不重复占用每一行', a
     await expect(ProcessScope.locator('xpath=..')).toContainText('峰值');
 });
 
-test('Worker 清单与选中详情保持身份对应，并按宽度上下或切换显示', async ({ page }, TestInfo) => {
+test('Worker 方块与诊断保持身份对应，所有宽度均可原地定位', async ({ page }, TestInfo) => {
     const Width = page.viewportSize()?.width ?? 0;
     await page.goto('/workers?source=demo');
 
@@ -243,26 +249,46 @@ test('Worker 清单与选中详情保持身份对应，并按宽度上下或切�
     await expect(Directory).toBeVisible();
     const WorkerTable = Records(Directory, 'Worker 列表');
     await expect(WorkerTable.locator('tbody > tr, :scope > li')).toHaveCount(4);
-    if (Width < 768) await RecordRows(WorkerTable).first().getByRole('button').first().click();
+    await expect(Inspector).toHaveCount(0);
+    await expect(WorkerTable.getByRole('button', { pressed: true })).toHaveCount(0);
+    await page.evaluate(() => document.fonts.ready);
+    const Tiles = page.locator('.worker-grid .worker-tile');
+    const Positions = () => Tiles.evaluateAll(Nodes => Nodes.map(Node => {
+        const Box = Node.getBoundingClientRect();
+        return [Box.x + scrollX, Box.y + scrollY, Box.width, Box.height].map(Math.round);
+    }));
+    const Before = await Positions();
+    expect(Before).toHaveLength(4);
+    expect(new Set(Before.map(Row => Row.slice(2).join(':'))).size).toBe(1);
+    const DirectoryBounds = await Directory.boundingBox();
+    expect(DirectoryBounds).not.toBeNull();
+    expect(DirectoryBounds!.width).toBeGreaterThanOrEqual(300);
+    expect(DirectoryBounds!.x + DirectoryBounds!.width).toBeLessThanOrEqual(Width + 1);
+    await RecordRows(WorkerTable).first().getByRole('button').first().click();
+    const Drawer = page.getByRole('dialog', { name: '线程诊断' });
+    await expect(Drawer).toHaveCount(1);
     await expect(Inspector).toBeVisible();
     await expect(Inspector.getByRole('heading', { name: 'worker-01', exact: true })).toBeVisible();
-
+    await expect(Inspector.locator('.time-series-chart__bars')).toHaveCount(1);
+    await expect(Inspector.locator('.time-series-chart__line')).toHaveCount(0);
+    await expect(Tiles.locator('xpath=..').filter({ has: page.locator('[aria-pressed="true"]') })).toHaveCount(1);
+    await expect(page.locator('.worker-directory')).toBeVisible();
+    await expect(Drawer.getByRole('region', { name: 'Worker 详情' })).toBeVisible();
+    await expect(Inspector).toBeInViewport({ ratio: 1 });
     const InspectorBounds = await Inspector.boundingBox();
     expect(InspectorBounds).not.toBeNull();
     expect(InspectorBounds!.width).toBeGreaterThanOrEqual(300);
     expect(InspectorBounds!.x + InspectorBounds!.width).toBeLessThanOrEqual(Width + 1);
-    if (Width >= 768) {
-        const DirectoryBounds = await Directory.boundingBox();
-        expect(DirectoryBounds).not.toBeNull();
-        expect(DirectoryBounds!.width).toBeGreaterThanOrEqual(300);
-        expect(DirectoryBounds!.x + DirectoryBounds!.width).toBeLessThanOrEqual(Width + 1);
-        expect(DirectoryBounds!.y + DirectoryBounds!.height).toBeLessThanOrEqual(InspectorBounds!.y + 1);
-    } else {
-        await expect(Directory).toBeHidden();
-        await page.getByRole('button', { name: '返回 Worker 列表', exact: true }).click();
-        await expect(Directory).toBeVisible();
-        await expect(Directory).toBeFocused();
-    }
+    expect(InspectorBounds!.y).toBeGreaterThanOrEqual(0);
+    expect(InspectorBounds!.y + InspectorBounds!.height).toBeLessThanOrEqual(page.viewportSize()!.height + 1);
+    expect(await Positions()).toEqual(Before);
+    const Locate = page.getByRole('button', { name: '定位当前线程', exact: true });
+    await Locate.click();
+    await expect(Inspector).toHaveCount(0);
+    await expect(WorkerTable.getByRole('button')).toHaveCount(4);
+    await expect(Directory).toBeVisible();
+    await expect(Directory.getByRole('button', { name: /worker-01/ })).toBeFocused();
+    expect(await Positions()).toEqual(Before);
 
     await page.screenshot({
         path: TestInfo.outputPath(`worker-workspace-${Width}.png`),
@@ -272,10 +298,16 @@ test('Worker 清单与选中详情保持身份对应，并按宽度上下或切�
     await RecordRows(WorkerTable).filter({ hasText: 'worker-02' }).getByRole('button').first().click();
     await expect(page.getByRole('heading', { name: 'worker-02', exact: true })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('worker')).toBe('worker-02');
+    await Drawer.getByRole('button', { name: '下一项' }).press('Enter');
+    await expect(Inspector.getByRole('heading', { name: 'worker-03' })).toBeVisible();
+    await expect(Drawer.getByRole('button', { name: '下一项' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(Directory.getByRole('button', { name: /worker-03/ })).toBeFocused();
+    expect(await Positions()).toEqual(Before);
 });
 
 test('Session 阶段按紧凑可展开行呈现，身份和真实证据仍可核对', async ({ page }, TestInfo) => {
-    await page.goto('/sessions?source=demo');
+    await page.goto('/sessions?source=demo&view=list');
     const SessionTable = Records(page, 'Session 列表');
     await RecordRows(SessionTable).first().getByRole('button').click();
     const Inspector = page.getByRole('region', { name: /^Session .* 详情$/ });
@@ -306,16 +338,24 @@ test('全局资源搜索先核对能力，不向未开放的接口发送请求',
     expect(Mock.Unexpected).toEqual([]);
 });
 
-test('协议类型运行表同时显示绑定、活动数、累计流量与覆盖范围', async ({ page }, TestInfo) => {
+test('协议流量对照同时显示绑定、活动数、累计流量与覆盖范围', async ({ page }, TestInfo) => {
     await page.goto('/protocols?source=demo');
     await expect(page.getByText('协议与配置', { exact: true })).toBeVisible();
-    const TypeTable = Records(page, '协议类型运行明细表');
+    const TypeTable = Records(page, '协议记录');
     await expect(TypeTable.locator('tbody > tr, :scope > li')).toHaveCount(4);
     await expect(TypeTable).toContainText('绑定数');
     await expect(TypeTable).toContainText('活动 Session');
     await expect(TypeTable).toContainText('累计上行');
     await expect(TypeTable).toContainText('统计覆盖');
     await expect(TypeTable).toContainText('按已接受 TCP Session 归属');
+    const Volume = TypeTable.locator('.protocol-volume');
+    await expect(Volume).toHaveCount(4);
+    const Lengths = await Volume.evaluateAll(Bars => Bars.map(Bar =>
+        [...Bar.children].reduce((Total, Item) => Total + Item.getBoundingClientRect().width, 0) / Bar.getBoundingClientRect().width,
+    ));
+    expect(Lengths[1]).toBeCloseTo(1, 2);
+    expect(Lengths[0]).toBeCloseTo((4200000 + 7600000) / (24800000 + 49200000), 2);
+    expect(Lengths[2]).toBeGreaterThan(Lengths[3]!);
     await expect(page.getByRole('tab', { name: /配置实例/ })).toHaveCount(0);
     await page.screenshot({
         path: TestInfo.outputPath('protocol-overview-desktop.png'),
@@ -332,9 +372,11 @@ test('协议类型运行表同时显示绑定、活动数、累计流量与覆�
     await expect(PreviewSearch).toBeFocused();
     await expect(TypeTable.locator('tbody > tr, :scope > li')).toHaveCount(4);
     await RecordRows(TypeTable).filter({ hasText: 'VLESS' }).getByRole('button').click();
-    const VlessDetails = page.getByRole('region', { name: 'VLESS 协议详情', exact: true });
-    await expect(VlessDetails.getByText('VLESS 上下行速率', { exact: true })).toBeVisible();
-    await expect(VlessDetails.getByText('VLESS 识别准入延迟', { exact: true })).toBeVisible();
+    const VlessDetails = page.getByRole('region', { name: 'VLESS 协议趋势', exact: true });
+    await expect(VlessDetails.getByRole('heading', { name: 'VLESS 上下行速率', exact: true })).toBeVisible();
+    await expect(VlessDetails.getByText('上下行速率', { exact: true })).toBeVisible();
+    await expect(VlessDetails.getByRole('heading', { name: 'VLESS 识别准入延迟', exact: true })).toBeVisible();
+    await expect(VlessDetails.getByText('识别准入延迟', { exact: true })).toBeVisible();
 });
 
 test('手机端事件、Worker、资源和协议使用完整记录组件', async ({ page }) => {
@@ -351,7 +393,10 @@ test('手机端事件、Worker、资源和协议使用完整记录组件', async
     await page.goto('/workers?source=demo');
     const WorkerDirectory = page.getByRole('region', { name: 'Worker 清单', exact: true });
     await expect(Records(WorkerDirectory, 'Worker 列表').locator('tbody > tr, :scope > li')).toHaveCount(4);
-    await expect(page.getByRole('region', { name: 'Worker 详情', exact: true })).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Worker 详情', exact: true })).toHaveCount(0);
+    await expect(WorkerDirectory.getByRole('table')).toHaveCount(0);
+    await WorkerDirectory.getByRole('button', { name: /worker-01/ }).click();
+    await expect(page.getByRole('region', { name: 'Worker 详情', exact: true })).toBeVisible();
 
     await page.goto('/resources?source=demo');
     const ResourceWorkers = page.getByRole('region', { name: 'Worker 受追踪分配', exact: true });
@@ -362,7 +407,7 @@ test('手机端事件、Worker、资源和协议使用完整记录组件', async
     await expect(page.getByText('进程工作集', { exact: true })).toHaveCount(0);
 
     await page.goto('/protocols?source=demo');
-    const ProtocolTable = Records(page, '协议类型运行明细表');
+    const ProtocolTable = Records(page, '协议记录');
     await expect(ProtocolTable).toBeVisible();
     await expect(ProtocolTable.locator('tbody > tr, :scope > li')).toHaveCount(4);
     const ProtocolPageWidth = await page.locator('body').evaluate(Element => Element.scrollWidth);
@@ -434,20 +479,19 @@ test('手机端主从页面切换视图时保留当前对象与列表筛选', as
     await page.goto('/workers?source=demo');
     const WorkerDirectory = page.getByRole('region', { name: 'Worker 清单', exact: true });
     const WorkerDetail = page.getByRole('region', { name: 'Worker 详情', exact: true });
-    await expect(WorkerDetail).toBeHidden();
-    await Records(WorkerDirectory, 'Worker 列表')
-        .locator('tbody > tr, :scope > li')
-        .first()
-        .getByRole('button')
-        .first()
-        .click();
+    await expect(WorkerDetail).toHaveCount(0);
+    const Tile = Records(WorkerDirectory, 'Worker 列表').getByRole('button', { name: /worker-02/ });
+    await Tile.click();
     await expect(WorkerDetail).toBeVisible();
-    await expect(WorkerDirectory).toBeHidden();
-    await expect(page.getByRole('button', { name: '返回 Worker 列表', exact: true })).toBeFocused();
+    await expect(WorkerDetail.getByRole('heading', { name: 'worker-02', exact: true })).toBeVisible();
+    await expect(page.locator('.worker-directory')).toBeVisible();
+    await expect(page.locator('.worker-tile[aria-pressed="true"]')).toContainText('worker-02');
     const WorkerId = new URL(page.url()).searchParams.get('worker');
-    await page.getByRole('button', { name: '返回 Worker 列表' }).click();
+    expect(WorkerId).toBe('worker-02');
+    await page.getByRole('button', { name: '定位当前线程' }).press('Enter');
     await expect(WorkerDirectory).toBeVisible();
-    await expect(page.locator('[data-mobile-master-list]')).toBeFocused();
+    await expect(Tile).toHaveAttribute('aria-pressed', 'true');
+    await expect(Tile).toBeFocused();
     expect(new URL(page.url()).searchParams.get('worker')).toBe(WorkerId);
 
     await page.goto('/operations?source=demo');
@@ -728,3 +772,243 @@ function OverviewWire(): unknown {
         protocols: [],
     };
 }
+
+test('线程状态计数保持可比，切换筛选不会沿用不匹配的排空对象', async ({ page }) => {
+    await page.goto('/workers?source=demo&range=1h');
+    const Board = page.locator('.service-board');
+    const Filter = Board.getByRole('group', { name: 'Worker 状态筛选' });
+    const Tiles = Board.getByRole('list', { name: 'Worker 列表' });
+    const Inspector = page.getByRole('region', { name: 'Worker 详情' });
+    const Counts = Filter.getByRole('button').locator('span');
+    await expect(Counts).toHaveText(['4', '2', '1', '1']);
+    await Tiles.getByRole('button', { name: /worker-02/ }).click();
+    await expect(Inspector.getByRole('heading', { name: 'worker-02' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(Tiles.getByRole('button', { name: /worker-02/ })).toBeFocused();
+    await Filter.getByRole('button', { name: /排空中/ }).click();
+    await expect(Counts).toHaveText(['4', '2', '1', '1']);
+    await expect(Tiles.locator('button.worker-tile')).toHaveCount(1);
+    const Third = Tiles.getByRole('button', { name: /worker-03/ });
+    await expect(Third).toHaveAttribute('aria-pressed', 'false');
+    await expect(Inspector).toHaveCount(0);
+    const Params = new URL(page.url()).searchParams;
+    for (const Key of ['worker', 'process', 'generation', 'worker_view']) expect(Params.has(Key)).toBe(false);
+    expect(Params.get('range')).toBe('1h');
+    expect(Params.get('state')).toBe('draining');
+    await Third.press('Enter');
+    await expect(Inspector.getByRole('heading', { name: 'worker-03' })).toBeVisible();
+    await expect(Inspector.getByRole('button', { name: '排空 Worker' })).toHaveCount(0);
+    const Tabs = Inspector.getByRole('tablist');
+    expect(await Tabs.evaluate(Node => Node.scrollWidth <= Node.clientWidth && Node.scrollHeight <= Node.clientHeight)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(Third).toHaveAttribute('aria-pressed', 'true');
+    await expect(Third).toBeFocused();
+    await Filter.getByRole('button', { name: /全部/ }).click();
+    await expect(Tiles.locator('button.worker-tile')).toHaveCount(4);
+});
+
+test('端口和协议在同一块区域联动时间轴，图例、固定读数和采样说明可用键盘操作', async ({ page }) => {
+    for (const Path of ['ingresses', 'protocols']) {
+        await page.goto('/' + Path + '?source=demo&range=15m');
+        const Board = page.locator('.service-board');
+        if (Path === 'ingresses') await expect(Board.locator('.service-index')).toBeVisible();
+        else {
+            await expect(Board.locator('.protocol-index')).toBeVisible();
+            await expect(Board.locator('.protocol-row .protocol-spark')).toHaveCount(4);
+            await expect(Board.locator('.protocol-row .protocol-rates')).toHaveCount(4);
+            await expect(page.locator('#service-history')).toHaveCount(0);
+            await Board.getByRole('button', { name: /SOCKS5 socks5/ }).press('Enter');
+            await expect(page.getByRole('dialog', { name: '协议诊断' })).toBeVisible();
+        }
+        const History = Path === 'ingresses' ? Board.locator('.port-card .sample-strip').first() : page.locator('#service-history');
+        const Rate = History.locator('[data-kind="traffic"]');
+        const Delay = History.locator('[data-kind="latency"]');
+        const Axis = '.time-series-chart__axis text';
+        await expect(History.locator('.history-readings')).toHaveCount(2);
+        await expect(Rate.locator('.history-series-button')).toHaveCount(2);
+        await expect(Delay.locator('.history-series-button')).toHaveCount(3);
+        await expect(Rate.locator(Axis).filter({ hasText: /:/ }).first()).toBeVisible();
+        await expect(Delay.locator(Axis).filter({ hasText: /:/ })).toHaveCount(0);
+        await expect(History.locator('.time-series-chart__bars')).toHaveCount(1);
+        await expect(Board.locator('.time-series-chart__line')).toHaveCount(0);
+        await expect(History.locator('.time-series-chart__line')).toHaveCount(0);
+        const Rows = Path === 'ingresses' ? Board.locator('.port-card') : page.locator('.protocol-detail');
+        await expect(Rows).toHaveCount(Path === 'ingresses' ? 3 : 1);
+        for (const Row of await Rows.all()) await expect(Row.locator('.sample-strip .history-plot')).toHaveCount(1);
+        await expect(History.locator('.history-plot')).toHaveAttribute('data-series', 'Up Down');
+        expect(await History.locator('.history-readings').evaluateAll(Groups =>
+            Groups.every(Node => Node.scrollWidth <= Node.clientWidth),
+        )).toBe(true);
+        const Series = Delay.getByRole('button', { name: /P95/ });
+        await Series.press('Enter');
+        await expect(Series).toHaveAttribute('aria-pressed', 'true');
+        await expect(Delay.locator('.history-plot')).toHaveAttribute('data-series', 'P95');
+        await expect(Rows.locator('.history-plot[data-series="P95"]')).toHaveCount(Path === 'ingresses' ? 3 : 1);
+        await expect(History.locator('.history-plot')).toHaveCount(1);
+        await expect(Rate.locator('.history-plot')).toHaveCount(0);
+        await expect(Delay.locator('.time-series-chart__bars')).toHaveCount(1);
+        await Series.press('Enter');
+        await expect(Series).toHaveAttribute('aria-pressed', 'false');
+        await expect(Delay.locator('.history-plot')).toHaveCount(0);
+        await expect(Rate.locator('.history-plot')).toHaveAttribute('data-series', 'Up Down');
+        const Chart = Rate.locator('.time-series-chart');
+        const Before = await Delay.locator('.history-readings').innerText();
+        await Chart.press('ArrowRight');
+        await expect(Delay.locator('.history-readings')).not.toHaveText(Before, { useInnerText: true });
+        await Chart.press('Enter');
+        const Marks = History.locator('.time-series-chart__crosshair rect');
+        await expect(Marks).toHaveCount(1);
+        await expect(Rows.locator('.time-series-chart__crosshair')).toHaveCount(Path === 'ingresses' ? 3 : 1);
+        const First = await Marks.getAttribute('x');
+        await Series.press('Enter');
+        await expect(Delay.locator('.time-series-chart__crosshair rect')).toHaveCount(1);
+        const Second = await Marks.getAttribute('x');
+        expect(Math.abs(Number(First) - Number(Second))).toBeLessThan(1);
+        await expect(History.getByRole('button', { name: '清除固定读数' })).toHaveCount(1);
+        await Delay.locator('.time-series-chart').press('Escape');
+        await expect(Marks).toHaveCount(0);
+        await expect(Delay.locator('.history-readings')).toHaveText(Before, { useInnerText: true });
+        const Info = Rate.getByRole('button', { name: /采样说明/ });
+        await Info.press('Enter');
+        await expect(page.getByRole('dialog', { name: /采样说明/ })).toContainText('分辨率');
+        await page.keyboard.press('Escape');
+        await expect(Info).toBeFocused();
+        if (Path === 'protocols') {
+            await page.getByRole('button', { name: '下一项' }).press('Enter');
+            await expect(page.getByRole('heading', { name: 'VLESS', exact: true })).toBeVisible();
+            await expect(Rate.locator('.history-plot')).toHaveAttribute('data-series', 'Up Down');
+            await expect(Marks).toHaveCount(0);
+        }
+    }
+});
+
+test('进入端口页即能对比所有端口，标记同号端口不移动卡片且切换表格保留全部读数', async ({ page }) => {
+    await page.goto('/ingresses?range=15m&source=demo');
+    const Cards = page.getByRole('list', { name: '端口记录' }).getByRole('listitem');
+    await expect(Cards).toHaveCount(3);
+    for (const Card of await Cards.all()) {
+        await expect(Card.getByRole('region', { name: /端口趋势/ })).toBeVisible();
+        await expect(Card.locator('.history-series-button')).toHaveCount(5);
+        await expect(Card.locator('.time-series-chart__bars')).toHaveCount(1);
+    }
+    await page.evaluate(() => document.fonts.ready);
+    const Positions = () => Cards.evaluateAll(Rows => Rows.map(Row => {
+        const Box = Row.getBoundingClientRect();
+        return [Box.left + scrollX, Box.top + scrollY, Box.width, Box.height].map(Math.round);
+    }));
+    const Before = await Positions();
+    const Summary = page.getByRole('region', { name: '各端口末次读数' });
+    if (page.viewportSize()!.width <= 768) {
+        await expect(Summary).toBeInViewport();
+        await expect(Summary.locator('dl')).toHaveCount(3);
+        await expect(Summary.locator('dd')).toHaveCount(9);
+    }
+    await expect(Cards.last().locator('.history-readings strong')).toHaveText(Array(5).fill('未采集'));
+    const Tcp = Cards.getByRole('button', { name: /TCP 1080 tcp-main/ });
+    const Udp = Cards.getByRole('button', { name: /UDP 1080 udp-main/ });
+    await Tcp.click();
+    await expect(Tcp).toHaveAttribute('aria-pressed', 'true');
+    expect(await Positions()).toEqual(Before);
+    await Udp.click();
+    await expect(Tcp).toHaveAttribute('aria-pressed', 'false');
+    await expect(Udp).toHaveAttribute('aria-pressed', 'true');
+    expect(await Positions()).toEqual(Before);
+    await Udp.click();
+    await expect(Udp).toHaveAttribute('aria-pressed', 'false');
+    expect(await Positions()).toEqual(Before);
+    await expect(Cards.locator('.history-plot')).toHaveCount(3);
+    const Chart = Cards.first().locator('.time-series-chart');
+    await Chart.press('ArrowRight');
+    const Times = await Cards.locator('.history-stamp time').evaluateAll(Nodes => Nodes.map(Node => Node.getAttribute('datetime')));
+    expect(Times).toHaveLength(3);
+    expect(new Set(Times).size).toBe(1);
+    await Chart.press('Escape');
+    if (page.viewportSize()!.width >= 768) {
+        await page.getByRole('button', { name: '端口对照表' }).click();
+        const Table = page.getByRole('table', { name: '端口运行明细表' });
+        await expect(Table.locator('tbody tr')).toHaveCount(3);
+        for (const Row of await Table.locator('tbody tr').all()) await expect(Row.locator('td')).toHaveCount(10);
+        await Table.getByRole('button', { name: /udp-main/ }).click();
+        await expect(Table).toBeVisible();
+        await expect(Table.getByRole('button', { name: /udp-main/ })).toHaveAttribute('aria-pressed', 'true');
+    }
+});
+
+test('协议同屏比较保留公共刻度，排序、反向及恢复不会隐式打开详情', async ({ page }) => {
+    await page.goto('/protocols?source=demo&range=1h');
+    const Rows = page.getByRole('list', { name: '协议记录' }).getByRole('listitem');
+    const Names = Rows.locator('.protocol-heading strong');
+    await expect(Names).toHaveText(['SOCKS5', 'VLESS', 'Trojan', 'Shadowsocks']);
+    await expect(Rows.locator('.protocol-spark')).toHaveCount(4);
+    await expect(Rows.locator('.protocol-spark .is-up path[stroke-dasharray]')).toHaveCount(4);
+    await expect(Rows.locator('.protocol-spark .is-down path[stroke]')).toHaveCount(4);
+    const Summary = page.getByRole('group', { name: '协议汇总' });
+    await expect(Summary.locator('.protocol-shares b')).toHaveText(['43.2%', '37.5%', '12.4%', '6.9%']);
+    const Order = page.getByRole('combobox', { name: '协议排序' });
+    const Header = page.getByRole('button', { name: '按累计流量排序' });
+    if (await Order.isVisible()) {
+        await Order.click();
+        await page.getByRole('option', { name: '累计流量' }).click();
+    } else await Header.press('Enter');
+    await expect(Names).toHaveText(['VLESS', 'Trojan', 'Shadowsocks', 'SOCKS5']);
+    const Vless = Rows.first().locator('.protocol-spark .is-down path[stroke]');
+    const Before = await Vless.getAttribute('d');
+    const Search = page.getByRole('textbox', { name: '搜索协议' });
+    await Search.fill('VLESS');
+    await expect(Names).toHaveText(['VLESS']);
+    await expect(Vless).toHaveAttribute('d', Before!);
+    await expect(Summary.locator('.protocol-shares b')).toHaveCount(4);
+    await Search.clear();
+    if (await Order.isVisible()) await page.getByRole('button', { name: '改为从低到高' }).click();
+    else await Header.press('Enter');
+    await expect(Names).toHaveText(['SOCKS5', 'Shadowsocks', 'Trojan', 'VLESS']);
+    if (await Order.isVisible()) {
+        await Order.click();
+        await page.getByRole('option', { name: '默认顺序' }).click();
+    } else await Header.press('Enter');
+    await expect(Names).toHaveText(['SOCKS5', 'VLESS', 'Trojan', 'Shadowsocks']);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.has('protocol')).toBe(false);
+    await Rows.first().locator('.protocol-rates').click();
+    await expect(page.getByRole('region', { name: 'SOCKS5 协议趋势' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(Rows.first().getByRole('button')).toBeFocused();
+});
+
+test('线程按命令失败排序后能按当前顺序诊断，关闭时保留表格或方块', async ({ page }) => {
+    await page.goto('/workers?source=demo&range=1h');
+    const Grid = page.getByRole('list', { name: 'Worker 列表' });
+    await expect(Grid.locator('.worker-share b')).toHaveText(['55.1%', '32.5%', '12.4%', '0.0%']);
+    const Order = page.getByRole('combobox', { name: '线程排序' });
+    await Order.click();
+    await page.getByRole('option', { name: '命令失败优先' }).click();
+    const Names = Grid.locator('.worker-tile-heading strong');
+    await expect(Names).toHaveText(['worker-02', 'worker-01', 'worker-03', 'worker-04']);
+    const Switch = page.getByRole('button', { name: '表格视图' });
+    const TableMode = await Switch.isVisible();
+    if (TableMode) await Switch.click();
+    const Current = TableMode ? page.getByRole('table', { name: 'Worker 列表' }) : Grid;
+    const Items = Current.getByRole('button');
+    await expect(Items.first()).toContainText('worker-02');
+    await Items.first().press('Enter');
+    const Drawer = page.getByRole('dialog', { name: '线程诊断' });
+    await expect(Drawer.getByRole('heading', { name: 'worker-02' })).toBeVisible();
+    await expect(Drawer.getByRole('button', { name: '上一项' })).toBeDisabled();
+    await Drawer.getByRole('button', { name: '下一项' }).click();
+    await expect(Drawer.getByRole('heading', { name: 'worker-01' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(Items.nth(1)).toBeFocused();
+    if (TableMode) {
+        await expect(Switch).toHaveAttribute('aria-pressed', 'true');
+        await page.getByRole('button', { name: '方块视图' }).click();
+    }
+    await expect(Names).toHaveText(['worker-02', 'worker-01', 'worker-03', 'worker-04']);
+    await expect(Grid.getByRole('button', { pressed: true })).toContainText('worker-01');
+    await Order.click();
+    await page.getByRole('option', { name: '队列占用优先' }).click();
+    await expect(Names).toHaveText(['worker-01', 'worker-02', 'worker-03', 'worker-04']);
+    await page.getByRole('textbox', { name: '搜索 Worker' }).fill('worker-02');
+    await expect(Names).toHaveText(['worker-02']);
+    await expect(Grid.locator('.worker-share')).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.has('worker')).toBe(false);
+});

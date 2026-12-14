@@ -47,310 +47,6 @@ namespace
 
 namespace Prism::Runtime::Detail
 {
-    auto HistGather::Configure(Prism::Statistics::HistogramCatalog Catalog)
-        -> void
-    {
-        if (Catalog.Generation == 0 || Catalog.InstanceKey.empty() || Catalog.Incarnation.empty())
-            return;
-        Catalogs_.insert_or_assign(Catalog.Generation, std::move(Catalog));
-    }
-
-    auto HistGather::RetireGeneration(std::uint64_t Generation)
-        -> void
-    {
-        Catalogs_.erase(Generation);
-    }
-
-    auto HistGather::Record(const Prism::Foundation::TrafficEvent& Event) noexcept
-        -> bool
-    {
-        try
-        {
-            bool UseLatestCatalog = false;
-            if (Event.Kind == Prism::Foundation::TrafficEventKind::NetworkLatency)
-            {
-                UseLatestCatalog = !Catalogs_.empty();
-            }
-            auto Catalog = Catalogs_.end();
-            if (UseLatestCatalog)
-            {
-                Catalog = std::prev(Catalogs_.end());
-            }
-            else
-            {
-                Catalog = Catalogs_.find(Event.Generation.Value());
-            }
-            if (Catalog == Catalogs_.end())
-                return false;
-            const auto& Configuration = Catalog->second;
-            Add(Configuration, {Prism::Statistics::HistoryScope::Process, "process"}, Event);
-            Add(Configuration,
-                {Prism::Statistics::HistoryScope::Worker, std::to_string(Event.Worker.Value())}, Event);
-            if (Event.Kind == Prism::Foundation::TrafficEventKind::NetworkLatency)
-                return true;
-            const auto Account = std::find_if(Configuration.Accounts.begin(), Configuration.Accounts.end(),
-                [&Event](const auto& Value) { return Value.NumericId == Event.Account.Value(); });
-            if (Account != Configuration.Accounts.end())
-            {
-                Add(Configuration, {Prism::Statistics::HistoryScope::Account, Account->Key}, Event);
-                if (Account->GroupKey.empty())
-                {
-                    Add(Configuration, {Prism::Statistics::HistoryScope::Group, "ungrouped"}, Event);
-                }
-                else
-                {
-                    Add(Configuration, {Prism::Statistics::HistoryScope::Group, Account->GroupKey}, Event);
-                }
-            }
-            const auto Protocol = std::find_if(Configuration.Protocols.begin(), Configuration.Protocols.end(),
-                [&Event](const auto& Value) { return Value.NumericId == Event.ProtocolInstance; });
-            if (Protocol != Configuration.Protocols.end())
-            {
-                Add(Configuration, {Prism::Statistics::HistoryScope::ProtocolInstance, Protocol->Key}, Event);
-            }
-            else
-            {
-                Add(Configuration, {Prism::Statistics::HistoryScope::ProtocolInstance, "unattributed"},
-                    Event);
-            }
-            auto Type = Event.Protocol;
-            if (Type == 0)
-            {
-                if (Protocol != Configuration.Protocols.end())
-                {
-                    Type = Protocol->Type;
-                }
-            }
-            if (Type != 0)
-            {
-                Add(Configuration, {Prism::Statistics::HistoryScope::ProtocolType, std::to_string(Type)},
-                    Event);
-            }
-            else
-            {
-                Add(Configuration, {Prism::Statistics::HistoryScope::ProtocolType, "unattributed"}, Event);
-            }
-            const auto Ingress = std::find_if(Configuration.Ingresses.begin(), Configuration.Ingresses.end(),
-                [&Event](const auto& Value)
-                {
-                    return Value.NumericId == Event.Ingress &&
-                        Value.Transport == static_cast<std::uint8_t>(Event.Transport);
-                });
-            if (Ingress != Configuration.Ingresses.end())
-            {
-                Add(Configuration, {Prism::Statistics::HistoryScope::Ingress, Ingress->Key}, Event);
-            }
-            else
-            {
-                Add(Configuration, {Prism::Statistics::HistoryScope::Ingress, "unattributed"}, Event);
-            }
-            return true;
-        }
-        catch (...)
-        {
-            PendingFailure_ = true;
-            return false;
-        }
-    }
-
-    auto HistGather::Sample(std::uint64_t Now, Prism::Statistics::HistoryQuality Quality) noexcept
-        -> void
-    {
-        try
-        {
-            SampleOwned(Now, Quality);
-        }
-        catch (...)
-        {
-            PendingFailure_ = true;
-        }
-    }
-
-    auto HistGather::TakePersistenceBatch()
-        -> std::vector<Prism::Statistics::HistoryRecord>
-    {
-        auto Result = std::move(Persistence_);
-        Persistence_.clear();
-        return Result;
-    }
-
-    auto HistGather::Query(const Prism::Statistics::HistoryQuery& Request, std::uint64_t Now) const
-        -> Prism::Statistics::HistoryResult
-    {
-        Prism::Statistics::HistoryResult Result;
-        Result.SampledAt = Now;
-        Result.From = Request.From;
-        Result.To = Request.To;
-        Result.ResolutionMilliseconds = Prism::Statistics::HistoryResolution(Request, Now);
-        Result.Coverage = "accepted_observations_at_control_flush; no_zero_fill; active_not_collected";
-        if (!Prism::Statistics::ValidHistoryQuery(Request))
-        {
-            Result.Failure = "invalid_history_query";
-            return Result;
-        }
-        for (const auto& Value : Memory_)
-        {
-            if (Value.Scope == Request.Scope && Value.Key == Request.Key && Value.Metric == Request.Metric &&
-                Value.Timestamp >= Request.From && Value.Timestamp < Request.To)
-            {
-                Result.Items.push_back(Value);
-            }
-        }
-        Result.Items =
-            Prism::Statistics::AggregateHistory(std::move(Result.Items), Result.ResolutionMilliseconds);
-        Result.Available = !Result.Items.empty();
-        Prism::Statistics::FindHistoryGaps(Result);
-        return Result;
-    }
-
-    auto HistGather::Add(const Prism::Statistics::HistogramCatalog& Catalog, Series IdentityValue,
-        const Prism::Foundation::TrafficEvent& Event)
-        -> void
-    {
-        using EventKind = Prism::Foundation::TrafficEventKind;
-        using MetricType = Prism::Statistics::HistoryMetric;
-        auto Metric = MetricType::Traffic;
-        if (Event.Kind == EventKind::RecognitionLatency)
-        {
-            Metric = MetricType::RecognitionAdmission;
-        }
-        else if (Event.Kind == EventKind::NetworkLatency)
-        {
-            if (Event.NetworkStage == Prism::Foundation::NetworkLatencyStage::DnsResolution)
-            {
-                Metric = MetricType::DnsResolution;
-            }
-            else
-            {
-                Metric = MetricType::TcpConnect;
-            }
-        }
-        std::uint64_t Generation{0U};
-        if (Event.Kind != EventKind::NetworkLatency)
-        {
-            Generation = Catalog.Generation;
-        }
-        const Key Identity{Generation, IdentityValue.Scope, IdentityValue.Key, Metric};
-        if (!Pending_.contains(Identity) && Pending_.size() >= MaxPendingSeries)
-        {
-            PendingFailure_ = true;
-            return;
-        }
-        auto& Value = Pending_[Identity];
-        Value.Scope = IdentityValue.Scope;
-        Value.Key = std::move(IdentityValue.Key);
-        Value.InstanceKey = Catalog.InstanceKey;
-        Value.Incarnation = Catalog.Incarnation;
-        Value.Generation = Generation;
-        Value.Metric = Metric;
-        if (Event.Kind == EventKind::RecognitionLatency || Event.Kind == EventKind::NetworkLatency)
-        {
-            Value.Latency.Record(Event.DurationMicroseconds);
-            ++Value.Events;
-            if (Event.Failure.Failed() && Event.Failure.Code != Prism::Fault::Code::Canceled &&
-                Event.Failure.Code != Prism::Fault::Code::Eof)
-                ++Value.Errors;
-        }
-        else
-        {
-            Value.UpBytes += Event.Up;
-            Value.DownBytes += Event.Down;
-            if (Event.Kind == Prism::Foundation::TrafficEventKind::Completed)
-            {
-                ++Value.Events;
-                if (Event.Failure.Failed() && Event.Failure.Code != Prism::Fault::Code::Canceled &&
-                    Event.Failure.Code != Prism::Fault::Code::Eof)
-                    ++Value.Errors;
-            }
-        }
-    }
-
-    auto HistGather::SampleOwned(std::uint64_t Now, Prism::Statistics::HistoryQuality Quality)
-        -> void
-    {
-        if (LastSample_ != 0 && Now <= LastSample_)
-        {
-            PendingFailure_ = true;
-            return;
-        }
-        if (!Catalogs_.empty())
-        {
-            const auto& Current = Catalogs_.rbegin()->second;
-            Prism::Foundation::TrafficEvent Heartbeat;
-            Heartbeat.Kind = Prism::Foundation::TrafficEventKind::Bytes;
-            Add(Current, {Prism::Statistics::HistoryScope::Process, "process"}, Heartbeat);
-        }
-        std::uint64_t Width{1'000U};
-        if (LastSample_ != 0)
-        {
-            Width = Now - LastSample_;
-        }
-        Quality.Incomplete = Quality.Incomplete || PendingFailure_ || Width > 2'000U;
-        for (auto& [Identity, Value] : Pending_)
-        {
-            (void)Identity;
-            if (LastSample_ != 0)
-            {
-                Value.Timestamp = LastSample_;
-            }
-            else
-            {
-                Value.Timestamp = Now - (std::min)(Now, Width);
-            }
-            Value.ResolutionMilliseconds = Width;
-            Value.Quality = Quality;
-            Memory_.push_back(Value);
-            for (const auto Resolution : {10'000ULL, 60'000ULL, 900'000ULL})
-                AddPersistent(Value, Resolution);
-        }
-        Pending_.clear();
-        PendingFailure_ = false;
-        LastSample_ = Now;
-        while (!Memory_.empty() &&
-            (Memory_.size() > MaxMemoryRecords ||
-                (Now > Memory_.front().Timestamp &&
-                    Now - Memory_.front().Timestamp > Prism::Statistics::HistoryMemoryRetention)))
-            Memory_.pop_front();
-        ClosePersistent(Now);
-    }
-
-    auto HistGather::AddPersistent(const Prism::Statistics::HistoryRecord& Value, std::uint64_t Resolution)
-        -> void
-    {
-        auto Copy = Value;
-        Copy.Timestamp -= Copy.Timestamp % Resolution;
-        Copy.ResolutionMilliseconds = Resolution;
-        const auto Identity =
-            std::tuple{Resolution, Copy.Timestamp, Copy.Generation, Copy.Scope, Copy.Key, Copy.Metric};
-        if (!PersistentWindows_.contains(Identity) && PersistentWindows_.size() >= MaxPendingSeries * 3U)
-        {
-            PendingFailure_ = true;
-            return;
-        }
-        auto [It, Inserted] = PersistentWindows_.try_emplace(Identity, Copy);
-        if (!Inserted)
-            (void)Prism::Statistics::MergeHistoryRecord(It->second, Copy);
-    }
-
-    auto HistGather::ClosePersistent(std::uint64_t Now)
-        -> void
-    {
-        for (auto It = PersistentWindows_.begin(); It != PersistentWindows_.end();)
-        {
-            const auto& Value = It->second;
-            if (Now < Value.Timestamp || Now - Value.Timestamp < Value.ResolutionMilliseconds)
-            {
-                ++It;
-                continue;
-            }
-            if (Persistence_.size() < MaxPersistenceRecords)
-                Persistence_.push_back(Value);
-            else
-                PendingFailure_ = true;
-            It = PersistentWindows_.erase(It);
-        }
-    }
-
     auto RecLatency::Record(const Prism::GenerationId Generation,
         const std::uint64_t DurationMicroseconds) noexcept
         -> bool
@@ -446,7 +142,9 @@ namespace Prism::Runtime
             .Worker = Sample.Worker,
             .Session = Sample.Session,
             .Kind = Prism::Foundation::TrafficEventKind::RecognitionLatency,
-            .DurationMicroseconds = Sample.DurationMicroseconds});
+            .DurationMicroseconds = Sample.DurationMicroseconds,
+            .Ingress = Sample.Ingress,
+            .Transport = Prism::Foundation::TrafficTransport::Tcp});
     }
 
     TrafficCnt::TrafficCnt(Options Configuration, Net::any_io_executor ControlExecutor)
@@ -463,6 +161,18 @@ namespace Prism::Runtime
     auto TrafficCnt::Report(Prism::Foundation::TrafficEvent Event) noexcept
         -> void
     {
+        (void)Enqueue(Event, false);
+    }
+
+    auto TrafficCnt::TryProgress(Prism::Foundation::TrafficEvent Event) noexcept
+        -> bool
+    {
+        return Enqueue(Event, true);
+    }
+
+    auto TrafficCnt::Enqueue(const Prism::Foundation::TrafficEvent& Event, const bool CanDefer) noexcept
+        -> bool
+    {
         const auto IsRecognitionLatency =
             Event.Kind == Prism::Foundation::TrafficEventKind::RecognitionLatency;
         const auto Index = Event.Worker.Value();
@@ -470,7 +180,7 @@ namespace Prism::Runtime
         {
             UnassignedDrops_.fetch_add(1U, std::memory_order_relaxed);
             RecordRecognitionLatencyQueueDrop(IsRecognitionLatency);
-            return;
+            return true;
         }
         auto& Queue = *Queues_[Index];
         bool GenerationRetained = false;
@@ -487,7 +197,7 @@ namespace Prism::Runtime
         {
             Queue.Dropped.fetch_add(1U, std::memory_order_relaxed);
             RecordRecognitionLatencyQueueDrop(IsRecognitionLatency);
-            return;
+            return true;
         }
         const auto Terminal = Event.Kind == Prism::Foundation::TrafficEventKind::Completed;
         auto* Outstanding = &Queue.EventOutstanding;
@@ -499,22 +209,31 @@ namespace Prism::Runtime
         }
         if (!ReserveLane(*Outstanding, Capacity))
         {
+            if (CanDefer)
+            {
+                return false;
+            }
             Queue.Dropped.fetch_add(1U, std::memory_order_relaxed);
             if (Terminal)
                 Queue.TerminalDropped.fetch_add(1U, std::memory_order_relaxed);
             RecordRecognitionLatencyQueueDrop(IsRecognitionLatency);
-            return;
+            return true;
         }
         if (!Queue.Events.bounded_push(Event))
         {
             Outstanding->fetch_sub(1U, std::memory_order_acq_rel);
+            if (CanDefer)
+            {
+                return false;
+            }
             Queue.Dropped.fetch_add(1U, std::memory_order_relaxed);
             if (Terminal)
                 Queue.TerminalDropped.fetch_add(1U, std::memory_order_relaxed);
             RecordRecognitionLatencyQueueDrop(IsRecognitionLatency);
-            return;
+            return true;
         }
         Accepted_.fetch_add(1U, std::memory_order_relaxed);
+        return true;
     }
 
     auto TrafficCnt::Retire(Prism::Foundation::TrafficRetirement Owner)
@@ -752,8 +471,25 @@ namespace Prism::Runtime
         -> bool
     {
         bool ScopeComplete = true;
-        for (std::size_t Index = 0; Index < Queues_.size(); ++Index)
+        std::array<std::size_t, 2U> Targets{};
+        std::size_t TargetCount = 0U;
+        const auto WorkerIndex = Worker.Value();
+        if (WorkerIndex < Queues_.size())
         {
+            Targets[TargetCount++] = WorkerIndex;
+        }
+        if (WorkerIndex != 0U && !Queues_.empty())
+        {
+            const auto& ControlQueue = *Queues_[0U];
+            if (ControlQueue.EventOutstanding.load(std::memory_order_acquire) != 0U ||
+                ControlQueue.TerminalOutstanding.load(std::memory_order_acquire) != 0U)
+            {
+                Targets[TargetCount++] = 0U;
+            }
+        }
+        for (std::size_t Slot = 0U; Slot < TargetCount; ++Slot)
+        {
+            const auto Index = Targets[Slot];
             const auto& Queue = Queues_[Index];
             const auto Handle = [this, &Queue, Scope, Worker, Index, &ScopeComplete](
                                     const Prism::Foundation::TrafficEvent& Event)
@@ -790,7 +526,7 @@ namespace Prism::Runtime
         co_return std::expected<void, Failure>{};
     }
 
-    auto TrafficCnt::Accumulate(const Prism::Foundation::TrafficEvent& Event) noexcept
+    auto TrafficCnt::Accumulate(Prism::Foundation::TrafficEvent Event) noexcept
         -> bool
     {
         if (Event.Kind == Prism::Foundation::TrafficEventKind::NetworkLatency)
@@ -811,31 +547,22 @@ namespace Prism::Runtime
             }
             return true;
         }
+        if (Event.Session)
+        {
+            ResolveOwner(Event);
+        }
         if (Event.Kind == Prism::Foundation::TrafficEventKind::RecognitionLatency)
         {
-            const auto Accepted = RecognitionLatency_.Record(Event.Generation, Event.DurationMicroseconds);
-            if (Accepted)
-                ObserveHistory(Event);
-            return Accepted;
+            return RecognitionLatency_.Record(Event.Generation, Event.DurationMicroseconds) &&
+                Analysis_.Record(Event);
         }
         using Scope = Prism::Statistics::Scope;
         using Metric = Prism::Statistics::Metric;
-        auto Protocol = std::uint64_t{0};
-        auto ProtocolInstance = std::uint64_t{0};
-        if (const auto It = SessionProtocols_.find(Event.Session.Value()); It != SessionProtocols_.end())
-        {
-            Protocol = It->second.Type;
-            ProtocolInstance = It->second.Instance;
-        }
-        if (Event.Protocol != 0)
-            Protocol = Event.Protocol;
-        if (Event.ProtocolInstance != 0)
-            ProtocolInstance = Event.ProtocolInstance;
         const std::array Scopes{std::pair{Scope::Process, Process_.Value()},
             std::pair{Scope::Worker, Event.Worker.Value()}, std::pair{Scope::Account, Event.Account.Value()},
             std::pair{Scope::Session, Event.Session.Value()}, std::pair{Scope::Stream, Event.Stream.Value()},
-            std::pair{Scope::Task, Event.Task.Value()}, std::pair{Scope::Protocol, Protocol},
-            std::pair{Scope::ProtocolInstance, ProtocolInstance}};
+            std::pair{Scope::Task, Event.Task.Value()}, std::pair{Scope::Protocol, Event.Protocol},
+            std::pair{Scope::ProtocolInstance, Event.ProtocolInstance}};
         std::array<Prism::Statistics::CounterKey, 32> Keys{};
         std::array<std::uint64_t, 32> Deltas{};
         std::size_t Size = 0;
@@ -856,8 +583,6 @@ namespace Prism::Runtime
             Keys[Size++] = {ScopeValue, Id, Metric::Events, Parent, Generation};
             Keys[Size++] = {ScopeValue, Id, Metric::Errors, Parent, Generation};
         }
-        if (!Counters_.Prepare(std::span{Keys.data(), Size}))
-            return false;
         const auto Terminal = Event.Kind == Prism::Foundation::TrafficEventKind::Completed;
         const auto Failed = Terminal && Event.Failure.Failed() &&
             Event.Failure.Code != Prism::Fault::Code::Canceled &&
@@ -871,17 +596,12 @@ namespace Prism::Runtime
             if (Failed)
                 Deltas[Index + 3U] = 1U;
         }
-        for (std::size_t Index = 0; Index < Size; ++Index)
-            if (!Counters_.CanAdd(Keys[Index], Deltas[Index]))
-                return false;
-        for (std::size_t Index = 0; Index < Size; ++Index)
-            if (!Counters_.Add(Keys[Index], Deltas[Index]))
-                return false;
-        ObserveHistory(Event);
-        return true;
+        if (!Counters_.FlushBatch(std::span{Keys.data(), Size}, std::span{Deltas.data(), Size}))
+            return false;
+        return Analysis_.Record(Event);
     }
 
-    auto TrafficCnt::ObserveHistory(Prism::Foundation::TrafficEvent Event) noexcept
+    auto TrafficCnt::ResolveOwner(Prism::Foundation::TrafficEvent& Event) const noexcept
         -> void
     {
         if (const auto It = SessionProtocols_.find(Event.Session.Value()); It != SessionProtocols_.end())
@@ -897,6 +617,5 @@ namespace Prism::Runtime
             if (!Event.Account)
                 Event.Account = It->second.Account;
         }
-        (void)Analysis_.Record(Event);
     }
 } // namespace Prism::Runtime

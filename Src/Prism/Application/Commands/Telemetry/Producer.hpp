@@ -25,6 +25,8 @@ namespace Prism::Application::OperationsEventProducer
         Prism::RequestId Correlation{};
         /** @brief 操作使用的类型化目标身份。 */
         Prism::Operations::CommandTargetScope Target{};
+        /** @brief 与目标同时冻结的进程操作种类。 */
+        Prism::Statistics::ProcessAction Action{Prism::Statistics::ProcessAction::None};
     };
 
     /** @brief ProcessDrain 的预登记 operation、correlation 与完整 target。 */

@@ -72,6 +72,26 @@ namespace Prism::Application::Reload::RestartPolicy
         {
             Fields.emplace_back("Runtime.MaxConnections");
         }
+        if (Current.Runtime.MaxConnectionsPerIp != Candidate.Runtime.MaxConnectionsPerIp)
+        {
+            Fields.emplace_back("Runtime.MaxConnectionsPerIp");
+        }
+        if (Current.Runtime.MaxAdmissionsPerIpPerSecond != Candidate.Runtime.MaxAdmissionsPerIpPerSecond)
+        {
+            Fields.emplace_back("Runtime.MaxAdmissionsPerIpPerSecond");
+        }
+        if (Current.Runtime.IngressBurstPerIp != Candidate.Runtime.IngressBurstPerIp)
+        {
+            Fields.emplace_back("Runtime.IngressBurstPerIp");
+        }
+        if (Current.Runtime.AuthFailureThreshold != Candidate.Runtime.AuthFailureThreshold)
+        {
+            Fields.emplace_back("Runtime.AuthFailureThreshold");
+        }
+        if (Current.Runtime.AuthBanSeconds != Candidate.Runtime.AuthBanSeconds)
+        {
+            Fields.emplace_back("Runtime.AuthBanSeconds");
+        }
         if (Current.Runtime.BytePool.InitialBytes != Candidate.Runtime.BytePool.InitialBytes)
         {
             Fields.emplace_back("Runtime.BytePool.InitialBytes");
@@ -103,6 +123,18 @@ namespace Prism::Application::Reload::RestartPolicy
         if (Current.Operations.Endpoint != Candidate.Operations.Endpoint)
         {
             Fields.emplace_back("Operations.Endpoint");
+        }
+        if (Current.Operations.Timeout != Candidate.Operations.Timeout)
+        {
+            Fields.emplace_back("Operations.Timeout");
+        }
+        if (Current.Operations.MaxConnections != Candidate.Operations.MaxConnections)
+        {
+            Fields.emplace_back("Operations.MaxConnections");
+        }
+        if (Current.Operations.ExposeBootstrapToken != Candidate.Operations.ExposeBootstrapToken)
+        {
+            Fields.emplace_back("Operations.ExposeBootstrapToken");
         }
         if (Current.Operations.WebDirectory != Candidate.Operations.WebDirectory)
         {

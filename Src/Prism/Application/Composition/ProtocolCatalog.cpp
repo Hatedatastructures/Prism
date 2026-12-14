@@ -13,6 +13,8 @@ namespace Prism::Composition::Protocol
         auto CanonicalName = Name;
         if (Name == "websocket")
             CanonicalName = "ws";
+        else if (Name == "shadowsocks2022")
+            CanonicalName = "ss2022";
         const auto It = std::find_if(Descriptors_.begin(), Descriptors_.end(),
             [CanonicalName](const ProtocolDescriptor& Descriptor)
             { return Descriptor.Name == CanonicalName; });

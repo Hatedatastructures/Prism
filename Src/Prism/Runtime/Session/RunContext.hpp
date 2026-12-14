@@ -6,6 +6,7 @@
 
 #pragma once
 #include <Prism/Contracts/Plane/StreamFactory.hpp>
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Runtime/Network/ActiveTransport.hpp>
 #include <Prism/Runtime/Recognition/Candidate/Pipeline.hpp>
@@ -66,6 +67,8 @@ namespace Prism::Runtime
         Prism::Recognition::RecognizeResult Recognition{};
         /** @brief 识别和协议接入交付的唯一业务数据。 */
         Prism::Contract::ProtocolDataPlane DataPlane;
+        /** @brief 根租约移交给 Session 前取得的流式传输预算。 */
+        Prism::Contract::PayloadAccess Budget{};
         /** @brief 本次接入使用的值身份。 */
         Prism::Lifecycle::TaskIdentity TaskIdentity{};
         /** @brief 会话对端地址，用于接入和日志。 */

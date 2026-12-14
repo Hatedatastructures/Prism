@@ -132,8 +132,10 @@ namespace Prism::Runtime::Detail
     {
         /** @brief 64 分片独立加锁的 O(1) 会话记录表。 */
         ShardedRecords Records;
+        /** @brief 当前已发布且未逻辑删除的活动会话数，供 Size O(1) 读取。 */
+        alignas(64) std::atomic<std::size_t> ActiveCount{0};
         /** @brief 原子发布的账户运行实例拒绝集合快照。 */
-        std::atomic<std::shared_ptr<const DeniedAccountRuntimeSet>> DeniedAccountRuntimes{
+        alignas(64) std::atomic<std::shared_ptr<const DeniedAccountRuntimeSet>> DeniedAccountRuntimes{
             std::make_shared<const DeniedAccountRuntimeSet>()};
         /** @brief 拒绝集合中的条目计数；为零时跳过 atomic<shared_ptr> 锁开销。 */
         std::atomic<std::size_t> DeniedAccountRuntimeCount{0};
@@ -224,11 +226,30 @@ namespace Prism::Runtime::Detail
             -> std::expected<void, Prism::Fault::Failure>;
 
         /**
+         * @brief 为已发布且未删除条目计入活动会话数。
+         * @param StateValue 同步借用的注册表状态。
+         * @param Entry 同步借用的注册条目句柄。
+         */
+        static auto CountPublished(const std::shared_ptr<SessionRegistryState>& StateValue,
+            const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+            -> void;
+
+        /**
          * @brief 逻辑删除条目并清空其控制器句柄，不请求取消或发布退休回执。
          * @param Entry 同步借用的注册条目句柄，可以为空。
          * @return 首次标记删除时返回 true；条目为空或已删除时返回 false。
          */
         static auto RetireRecord(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+            -> bool;
+
+        /**
+         * @brief 逻辑删除条目、扣减活动会话计数并清空控制器句柄。
+         * @param StateValue 同步借用的注册表状态；可为空。
+         * @param Entry 同步借用的注册条目句柄，可以为空。
+         * @return 首次标记删除时返回 true；条目为空或已删除时返回 false。
+         */
+        static auto RetireRecord(const std::shared_ptr<SessionRegistryState>& StateValue,
+            const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
             -> bool;
 
         /**

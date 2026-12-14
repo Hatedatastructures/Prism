@@ -63,8 +63,8 @@ namespace Prism::Ws::Detail
         auto Reset()
             -> void
         {
-            PendingWire_.clear();
             PendingOffset_ = 0;
+            PendingEnd_ = 0;
             PendingFailure_.reset();
         }
 
@@ -76,14 +76,19 @@ namespace Prism::Ws::Detail
         auto PreserveTail(const std::string& Data, std::size_t Offset)
             -> void
         {
-            PendingWire_.clear();
             PendingOffset_ = 0;
+            PendingEnd_ = 0;
             if (Offset >= Data.size())
             {
                 return;
             }
-            const auto* Begin = reinterpret_cast<const std::byte*>(Data.data() + Offset);
-            PendingWire_.assign(Begin, Begin + (Data.size() - Offset));
+            const auto TailSize = Data.size() - Offset;
+            if (PendingWire_.size() < TailSize)
+            {
+                PendingWire_.resize(TailSize);
+            }
+            std::memcpy(PendingWire_.data(), Data.data() + Offset, TailSize);
+            PendingEnd_ = TailSize;
         }
 
         /**
@@ -156,15 +161,15 @@ namespace Prism::Ws::Detail
             {
                 co_return Prism::IoResult{};
             }
-            if (PendingOffset_ < PendingWire_.size())
+            if (PendingOffset_ < PendingEnd_)
             {
-                const auto Count = (std::min)(Buffer.size(), PendingWire_.size() - PendingOffset_);
+                const auto Count = (std::min)(Buffer.size(), PendingEnd_ - PendingOffset_);
                 std::memcpy(Buffer.data(), PendingWire_.data() + PendingOffset_, Count);
                 PendingOffset_ += Count;
-                if (PendingOffset_ == PendingWire_.size())
+                if (PendingOffset_ == PendingEnd_)
                 {
-                    PendingWire_.clear();
                     PendingOffset_ = 0;
+                    PendingEnd_ = 0;
                 }
                 co_return Prism::IoResult{Count, {}};
             }
@@ -229,16 +234,16 @@ namespace Prism::Ws::Detail
             std::size_t Done = 0;
             while (Done < Buffer.size())
             {
-                if (PendingOffset_ < PendingWire_.size())
+                if (PendingOffset_ < PendingEnd_)
                 {
-                    const auto Count = (std::min)(Buffer.size() - Done, PendingWire_.size() - PendingOffset_);
+                    const auto Count = (std::min)(Buffer.size() - Done, PendingEnd_ - PendingOffset_);
                     std::memcpy(Buffer.data() + Done, PendingWire_.data() + PendingOffset_, Count);
                     PendingOffset_ += Count;
                     Done += Count;
-                    if (PendingOffset_ == PendingWire_.size())
+                    if (PendingOffset_ == PendingEnd_)
                     {
-                        PendingWire_.clear();
                         PendingOffset_ = 0;
+                        PendingEnd_ = 0;
                     }
                     continue;
                 }
@@ -255,21 +260,25 @@ namespace Prism::Ws::Detail
                     co_return false;
                 }
                 const auto Remaining = Buffer.size() - Done;
-                // 小块读（帧头/掩码/短载荷）批量预读 68 KiB 至 PendingWire_，消除每帧 3 次小读系统调用。
+                // 小块读（帧头/掩码/短载荷）批量预读 68 KiB 至复用的 PendingWire_，消除每帧 68 KiB 清零与小读系统调用。
                 if (Remaining < 4096U)
                 {
                     constexpr std::size_t ReadAheadCapacity = 68U * 1024U;
-                    PendingWire_.resize(ReadAheadCapacity);
+                    if (PendingWire_.size() < ReadAheadCapacity)
+                    {
+                        PendingWire_.resize(ReadAheadCapacity);
+                    }
                     PendingOffset_ = 0;
-                    const auto Part = co_await Plane->ReadSome(std::span<std::byte>(PendingWire_));
+                    PendingEnd_ = 0;
+                    const auto Part = co_await Plane->ReadSome(
+                        std::span<std::byte>(PendingWire_.data(), ReadAheadCapacity));
                     const auto Count = Part.Bytes;
                     if (Count > ReadAheadCapacity)
                     {
-                        PendingWire_.clear();
                         ErrorCode = make_error_code(Error::BrokenPipe);
                         co_return false;
                     }
-                    PendingWire_.resize(Count);
+                    PendingEnd_ = Count;
                     if (Part.Failure.Failed())
                     {
                         PendingFailure_ = Part.Failure;
@@ -328,6 +337,8 @@ namespace Prism::Ws::Detail
         std::vector<std::byte> PendingWire_;
         /** @brief PendingWire_ 中下一次交付的起始偏移。 */
         std::size_t PendingOffset_{0};
+        /** @brief PendingWire_ 中有效字节的结束偏移，避免每次预读清零 68 KiB。 */
+        std::size_t PendingEnd_{0};
         /** @brief 与已交付握手字节同次观察到、留待后续交付的失败。 */
         std::optional<Prism::Fault::Failure> PendingFailure_;
     };

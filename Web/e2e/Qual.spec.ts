@@ -486,7 +486,7 @@ test('Session relations show failures, recover and paginate without inventing an
         if (Related) return Related;
         throw new Error(`No Session fixture for ${Url.pathname}.`);
     });
-    await page.goto('/sessions?source=live');
+    await page.goto('/sessions?source=live&view=list');
     await page.getByRole('button', { name: '暂停刷新', exact: true }).click();
     await RecordRows(Records(page, 'Session 列表'))
         .filter({ has: page.getByRole('button', { name: '55', exact: true }) })
@@ -992,7 +992,7 @@ test('Session snapshots retain observed exits for review without treating a miss
         }
         throw new Error('No Session snapshot fixture for this endpoint.');
     });
-    await page.goto('/sessions?source=live');
+    await page.goto('/sessions?source=live&view=list');
     await page.getByRole('button', { name: '暂停刷新', exact: true }).click();
     await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(1);
     const ListReadsBeforeSelection = ListReads;
@@ -1276,8 +1276,8 @@ test('old Worker generation is not selected until user opens current generation;
     const Directory = page.getByRole('region', { name: 'Worker 清单', exact: true });
     const Inspector = page.getByRole('region', { name: 'Worker 详情', exact: true });
     await expect(Inspector).toContainText('深链目标未通过身份核验，不会用同号槽位代替原目标。');
-    if ((page.viewportSize()?.width ?? 0) <= 767)
-        await Inspector.getByRole('button', { name: '返回 Worker 列表', exact: true }).click();
+    await expect(Directory).toBeVisible();
+    await expect(Inspector.getByRole('button', { name: '返回 Worker 列表' })).toHaveCount(0);
     await expect(Directory.getByRole('button', { name: /Worker 7.*Gen 6/ })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('generation')).toBe('5');
 
@@ -1375,6 +1375,82 @@ test('Overview manual refresh reports a collection failure without claiming an u
     ExpectMockWasReadOnly(Log);
 });
 
+test('活动 TCP 为零时仍显示完成速率，队列已空也能追溯近期遇满', async ({ page }) => {
+    let Generation = '6';
+    let Full = '12';
+    let OverviewReads = 0;
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap() };
+        if (Url.pathname === '/Operations/Workers') {
+            const Worker = {
+                ...(WorkerWire(Generation) as object),
+                queue: { depth: '0', capacity: '256' },
+                dispatch: { accepted: '160', full: Full, closed: '0', unavailable: '0', generation_rejected: '0' },
+                traffic: { ...TrafficZero, up_bytes: Full === '12' ? '1000' : '31000' },
+            };
+            return { Body: Ok(PageWire([Worker])) };
+        }
+        if (Url.pathname === '/Operations/Ingresses' || Url.pathname === '/Operations/Accounts')
+            return { Body: Ok(PageWire([])) };
+        if (Url.pathname === '/Operations/Events') return { Body: Ok(EventPageWire()) };
+        throw new Error(`Unexpected GET ${Url.pathname}`);
+    });
+    await page.route('**/Operations/Overview', async Route => {
+        OverviewReads += 1;
+        const Now = Date.now();
+        const Down = Full === '12' ? 1024 : 2048;
+        const Last = { ...TrafficZero, events: '1210', errors: '9', down_bytes: String(5 * Down) };
+        const Value = {
+            ...(OverviewWire() as object),
+            process: { id: '42', generation: Generation, phase: 'ready' },
+            sampled_at: new Date(Now).toISOString(),
+            traffic: { ...Last, available: true, up_bytes_per_second: '0', down_bytes_per_second: String(Down) },
+            history: [
+                { timestamp: new Date(Now - 5000).toISOString(), traffic: { ...TrafficZero, events: '210', errors: '4' } },
+                { timestamp: new Date(Now).toISOString(), traffic: Last },
+            ],
+        };
+        await Route.fulfill({ json: Ok(Value) });
+    });
+    await page.goto('/?source=live');
+    const Activity = page.getByRole('region', { name: '连接活动', exact: true });
+    const Board = page.getByRole('region', { name: '线程分流', exact: true });
+    const Worker = Board.getByRole('link', { name: /^Worker 7/ });
+    await expect(Activity).toContainText('TCP 0');
+    await expect(Activity).toContainText('200 次/s');
+    await expect(Activity).toContainText('0.5%');
+    await expect(Activity).toContainText('其中 5 次错误');
+    await expect(Board).toContainText('先显示累计');
+    const DownPeak = page.getByRole('button', { name: '高亮下行曲线', exact: true });
+    await expect(DownPeak).toContainText('1 KiB/s');
+    await Worker.focus();
+    Full = '17';
+    await expect(Board).toContainText('本页近', { timeout: 12000 });
+    await expect(DownPeak).toContainText('2 KiB/s');
+    await expect(Worker).toBeFocused();
+    await expect(Worker).toContainText('0 / 256');
+    await expect(Worker).toContainText('遇满5');
+    await expect(Worker).toContainText('100%');
+    await expect(Worker).not.toContainText('拒绝');
+    const Jump = page.getByRole('button', { name: /接收线程/ });
+    await expect(Jump).toContainText('当前队列均为空');
+    await expect(Jump).toContainText('遇满 5 次');
+    await Jump.press('Enter');
+    await expect(Board).toBeFocused();
+    await expect(Board).toBeInViewport();
+    await Board.getByRole('button', { name: '累计', exact: true }).click();
+    await expect(Worker).toContainText('遇满17');
+    await Board.getByRole('button', { name: '近期', exact: true }).click();
+    await expect(Worker).toContainText('遇满5');
+    Generation = '7';
+    await expect(Board).toContainText('先显示累计', { timeout: 12000 });
+    await expect(Worker).toHaveAttribute('href', /generation=7/);
+    await expect(Jump).not.toContainText('遇满 5 次');
+    expect(OverviewReads).toBe(Log.Requests.filter(Request => Request.Path === '/Operations/Workers').length);
+    expect(Log.Requests.filter(Request => Request.Path === '/Operations/Sessions')).toHaveLength(0);
+    ExpectMockWasReadOnly(Log);
+});
+
 test('overview shows scoped backend readings and marks stale samples', async ({ page }) => {
     const Log = await InstallOperationsGetMock(page, Url => {
         if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap() };
@@ -1389,6 +1465,7 @@ test('overview shows scoped backend readings and marks stale samples', async ({ 
     await OpenOverviewDetails(page);
     const Status = page.getByRole('region', { name: '运行状态与数据质量' });
     await expect(Status).toContainText('运行快照已过期');
+    await expect(page.getByText('速率与连接读数来自上次快照，请核对采样时间。')).toBeVisible();
     await expect(Status).toContainText('Process 42 · G6');
     await expect(Status).toContainText('识别样本 未提供');
     await expect(Status).toContainText('进程 RSS 未提供');
@@ -1397,15 +1474,15 @@ test('overview shows scoped backend readings and marks stale samples', async ({ 
     await expect(DownRate.nth(0)).toHaveText('0 B/s');
     await expect(DownRate.nth(1)).toHaveText('累计 0 B');
     await expect(Metrics).toContainText('UDP 未提供 · QUIC 未提供');
-    await expect(page.getByRole('region', { name: 'Worker 调度', exact: true })).toContainText(
+    await expect(page.getByRole('region', { name: '线程分流', exact: true })).toContainText(
         '累计派发队列满',
     );
-    await expect(page.getByRole('region', { name: 'Worker 调度', exact: true })).toContainText('命令失败');
+    await expect(page.getByRole('region', { name: '线程分流', exact: true })).toContainText('命令失败');
     await expect(
-        page.getByRole('region', { name: 'Worker 调度', exact: true }).getByText(/累计派发队列满/),
+        page.getByRole('region', { name: '线程分流', exact: true }).getByText(/累计派发队列满/),
     ).toBeVisible();
     await expect(
-        page.getByRole('region', { name: 'Worker 调度', exact: true }).getByText(/命令失败/),
+        page.getByRole('region', { name: '线程分流', exact: true }).getByText(/^命令失败/).last(),
     ).toBeVisible();
     const Overview = OverviewWire() as { [Key: string]: unknown; traffic: Record<string, unknown> };
     await page.route('**/Operations/Overview', async Route => {
@@ -1616,6 +1693,45 @@ test('unavailable Overview traffic stays unknown in live rate and resource readi
     ExpectMockWasReadOnly(Log);
 });
 
+test('连接摘要直接读取进程总数，打开和离开清单时按需启动和停止逐条请求', async ({ page }) => {
+    let Total = '12345';
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap() };
+        if (Url.pathname === '/Operations/Sessions')
+            return { Body: Ok(PageWire([SessionWire()], '55', true)) };
+        throw new Error(`Unexpected request ${Url.pathname}`);
+    });
+    let Samples = 0;
+    await page.route('**/Operations/Overview', async Route => {
+        Samples++;
+        const Base = OverviewWire() as { counts: Record<string, unknown> };
+        await Route.fulfill({ json: Ok({
+            ...Base, sampled_at: new Date().toISOString(), counts: { ...Base.counts, tcp_sessions: Total },
+        }) });
+    });
+    const Reads = () => Log.Requests.filter(Request => Request.Path === '/Operations/Sessions').length;
+    await page.goto('/sessions?source=live&range=1h');
+    const Summary = page.getByRole('region', { name: '连接摘要', exact: true });
+    await expect(Summary).toContainText('12,345');
+    await expect(Summary).toContainText('含排空中');
+    await expect(page.getByRole('region', { name: 'Session 连接列表' })).toHaveCount(0);
+    Total = '0';
+    await expect(Summary).toContainText('活跃 Session0', { timeout: 10000 });
+    expect(Reads()).toBe(0);
+    await Summary.getByRole('button', { name: '查看清单', exact: true }).press('Enter');
+    await expect(page.getByRole('region', { name: 'Session 连接列表', exact: true })).toBeFocused();
+    await expect(page.getByRole('button', { name: '载入更多 Session', exact: true })).toBeVisible();
+    expect(Reads()).toBe(1);
+    await page.getByRole('link', { name: '返回摘要', exact: true }).click();
+    await expect(Summary).toBeVisible();
+    await expect(Summary.getByRole('button', { name: '查看清单', exact: true })).toBeFocused();
+    const Before = Samples;
+    await expect.poll(() => Samples, { timeout: 10000 }).toBeGreaterThan(Before);
+    expect(Reads()).toBe(1);
+    expect(new URL(page.url()).searchParams.get('range')).toBe('1h');
+    ExpectMockWasReadOnly(Log);
+});
+
 test('failed account association reads stay unknown and recover within their current read scopes', async ({
     page,
 }) => {
@@ -1671,12 +1787,16 @@ test('failed account association reads stay unknown and recover within their cur
     const Details = page.getByRole('region', { name: '账户详情', exact: true });
     const GroupIdentity = Details.locator('dl[aria-label="账户维度流量计数"] dd').first();
     await expect(GroupIdentity).toHaveText('99');
+    expect(Log.Requests.filter(Request => Request.Path === '/Operations/Sessions')).toHaveLength(0);
+    await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
     await expect(Details).toContainText('会话读取失败：HTTP 503 · Fixture Session directory unavailable.');
+    await page.getByRole('tab', { name: '身份与流量', exact: true }).click();
 
     GroupsUnavailable = false;
     await page.getByRole('button', { name: '刷新快照', exact: true }).click();
     await expect(GroupCount).toHaveText('1');
     await expect(GroupIdentity).toHaveText('核心线路');
+    expect(Log.Requests.filter(Request => Request.Path === '/Operations/Sessions')).toHaveLength(1);
 
     await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
     const SessionLoadError = page.getByRole('alert').filter({ hasText: '账户关联 Session暂时无法载入' });
@@ -2321,4 +2441,583 @@ test('accepted user-group edits lock all mutation controls until matching operat
         });
         for (const Release of PendingStatusReleases) Release();
     }
+});
+
+test('无历史能力时端口直接显示绑定、状态和所有协议，保留缺测及有效零值', async ({ page }) => {
+    const Port = {
+        id: 'tcp-v6', transport: 'tcp', configured_address: '2001:db8::1:2080', bound_address: '[2001:db8::1]:2080',
+        ready: true, active_connections: null, protocols: ['http', 'socks5', 'vless', 'trojan'], carriers: ['tcp'],
+        expected_state: 'running', actual_state: 'ready', state_since: Timestamp,
+    };
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['ingresses.read']) };
+        if (Url.pathname === '/Operations/Ingresses') return { Body: Ok(PageWire([
+            Port,
+            { ...Port, id: 'quic-0', transport: 'quic', active_connections: '0', protocols: ['tuic'] },
+            { ...Port, id: 'quic-1', transport: 'quic', ready: false, bound_address: null, active_connections: '99' },
+        ])) };
+        throw new Error('Unexpected read on the port overview.');
+    });
+    await page.goto('/ingresses?source=live&range=1h');
+    const Records = page.getByRole('region', { name: '监听清单' });
+    await expect(Records).toContainText('当前实例未开放窗口历史');
+    const Summary = Records.getByRole('group', { name: '端口汇总' });
+    await expect(Summary).toContainText('活动连接 0');
+    await expect(Summary).toContainText('仅 1 / 2 个监听项提供连接数');
+    const Items = Records.getByRole('list', { name: '端口记录' }).getByRole('listitem');
+    await expect(Items).toHaveCount(3);
+    await expect(Items.first()).toContainText('TCP 2080');
+    await expect(Items.first()).toContainText('实际 ready');
+    await expect(Items.first()).toContainText(Timestamp);
+    await expect(Items.last()).toContainText('未单独观测');
+    await expect(Items.last()).not.toContainText('99');
+    const Protocol = Items.first().getByRole('link', { name: 'trojan' });
+    await expect(Protocol).toBeVisible();
+    const Target = new URL((await Protocol.getAttribute('href'))!, page.url());
+    expect(Target.pathname).toBe('/protocols');
+    expect(Object.fromEntries(Target.searchParams)).toMatchObject({ source: 'live', range: '1h', protocol_q: 'trojan' });
+    await expect(Records.getByRole('button', { name: /TCP 2080/ })).toHaveCount(0);
+    await expect(page.locator('#service-history')).toHaveCount(0);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('真实接口格式的协议配置共享计数，每种历史范围只请求一次且切换时复用', async ({ page }, TestInfo) => {
+    let HasHistory = false;
+    const Base = { id: 'east', name: 'vless', configured_bindings: '3', active_sessions: '17',
+        traffic: { ...TrafficZero, up_bytes: '1024', events: '320', errors: '1' }, latency: null,
+        coverage: '活动数仅统计 TCP Session' };
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(HasHistory ? ['history.read'] : ['protocols.read']) };
+        if (Url.pathname === '/Operations/Protocols') return { Body: Ok(PageWire([
+            Base, { ...Base, id: 'west', configured_bindings: '1' },
+            { ...Base, name: 'tuic', id: 'quic', traffic: null, active_sessions: null },
+        ])) };
+        if (Url.pathname === '/Operations/History') return { Body: Ok(HistoryWire()) };
+        throw new Error('Unexpected read on the protocol overview.');
+    });
+    const History = () => Log.Requests.filter(Request => Request.Path === '/Operations/History')
+        .map(Request => new URLSearchParams(Request.Search));
+    await page.goto('/protocols?source=live');
+    const Grid = page.getByRole('list', { name: '协议记录' });
+    const Summary = page.getByRole('group', { name: '协议汇总' });
+    await expect(Summary).toContainText('协议类型 2');
+    await expect(Summary).toContainText('配置项 3');
+    await expect(Summary).toContainText('活跃 TCP Session 17');
+    await expect(Summary.locator('.protocol-total > strong')).toHaveText(/1(?:\.0)?\s*KiB/);
+    await expect(Summary).toContainText('统计不完整');
+    await expect(Grid.getByRole('listitem')).toHaveCount(3);
+    await expect(Grid.getByRole('listitem').first()).toContainText('320 / 1');
+    await expect(Grid.locator('.protocol-rates').first()).toContainText(/1\s*KiB/);
+    await expect(Grid.locator('.protocol-rates').first()).toContainText(/0\s*B/);
+    await expect(Grid.locator('.protocol-shared')).toHaveText(['共享连接与流量', '共享连接与流量']);
+    await expect(Grid.locator('.protocol-bindings')).toHaveText(['绑定数3', '绑定数1', '绑定数3']);
+    await expect(Grid.locator('.protocol-latency')).toHaveCount(0);
+    await expect(Grid.locator('.protocol-spark')).toHaveCount(0);
+    const Coverage = Grid.getByRole('button', { name: '查看 tuic 统计范围' });
+    await Coverage.click();
+    await expect(page.getByRole('dialog', { name: '统计范围' })).toContainText('活动数仅统计 TCP Session');
+    await page.keyboard.press('Escape');
+    await expect(Coverage).toBeFocused();
+    await expect(Grid.getByRole('listitem').last()).toContainText('未提供');
+    await expect(Grid.getByRole('link', { name: '查看关联连接' }).first()).toHaveAttribute('href', /protocol=vless/);
+    await expect(page.getByRole('group', { name: '协议范围筛选' })).toHaveCount(0);
+    for (const Layout of ['图表视图', '清单视图']) {
+        await page.getByRole('button', { name: Layout, exact: true }).click();
+        await expect(Grid.getByRole('link', { name: '查看关联连接' })).toHaveCount(3);
+        await expect(Grid.locator('.protocol-unavailable')).toHaveCount(1);
+        await expect(Grid.locator('.protocol-preview')).toHaveCount(0);
+        await expect(Grid.locator('.protocol-rates')).toHaveCount(2);
+        await expect(Grid.locator('.protocol-latency')).toHaveCount(0);
+        expect(await Grid.getByRole('listitem').evaluateAll(Items => Items.every(Item =>
+            Item.scrollWidth <= Item.clientWidth))).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.screenshot({ path: TestInfo.outputPath('protocol-snapshot-' + Layout + '.png'), fullPage: true });
+    }
+    expect(History()).toHaveLength(0);
+    HasHistory = true;
+    const Fixed = '&range=custom&from=2026-10-17T00:00:00.000Z&to=2026-10-17T00:15:00.000Z';
+    await page.goto('/protocols?source=live&protocol=not-loaded' + Fixed);
+    await expect(page.getByText(/未在当前记录中找到指定协议/)).toBeVisible();
+    expect(History()).toHaveLength(0);
+    await Grid.getByRole('button', { name: /vless east/ }).press('Enter');
+    await expect.poll(() => History().length).toBe(4);
+    expect(History().every(Params => Params.get('scope') === 'protocol_type' &&
+        Params.get('from') === '2026-10-17T00:00:00.000Z' && Params.get('to') === '2026-10-17T00:15:00.000Z' &&
+        Params.get('max_points') === '180')).toBe(true);
+    for (const Key of ['4', '8']) {
+        const Group = History().filter(Params => Params.get('key') === Key);
+        expect(Group).toHaveLength(2);
+        expect(Group.map(Params => Params.get('metric')).sort()).toEqual(['recognition_admission', 'traffic']);
+    }
+    const Drawer = page.getByRole('dialog', { name: '协议诊断' });
+    await expect(Drawer).toContainText('配置 ID · east');
+    await Drawer.getByRole('button', { name: '下一项' }).click();
+    await expect(Drawer).toContainText('配置 ID · west');
+    await Drawer.getByRole('button', { name: '下一项' }).click();
+    await expect(page.getByRole('region', { name: 'tuic 协议趋势' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '返回完整清单' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(Grid.getByRole('button', { name: /tuic quic/ })).toBeFocused();
+    await expect(Grid.getByRole('listitem')).toHaveCount(3);
+    expect(History()).toHaveLength(4);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('协议快照的零流量仍能筛选，合并项保留原类型，QUIC 不标成 TCP', async ({ page }, TestInfo) => {
+    const Names = ['shadowsocks', 'hysteria2', 'trusttunnel', 'trojan', 'socks5', 'tuic', 'vless'];
+    let Advance = false;
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['protocols.read']) };
+        if (Url.pathname === '/Operations/Protocols') return { Body: Ok(PageWire(Names.map((Name, Index) => ({
+            name: Name, id: Name + '-main', configured_bindings: '1', active_sessions: Index === 1 ? '2' : '0',
+            traffic: { ...TrafficZero, down_bytes: Advance ? String((Names.length - Index) * 2_000_000) : '0' },
+            coverage: Index === 1 ? 'QUIC 连接' : 'TCP Session',
+            latency: Index ? null : {
+                name: 'recognition_admission', available: true, sample_count: '3', worker_id: null,
+                protocol: Name, p50_ms: '6', p95_ms: '45', p99_ms: '64', max_ms: '80',
+            },
+        })))) };
+        throw new Error('Unexpected read on protocol snapshot.');
+    });
+    await page.goto('/protocols?source=live');
+    const Summary = page.getByRole('group', { name: '协议汇总' });
+    const Rows = page.getByRole('list', { name: '协议记录' }).getByRole('listitem');
+    await expect(Summary).toContainText('活跃连接 2');
+    await expect(Summary).not.toContainText('活跃 TCP');
+    await expect(Summary).toContainText('暂无可比较的累计流量');
+    await expect(Summary.locator('.protocol-total > strong')).toHaveText(/0\s*B/);
+    await expect(Summary.locator('.protocol-scale')).toHaveCount(0);
+    await expect(Summary.locator('.protocol-shares b')).toHaveCount(0);
+    await expect(Summary.getByRole('link')).toHaveCount(5);
+    await expect(Rows.first().locator('.protocol-latency')).toContainText('6 ms / 45 ms');
+    await expect(Rows.nth(1).locator('.protocol-latency')).toContainText('未提供');
+    await Summary.getByRole('link', { name: /其他/ }).press('Enter');
+    await expect(Rows).toHaveCount(3);
+    const Previous = await Rows.locator('.protocol-heading strong').allTextContents();
+    Advance = true;
+    await page.getByRole('button', { name: '刷新快照' }).click();
+    await expect(Summary.locator('.protocol-shares b')).toHaveCount(5);
+    await expect(Summary.locator('.protocol-scale span')).toHaveCount(5);
+    await expect(Rows.locator('.protocol-heading strong')).toHaveText(Previous);
+    await page.getByRole('link', { name: '清除类型筛选' }).click();
+    await expect(Rows).toHaveCount(Names.length);
+    for (const Layout of ['图表视图', '清单视图']) {
+        await page.getByRole('button', { name: Layout, exact: true }).click();
+        await expect(Rows.locator('.protocol-latency')).toHaveCount(Names.length);
+        expect(await Rows.evaluateAll(Items => Items.every(Item => Item.scrollWidth <= Item.clientWidth))).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.screenshot({ path: TestInfo.outputPath('protocol-many-' + Layout + '.png'), animations: 'disabled' });
+    }
+    ExpectMockWasReadOnly(Log);
+});
+
+test('32 个 Worker 方块无需会话清单，按需读取、手动刷新和活动采样各自独立', async ({ page }) => {
+    const Workers = Array.from({ length: 32 }, (_, Index) => ({
+        ...(WorkerWire() as object), id: String(Index + 1), queue: { depth: String(Index), capacity: '128' },
+    }));
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['workers.read', 'sessions.filter']) };
+        if (Url.pathname === '/Operations/Workers') {
+            const Id = Url.searchParams.get('id');
+            return { Body: Ok(PageWire(Id ? Workers.filter(Item => Item.id === Id) : Workers)) };
+        }
+        if (Url.pathname === '/Operations/Sessions') return { Body: Ok(PageWire([SessionWire(), SessionWire({ Generation: '5' })])) };
+        throw new Error('Unexpected read on the Worker overview.');
+    });
+    const Sessions = () => Log.Requests.filter(Request => Request.Path === '/Operations/Sessions');
+    const Sample = async (): Promise<void> => {
+        const WorkersRead = () => Log.Requests.filter(Request => Request.Path === '/Operations/Workers' && !Request.Search.includes('id=')).length;
+        const Before = WorkersRead();
+        await expect.poll(WorkersRead, { timeout: 10000 }).toBeGreaterThan(Before);
+    };
+    await page.goto('/workers?source=live&range=1h');
+    const Grid = page.getByRole('list', { name: 'Worker 列表' });
+    await expect(Grid.getByRole('button')).toHaveCount(32);
+    const Bounds = await Grid.getByRole('button').evaluateAll(Items => Items.map(Item => Item.getBoundingClientRect()));
+    expect(Bounds.every(Box => Box.width < 400 && Box.height < 220)).toBe(true);
+    expect(Bounds[0]!.top).toBe(Bounds[1]!.top);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect(Grid.getByRole('button', { name: /^Worker 7\b/ })).toContainText('6 / 128');
+    await expect(page.getByRole('dialog', { name: '线程诊断' })).toHaveCount(0);
+    await Grid.getByRole('button', { name: /^Worker 7\b/ }).click();
+    const Inspector = page.getByRole('region', { name: 'Worker 详情' });
+    await expect(Inspector.getByRole('tab', { name: '任务与派发' })).toHaveAttribute('aria-selected', 'true');
+    await expect(Inspector.locator('.drawer-measures')).toContainText('6 / 128');
+    await Inspector.getByRole('button', { name: '刷新快照' }).click();
+    await Sample();
+    expect(Sessions()).toHaveLength(0);
+    await Inspector.getByRole('tab', { name: '关联连接' }).click();
+    await expect(Inspector).toContainText('已载入 1');
+    expect(Sessions()).toHaveLength(1);
+    expect(Object.fromEntries(new URLSearchParams(Sessions()[0]!.Search)))
+        .toMatchObject({ worker_id: '7', generation_id: '6', process_id: '42' });
+    await Sample();
+    expect(Sessions()).toHaveLength(1);
+    await page.getByRole('button', { name: '刷新快照' }).click();
+    await expect.poll(() => Sessions().length).toBe(2);
+    await Inspector.getByRole('tab', { name: '趋势' }).click();
+    await Inspector.getByRole('combobox', { name: 'Worker 趋势类型' }).click();
+    await page.getByRole('option', { name: '连接与账户' }).click();
+    await expect.poll(() => Sessions().length, { timeout: 10000 }).toBeGreaterThan(2);
+    await Inspector.getByRole('tab', { name: '任务与派发' }).click();
+    const Previous = Sessions().length;
+    await Sample();
+    expect(Sessions()).toHaveLength(Previous);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('工作线程 CPU 趋势复用本次诊断的快照，保留零值且不读取会话和服务端历史', async ({ page }) => {
+    let Samples = 0;
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['workers.read']) };
+        if (Url.pathname === '/Operations/Workers') {
+            const Exact = Url.searchParams.has('id');
+            const Cpu = Exact && ++Samples > 1 ? '6150' : '0';
+            return { Body: Ok(PageWire([{ ...(WorkerWire() as object), cpu_basis_points: Cpu }])) };
+        }
+        throw new Error('Unexpected read on thread trend.');
+    });
+    await page.goto('/workers?source=live');
+    await page.getByRole('button', { name: /^Worker 7\b/ }).click();
+    const Drawer = page.getByRole('dialog', { name: '线程诊断' });
+    await Drawer.getByRole('tab', { name: '趋势' }).click();
+    const Plot = Drawer.getByRole('region', { name: '线程 CPU 采样' });
+    await expect(Plot).toContainText('1 个有效读数');
+    await expect(Plot).toContainText('最高 0%');
+    await expect(Plot.locator('.time-series-chart')).toHaveCount(0);
+    await Drawer.getByRole('button', { name: '刷新快照' }).click();
+    await expect(Plot).toContainText('最高 61.5%');
+    const Chart = Plot.getByRole('group', { name: /线程 CPU 占用/ });
+    await Chart.press('ArrowRight');
+    await expect(Chart.getByRole('status')).toContainText('线程 CPU：0%');
+    await Chart.press('ArrowRight');
+    await expect(Chart.getByRole('status')).toContainText('线程 CPU：61.5%');
+    expect(Log.Requests.filter(Request => /\/(Sessions|History)$/.test(Request.Path))).toHaveLength(0);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('用户组只在活动范围读取会话，成员搜索不产生新的请求或包含已退出记录', async ({ page }) => {
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['groups.read', 'accounts.read', 'sessions.read']) };
+        if (Url.pathname === '/Operations/Groups') return { Body: Ok(PageWire([GroupWire('99', '核心线路', '2', TrafficZero)])) };
+        if (Url.pathname === '/Operations/Accounts') return { Body: Ok(PageWire([AccountWire('8', 'northstar', '99')])) };
+        if (Url.pathname === '/Operations/Sessions') return { Body: Ok(PageWire([
+            SessionWire(), { ...(SessionWire({ Active: false }) as object), id: '56' },
+        ])) };
+        throw new Error('Unexpected group membership request.');
+    });
+    const Reads = () => Log.Requests.filter(Request => Request.Path === '/Operations/Sessions').length;
+    await page.goto('/user-groups?source=live&group=99');
+    const Inspector = page.getByRole('region', { name: '用户组详情', exact: true });
+    const Members = Inspector.getByRole('tab', { name: /^成员/ });
+    const Activity = Inspector.getByRole('tab', { name: '活动范围', exact: true });
+    const Refresh = page.getByRole('button', { name: '刷新目录' });
+    await expect(Inspector.getByRole('table')).toContainText('northstar');
+    await Refresh.click();
+    await expect(Refresh).toBeEnabled();
+    expect(Reads()).toBe(0);
+    await Activity.press('Enter');
+    await expect(Inspector).toContainText('已载入活跃 Session1');
+    expect(Reads()).toBe(1);
+    await Refresh.click();
+    await expect.poll(Reads).toBe(2);
+    await Members.click();
+    await Inspector.getByRole('textbox', { name: '搜索组内账户' }).fill('northstar');
+    await Refresh.click();
+    await expect(Refresh).toBeEnabled();
+    expect(Reads()).toBe(2);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('协议清单显示窗口 P95，诊断保留累计延迟，联动读数落入缺口时不借用相邻样本', async ({ page }) => {
+    const At = (Index: number) => new Date(Date.parse(Timestamp) + Index * 1000).toISOString();
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['history.read']) };
+        if (Url.pathname === '/Operations/Protocols') return { Body: Ok(PageWire([{
+            id: 'east', name: 'vless', configured_bindings: '1', active_sessions: '2', traffic: TrafficZero,
+            coverage: 'TCP Session', latency: {
+                name: 'recognition_admission', available: true, sample_count: '2', worker_id: null,
+                protocol: 'vless', p50_ms: '5', p95_ms: '18', p99_ms: '28', max_ms: '30',
+            },
+        }])) };
+        if (Url.pathname === '/Operations/History') {
+            const Delay = Url.searchParams.get('metric') === 'recognition_admission';
+            return { Body: Ok({
+                sampled_at: At(4), from: Timestamp, to: At(4), resolution_ms: '1000', coverage: 'TCP',
+                gaps: Delay ? [{ from: At(2), to: At(3), reason: '未采集此窗口' }] : [],
+                items: [1, 2, 3].filter(Index => !Delay || Index !== 2).map(Index => ({
+                    time: At(Index), up_bytes: Delay ? null : '1024', down_bytes: Delay ? null : '2048',
+                    p50_us: Delay ? '5000' : null, p95_us: Delay ? '18000' : null, p99_us: Delay ? '28000' : null,
+                    sample_count: '2', quality: null, active: null,
+                })),
+            }) };
+        }
+        throw new Error('Unexpected read on protocol chart.');
+    });
+    await page.goto('/protocols?source=live&range=custom&from=' + Timestamp + '&to=' + OtherTimestamp);
+    const Protocols = page.getByRole('list', { name: '协议记录' });
+    await expect(Protocols.locator('.protocol-latency')).toContainText(/18\s*ms/);
+    const Sample = page.getByRole('slider', { name: '对照采样时刻' });
+    await Sample.press('Home');
+    await Sample.press('ArrowRight');
+    await expect(Protocols.locator('.protocol-latency')).toContainText('未采集');
+    await expect(Protocols.locator('.protocol-plot [data-direction]')).toHaveCount(2);
+    await Sample.press('ArrowRight');
+    await expect(Protocols.locator('.protocol-plot [data-direction]')).toHaveCount(0);
+    await expect(Protocols.locator('.protocol-latency')).toContainText('未采集');
+    await Sample.press('Escape');
+    await expect(Protocols.locator('.protocol-latency')).toContainText(/18\s*ms/);
+    await Protocols.getByRole('button', { name: /vless east/ }).click();
+    await expect(page.getByRole('region', { name: 'vless 协议趋势' })).toContainText('5 ms / 18 ms');
+    const Delay = page.locator('.sample-track[data-kind="latency"]');
+    const Values = Delay.locator('.history-readings strong');
+    await expect(Values).toHaveText(['5 ms', '18 ms', '28 ms']);
+    await expect(Delay).toContainText('未采集此窗口');
+    const Rate = page.locator('.sample-track[data-kind="traffic"] .time-series-chart');
+    await Rate.press('ArrowRight');
+    await Rate.press('ArrowRight');
+    await expect(Values).toHaveText(['未采集', '未采集', '未采集']);
+    await expect(Delay.locator('.history-readings strong').filter({ hasText: '未采集' })).toHaveCount(3);
+    await expect(page.locator('.time-series-chart__crosshair')).toHaveCount(1);
+    await Rate.press('ArrowRight');
+    await expect(Values).toHaveText(['5 ms', '18 ms', '28 ms']);
+    await expect(Delay.locator('.history-readings strong').filter({ hasText: 'ms' })).toHaveCount(3);
+    await Rate.press('Enter');
+    await Delay.getByRole('button', { name: /P95/ }).press('Enter');
+    await expect(Delay.locator('.history-plot')).toHaveAttribute('data-series', 'P95');
+    await expect(Delay.locator('.time-series-chart__bars rect')).toHaveCount(2);
+    await expect(Delay.locator('.time-series-chart__crosshair')).toHaveCount(1);
+    await Delay.locator('.time-series-chart').press('ArrowLeft');
+    await expect(Values).toHaveText(['未采集', '未采集', '未采集']);
+    expect(Log.Requests.filter(Request => Request.Path === '/Operations/History')).toHaveLength(2);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('端口同步读取同一窗口，限制并发并隔离失败，搜索和标记不触发重复查询', async ({ page }) => {
+    let Busy = 0;
+    let Peak = 0;
+    const Ports = ['tcp', 'udp', 'quic'].map((Transport, Index) => ({
+        id: Transport + '-id', transport: Transport, configured_address: '127.0.0.1:1080',
+        bound_address: '127.0.0.1:1080', ready: true, active_connections: String(Index),
+        protocols: ['vless'], carriers: [],
+    }));
+    const Log = await InstallOperationsGetMock(page, async Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['ingresses.read', 'history.read']) };
+        if (Url.pathname === '/Operations/Ingresses') return { Body: Ok(PageWire(Ports)) };
+        if (Url.pathname === '/Operations/History') {
+            Peak = Math.max(Peak, ++Busy);
+            await new Promise(Resolve => setTimeout(Resolve, 30));
+            Busy--;
+            const Id = Url.searchParams.get('key');
+            const Delay = Url.searchParams.get('metric') === 'recognition_admission';
+            if (Id === 'quic-id' && Delay) return { Status: 503, Body: { status: 'error', message: 'missing latency' } };
+            const Up = Id === 'tcp-id' ? '4096' : Id === 'udp-id' ? '2048' : '0';
+            return { Body: Ok({
+                sampled_at: OtherTimestamp, from: Timestamp, to: OtherTimestamp, resolution_ms: '1000',
+                coverage: 'same window', gaps: [], items: [Timestamp, OtherTimestamp].map(Time => ({
+                    time: Time, up_bytes: Delay ? null : Up, down_bytes: Delay ? null : '1024',
+                    p50_us: Delay ? '2000' : null, p95_us: Delay ? '6000' : null, p99_us: Delay ? '9000' : null,
+                    active: null, sample_count: '7', quality: null,
+                })),
+            }) };
+        }
+        throw new Error('Unexpected read on the ports comparison.');
+    });
+    const Requests = () => Log.Requests.filter(Entry => Entry.Path === '/Operations/History')
+        .map(Entry => new URLSearchParams(Entry.Search));
+    await page.goto('/ingresses?source=live&range=custom&from=' + Timestamp + '&to=' + OtherTimestamp);
+    const Cards = page.getByRole('list', { name: '端口记录' }).getByRole('listitem');
+    await expect(Cards).toHaveCount(3);
+    await expect(Cards.last().getByText('读取失败')).toBeVisible();
+    await expect(Cards.locator('.time-series-chart__bars')).toHaveCount(3);
+    await expect(Cards.first()).toContainText('4.0 KiB/s');
+    await expect(Cards.nth(1)).toContainText('2.0 KiB/s');
+    await expect(Cards.last()).toContainText('0.0 B/s');
+    const Height = (Index: number) => Cards.nth(Index).locator('.time-series-chart__bars rect').first().getAttribute('height');
+    expect(Number(await Height(0)) / Number(await Height(1))).toBeCloseTo(2, 1);
+    expect(Peak).toBeLessThanOrEqual(4);
+    expect(Requests()).toHaveLength(6);
+    for (const Port of Ports) {
+        const Metrics = Requests().filter(Query => Query.get('key') === Port.id).map(Query => Query.get('metric'));
+        expect(Metrics.sort()).toEqual(['recognition_admission', 'traffic']);
+    }
+    expect(Requests().every(Query => Query.get('scope') === 'ingress' && Query.get('from') === Timestamp &&
+        Query.get('to') === OtherTimestamp && Query.get('max_points') === '180')).toBe(true);
+    await Cards.getByRole('button', { name: /udp-id/ }).click();
+    await page.getByRole('textbox', { name: '搜索端口' }).fill('tcp-id');
+    await expect(Cards).toHaveCount(1);
+    await page.getByRole('textbox', { name: '搜索端口' }).clear();
+    await expect(Cards).toHaveCount(3);
+    await expect(Cards.locator('.time-series-chart__bars')).toHaveCount(3);
+    expect(Requests()).toHaveLength(6);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('线程流量占比只在同一进程同一代次、完整且可计算的清单内出现', async ({ page }) => {
+    const First = { ...(WorkerWire() as object), traffic: { ...TrafficZero, up_bytes: '3072' } };
+    const Second = { ...(WorkerWire() as object), id: '8', traffic: { ...TrafficZero, down_bytes: '1024' } };
+    let Case = 'full';
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['workers.read']) };
+        if (Url.pathname === '/Operations/Workers') {
+            const Row = Case === 'generation' ? { ...Second, generation: '7' }
+                : Case === 'process' ? { ...Second, process: '52' }
+                : Case === 'unknown' ? { ...Second, traffic: null } : Second;
+            const Rows = Case === 'idle' ? [{ ...First, traffic: TrafficZero }, { ...Second, traffic: TrafficZero }] : [First, Row];
+            return { Body: Ok(Case === 'page' ? PageWire(Rows, '71', true) : PageWire(Rows)) };
+        }
+        throw new Error('Unexpected request while comparing Worker shares.');
+    });
+    await page.goto('/workers?source=live');
+    const Grid = page.getByRole('list', { name: 'Worker 列表' });
+    const Refresh = page.getByRole('button', { name: '刷新快照' });
+    const Share = Grid.locator('.worker-share b');
+    await expect(Share).toHaveText(['75.0%', '25.0%']);
+    for (Case of ['generation', 'process', 'unknown', 'page', 'idle', 'full']) {
+        const Count = () => Log.Requests.filter(Request => Request.Path === '/Operations/Workers').length;
+        const Before = Count();
+        await Refresh.click();
+        await expect.poll(Count).toBeGreaterThan(Before);
+        await expect(Refresh).toBeEnabled();
+        await expect(Grid.getByRole('button')).toHaveCount(2);
+        if (Case === 'full') await expect(Share).toHaveText(['75.0%', '25.0%']);
+        else await expect(Share).toHaveCount(0);
+        if (Case === 'idle') await expect(Grid.locator('.worker-tile-traffic')).toHaveText([/0 B.*0 B/, /0 B.*0 B/]);
+        if (Case === 'unknown') await expect(Grid.locator('.worker-tile-traffic').last()).toContainText('未提供');
+    }
+    expect(Log.Requests.filter(Request => Request.Path === '/Operations/Sessions')).toHaveLength(0);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('协议类型与同号配置按不同范围取数，单项失败不妨碍其他行，长标识不会撑开页面', async ({ page }, TestInfo) => {
+    const Common = { name: 'vless', type_key: '4', configured_bindings: '2', active_sessions: '1',
+        traffic: { ...TrafficZero, up_bytes: '1024' }, latency: null, coverage: '按已接受的 TCP 统计' };
+    const LongId = 'east-' + '0123456789abcdef'.repeat(4);
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['protocols.read', 'history.read']) };
+        if (Url.pathname === '/Operations/Protocols') return { Body: Ok(PageWire([
+            { ...Common, id: 'protocol-vless', kind: 'type' }, { ...Common, id: '4', kind: 'instance' },
+            { ...Common, id: LongId, kind: 'instance', active_sessions: '0' },
+        ])) };
+        if (Url.pathname === '/Operations/History') {
+            const Instance = Url.searchParams.get('scope') === 'protocol_instance';
+            const Delay = Url.searchParams.get('metric') === 'recognition_admission';
+            if (Delay && Url.searchParams.get('key') === LongId) return { Status: 503, Body: { status: 'error', message: 'unavailable' } };
+            return { Body: Ok({
+                ...(HistoryWire() as object), items: [Timestamp, OtherTimestamp].map(Time => ({
+                    time: Time, up_bytes: Delay ? null : Instance ? '4096' : '2048', down_bytes: Delay ? null : '0',
+                    p50_us: Delay ? '1000' : null, p95_us: Delay ? '3000' : null, p99_us: Delay ? '7000' : null,
+                    sample_count: '8', quality: null, active: null,
+                })),
+            }) };
+        }
+        throw new Error('Unexpected request on protocol comparison.');
+    });
+    await page.goto('/protocols?source=live&range=custom&from=' + Timestamp + '&to=' + OtherTimestamp);
+    const Rows = page.getByRole('list', { name: '协议记录' }).getByRole('listitem');
+    await expect(Rows).toHaveCount(3);
+    await expect(Rows.first().locator('.protocol-rates')).toContainText('2.0 KiB/s');
+    await expect(Rows.nth(1).locator('.protocol-rates')).toContainText('4.0 KiB/s');
+    await expect(Rows.last().locator('.protocol-latency')).toContainText('读取失败');
+    await expect(Rows.locator('.protocol-spark')).toHaveCount(3);
+    const Grid = page.getByRole('group', { name: '协议汇总' });
+    await expect(Grid).toContainText('配置项 2');
+    await expect(Grid).toContainText('活跃 TCP Session 1');
+    await expect(Grid.locator('.protocol-total > strong')).toHaveText(/1(?:\.0)?\s*KiB/);
+    const Filter = page.getByRole('group', { name: '协议范围筛选' });
+    for (const Layout of ['清单视图', '图表视图']) {
+        await page.getByRole('button', { name: Layout, exact: true }).click();
+        await expect(Rows.last().locator('.service-row-id')).toContainText(LongId);
+        await expect(Rows.last().locator('.protocol-latency')).toContainText('读取失败');
+        expect(await Rows.evaluateAll(Items => Items.every(Item => Item.scrollWidth <= Item.clientWidth))).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.screenshot({ path: TestInfo.outputPath('protocol-identity-' + Layout + '.png'), fullPage: true });
+    }
+    await Filter.getByRole('button', { name: '配置实例' }).click();
+    await expect(Rows).toHaveCount(2);
+    await Rows.last().getByRole('button').click();
+    const Details = page.getByRole('dialog', { name: '协议诊断' });
+    await expect(Details).toContainText(LongId);
+    await expect(Details.getByRole('button', { name: '重试' })).toBeVisible();
+    await expect(Details.locator('.time-series-chart__bars')).toHaveCount(1);
+    expect(await Details.evaluate(Element => Element.scrollWidth <= Element.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(Rows.last().getByRole('button')).toBeFocused();
+    await Filter.getByRole('button', { name: '类型统计' }).click();
+    await expect(Rows).toHaveCount(1);
+    await expect(Rows.first().locator('.protocol-latency')).toContainText(/3\s*ms/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const Calls = Log.Requests.filter(Request => Request.Path === '/Operations/History').map(Request => new URLSearchParams(Request.Search));
+    expect(Calls).toHaveLength(6);
+    for (const [Scope, Key] of [['protocol_type', '4'], ['protocol_instance', '4'], ['protocol_instance', LongId]]) {
+        const Metrics = Calls.filter(Value => Value.get('key') === Key && Value.get('scope') === Scope)
+            .map(Value => Value.get('metric'));
+        expect(Metrics.sort()).toEqual(['recognition_admission', 'traffic']);
+    }
+    ExpectMockWasReadOnly(Log);
+});
+
+test('缺少历史时按匹配端口展示协议合计，重复配置不叠加，也不读取历史和会话', async ({ page }) => {
+    const Protocol = {
+        id: 'alpha', name: 'vless', configured_bindings: '1', active_sessions: '8',
+        traffic: { ...TrafficZero, up_bytes: '1024', down_bytes: '2048' }, latency: null, coverage: '按类型统计',
+    };
+    const Port = {
+        id: 'main', transport: 'tcp', configured_address: '[::1]:1080', bound_address: '[::1]:1080',
+        ready: true, active_connections: '8', protocols: ['vless'], carriers: ['tcp'],
+    };
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['ingresses.read', 'protocols.read']) };
+        if (Url.pathname === '/Operations/Ingresses') return { Body: Ok(PageWire([
+            Port, { ...Port, id: 'edge', transport: 'quic', ready: false, bound_address: null,
+                protocols: ['vless', 'tuic'], active_connections: null },
+        ])) };
+        if (Url.pathname === '/Operations/Protocols') return { Body: Ok(PageWire([
+            Protocol, { ...Protocol, id: 'beta' },
+            { ...Protocol, id: 'third', name: 'tuic', active_sessions: null, traffic: null },
+        ])) };
+        throw new Error('只应读取端口和协议的快照');
+    });
+    await page.goto('/ingresses?source=live');
+    const Board = page.getByRole('region', { name: '协议接入情况' });
+    const Values = Board.locator('.coverage-entry').filter({ hasText: /vless/i });
+    await expect(Values.locator('.coverage-endpoints > span')).toHaveCount(2);
+    await expect(Values).toContainText('未就绪');
+    await expect(Values.locator(':scope > span')).toHaveText(['就绪 / 可观测1 / 2', '活跃 TCP8', '累计上行1 KiB', '累计下行2 KiB']);
+    await page.getByRole('group', { name: '按代理协议筛选端口' }).getByRole('button', { name: /tuic/i }).click();
+    await expect(Values.locator('.coverage-endpoints > span')).toHaveCount(1);
+    await expect(Values.locator(':scope > span')).toHaveText(['就绪 / 可观测0 / 1', '活跃 TCP8', '累计上行1 KiB', '累计下行2 KiB']);
+    await expect(Board.locator('.coverage-entry').filter({ hasText: /tuic/i })).not.toContainText('0 B');
+    await expect(page.locator('.port-window')).toHaveCount(0);
+    expect(Log.Requests.filter(Request => Request.Path === '/Operations/Protocols')).toHaveLength(1);
+    expect(Log.Requests.filter(Request => /History|Sessions/.test(Request.Path))).toHaveLength(0);
+    ExpectMockWasReadOnly(Log);
+});
+
+test('无账本和限速时直接显示已读同组情况，缺测流量不补零也不拉会话', async ({ page }) => {
+    const Primary = {
+        ...AccountWire('8', 'northstar', 'standard') as object, active_sessions: '3',
+        traffic: { ...TrafficZero, up_bytes: '4000', down_bytes: '30', errors: '2', events: '8' },
+    };
+    const Peer = { ...AccountWire('9', 'west', 'standard') as object, traffic: null, active_sessions: '1' };
+    const Group = { ...GroupWire('standard', '标准线路', '4', null) as object,
+        configured_account_count: '2', active_account_count: '2' };
+    const Log = await InstallOperationsGetMock(page, Url => {
+        if (Url.pathname === '/Operations/Bootstrap') return { Body: Bootstrap(['accounts.read', 'groups.read']) };
+        if (Url.pathname === '/Operations/Accounts') return { Body: Ok(PageWire(Url.searchParams.has('id') ? [Primary] : [Primary, Peer])) };
+        if (Url.pathname === '/Operations/Groups') return { Body: Ok(PageWire([Group])) };
+        throw new Error('只应读取账户与用户组');
+    });
+    await page.goto('/accounts?source=live&account=8');
+    const GroupView = page.getByRole('region', { name: '所在组概况' });
+    await expect(GroupView.getByRole('link', { name: '标准线路' })).toBeVisible();
+    await expect(GroupView.locator('dd')).toHaveText(['2', '2', '4']);
+    const Portion = page.getByRole('region', { name: '账户占比' });
+    await expect(Portion).toContainText('75%');
+    await expect(Portion).toContainText('部分账户缺少流量统计，仅比较根连接');
+    await expect(Portion.locator('dd')).toHaveCount(1);
+    await expect(page.locator('.account-transfer-events')).toContainText('25%');
+    await expect(page.locator('.account-quota-preview')).toHaveCount(0);
+    expect(Log.Requests.filter(Request => /Usage|History|Sessions/.test(Request.Path))).toHaveLength(0);
+    ExpectMockWasReadOnly(Log);
 });

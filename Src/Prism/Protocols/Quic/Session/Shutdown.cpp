@@ -7,6 +7,7 @@
 #include <Prism/Protocols/Quic/Session/Types.hpp>
 #include <Prism/Protocols/Quic/Transfer/Admission.hpp>
 
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/system/system_error.hpp>
 
@@ -67,17 +68,40 @@ namespace Prism::Quic::Detail
         }
     } // namespace
 
-    /**
-     * @brief 取得对端导致的流写入错误。
-     * @param State 待检查的流状态。
-     * @return 对端写入错误；未记录时返回连接重置错误。
-     */
-    [[nodiscard]] inline auto PeerStreamFailure(const StreamState& State)
+    auto StreamState::RecordPeerStop(const std::uint64_t ApplicationErrorCode) noexcept
+        -> void
+    {
+        // 流关闭也会清空发送队列，只能在 STOP_SENDING 到达时检查确认进度。
+        PeerStoppedAfterDelivery = !Closed && !PeerReset && !PeerStopSending && ApplicationErrorCode == 0U &&
+            !LocalWriteFailure.Failed() && !StreamCloseFailure.Failed() && SentOffset > 0U && SentBuffers.empty();
+        PeerStopSending = true;
+        PeerApplicationErrorCode = ApplicationErrorCode;
+        PeerWriteFailure = std::make_error_code(std::errc::broken_pipe);
+        LocalWriteClosed = true;
+        if (!LocalWriteFailure.Failed())
+        {
+            LocalWriteFailure = Prism::Fault::FromNative(PeerWriteFailure);
+        }
+    }
+
+    auto StreamState::PeerShutdownFailure() const noexcept
         -> Prism::Fault::Failure
     {
-        if (State.PeerWriteFailure)
+        if (StreamCloseFailure.Failed())
         {
-            return Prism::Fault::FromNative(State.PeerWriteFailure);
+            return StreamCloseFailure;
+        }
+        if (LocalWriteFailure.Failed() && LocalWriteFailure.Native != PeerWriteFailure)
+        {
+            return LocalWriteFailure;
+        }
+        if (PeerStoppedAfterDelivery && PeerStopSending && PeerFin && !PeerReset && PeerApplicationErrorCode == 0U)
+        {
+            return {Prism::Fault::Code::Canceled, PeerWriteFailure};
+        }
+        if (PeerWriteFailure)
+        {
+            return Prism::Fault::FromNative(PeerWriteFailure);
         }
         return Prism::Fault::FromNative(std::make_error_code(std::errc::connection_reset));
     }
@@ -135,7 +159,7 @@ namespace Prism::Quic::Detail
         }
         if (State->PeerStopSending)
         {
-            co_return std::unexpected(PeerStreamFailure(*State));
+            co_return std::unexpected(State->PeerShutdownFailure());
         }
         if (IsAcknowledgedFinClose(*State))
         {
@@ -249,7 +273,7 @@ namespace Prism::Quic::Detail
                 }
                 if (State->PeerStopSending)
                 {
-                    co_return StoreFailure(PeerStreamFailure(*State));
+                    co_return StoreFailure(State->PeerShutdownFailure());
                 }
                 if (State->Closed && !IsAcknowledgedFinClose(*State))
                 {
@@ -279,7 +303,7 @@ namespace Prism::Quic::Detail
             }
             if (State->PeerStopSending)
             {
-                co_return StoreFailure(PeerStreamFailure(*State));
+                co_return StoreFailure(State->PeerShutdownFailure());
             }
             if (State->Closed && !IsAcknowledgedFinClose(*State))
             {
@@ -386,60 +410,42 @@ namespace Prism::Quic::Detail
         const auto FailureFor = [this](const std::error_code Fallback) -> Prism::Fault::Failure
         {
             if (SendFailure_.Failed())
-            {
                 return SendFailure_;
-            }
             return Prism::Fault::FromNative(Fallback);
+        };
+        const auto ClosedFailure = [&](const std::error_code Fallback) -> Prism::Fault::Failure
+        {
+            if (State->PeerStopSending)
+                return State->PeerShutdownFailure();
+            return FailureFor(Fallback);
         };
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
         if (Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
-        {
-            if (State->PeerStopSending)
-                co_return std::unexpected(PeerStreamFailure(*State));
-            co_return std::unexpected(FailureFor(ToStdError(Prism::Error::BrokenPipe)));
-        }
+            co_return std::unexpected(ClosedFailure(ToStdError(Prism::Error::BrokenPipe)));
 
-        Net::steady_timer RetryTimer(Executor_);
-        std::size_t RetryCount = 0;
         bool FinQueued = false;
-        while (RetryCount < 1000 && !Closed_ && Conn_)
+        while (!Closed_ && Conn_)
         {
             const auto SpaceError = co_await WaitForOutboundSpace(State, Cancellation.slot());
             if (SpaceError || Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
             {
-                if (State->PeerStopSending)
-                    co_return std::unexpected(PeerStreamFailure(*State));
-                if (SpaceError)
-                {
+                if (SpaceError && !State->PeerStopSending)
                     co_return std::unexpected(FailureFor(static_cast<std::error_code>(SpaceError)));
-                }
-                co_return std::unexpected(FailureFor(ToStdError(Prism::Error::BrokenPipe)));
+                co_return std::unexpected(ClosedFailure(ToStdError(Prism::Error::BrokenPipe)));
             }
             FinPacketAttempt Attempt = FinPacketAttempt::Retry;
             {
                 const auto PermitError = co_await WaitForWritePermit(Cancellation.slot());
                 if (PermitError)
-                {
-                    if (State->PeerStopSending)
-                        co_return std::unexpected(PeerStreamFailure(*State));
-                    co_return std::unexpected(FailureFor(static_cast<std::error_code>(PermitError)));
-                }
+                    co_return std::unexpected(ClosedFailure(static_cast<std::error_code>(PermitError)));
                 WritePermitRelease Permit{WritePermit_};
                 if (Cancellation.cancelled() != Net::cancellation_type::none)
-                {
                     co_return std::unexpected(Prism::Fault::FromNative(ToStdError(Prism::Error::Canceled)));
-                }
                 if (Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
-                {
-                    if (State->PeerStopSending)
-                        co_return std::unexpected(PeerStreamFailure(*State));
-                    co_return std::unexpected(FailureFor(ToStdError(Prism::Error::BrokenPipe)));
-                }
+                    co_return std::unexpected(ClosedFailure(ToStdError(Prism::Error::BrokenPipe)));
                 const auto Queued = TryQueueFinPacket(State);
                 if (!Queued)
-                {
                     co_return std::unexpected(Queued.error());
-                }
                 Attempt = *Queued;
             }
             if (Attempt == FinPacketAttempt::Submitted)
@@ -462,41 +468,33 @@ namespace Prism::Quic::Detail
                         Net::redirect_error(Net::use_awaitable, FlowError));
                 }
                 if (FlowError || Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
-                {
-                    if (State->PeerStopSending)
-                        co_return std::unexpected(PeerStreamFailure(*State));
-                    co_return std::unexpected(FailureFor(ToStdError(Prism::Error::BrokenPipe)));
-                }
+                    co_return std::unexpected(ClosedFailure(ToStdError(Prism::Error::BrokenPipe)));
                 continue;
             }
-
-            RetryTimer.expires_after(std::chrono::milliseconds(1));
-            boost::system::error_code TimerError;
-            co_await RetryTimer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
-            if (TimerError || Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
+            RefreshPumpTimer();
+            WaiterReservation ProgressWaiter{PendingWriteProgressWaiters_};
+            boost::system::error_code ProgressError;
+            co_await WriteProgressNotify_.async_receive(Net::bind_cancellation_slot(
+                Cancellation.slot(), Net::redirect_error(Net::use_awaitable, ProgressError)));
+            if (Cancellation.cancelled() != Net::cancellation_type::none)
+                co_return std::unexpected(Prism::Fault::FromNative(ToStdError(Prism::Error::Canceled)));
+            if (ProgressError || Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
             {
                 if (State->PeerStopSending)
-                    co_return std::unexpected(PeerStreamFailure(*State));
+                    co_return std::unexpected(State->PeerShutdownFailure());
                 if (State->Closed)
                     co_return std::unexpected(Prism::Fault::FromNative(ToStdError(Prism::Error::BrokenPipe)));
-                if (TimerError)
-                    co_return std::unexpected(FailureFor(static_cast<std::error_code>(TimerError)));
+                if (ProgressError)
+                    co_return std::unexpected(FailureFor(static_cast<std::error_code>(ProgressError)));
                 break;
             }
-            ++RetryCount;
         }
-
         if (Conn_)
-        {
             ngtcp2_conn_update_pkt_tx_time(Conn_, Now());
-        }
         if (!FinQueued)
         {
-            const bool ConnectionUnavailable = Closed_ || !Conn_;
-            if (ConnectionUnavailable)
-            {
+            if (Closed_ || !Conn_)
                 co_return std::unexpected(FailureFor(ToStdError(Prism::Error::BrokenPipe)));
-            }
             co_return std::unexpected(FailureFor(ToStdError(Prism::Error::IoError)));
         }
         co_return ShutdownResult{};
@@ -549,6 +547,107 @@ namespace Prism::Quic::Detail
         }
     }
 
+    auto StreamState::AcknowledgeSentData(const std::uint64_t Offset, const std::uint64_t DataLength)
+        -> void
+    {
+        if (DataLength != 0U)
+        {
+            if (SentBuffers.empty() || DataLength > (std::numeric_limits<std::uint64_t>::max)() - Offset)
+            {
+                return;
+            }
+            const auto AcknowledgedEnd = Offset + DataLength;
+            std::size_t StartIndex = 0U;
+            if (SentBuffers.front()->EndOffset <= Offset)
+            {
+                const auto StartIt = std::lower_bound(SentBuffers.begin(), SentBuffers.end(), Offset,
+                    [](const auto& Sent, const std::uint64_t Value) { return Sent->EndOffset <= Value; });
+                StartIndex = static_cast<std::size_t>(StartIt - SentBuffers.begin());
+            }
+            std::size_t CompletedCount = 0U;
+            std::size_t FirstCompleted = 0U;
+            std::size_t LastCompleted = 0U;
+            for (std::size_t Index = StartIndex; Index < SentBuffers.size(); ++Index)
+            {
+                const auto& Sent = SentBuffers[Index];
+                if (Sent->BeginOffset >= AcknowledgedEnd)
+                {
+                    break;
+                }
+                const auto RangeBegin = (std::max)(Offset, Sent->BeginOffset);
+                const auto RangeEnd = (std::min)(AcknowledgedEnd, Sent->EndOffset);
+                if (RangeEnd > RangeBegin)
+                {
+                    Sent->AcknowledgedBytes += RangeEnd - RangeBegin;
+                }
+                const auto SentLength = Sent->EndOffset - Sent->BeginOffset;
+                if (Sent->SubmissionComplete && Sent->AcknowledgedBytes >= SentLength)
+                {
+                    if (CompletedCount == 0U)
+                    {
+                        FirstCompleted = Index;
+                    }
+                    LastCompleted = Index;
+                    ++CompletedCount;
+                }
+            }
+            if (CompletedCount == 0U)
+            {
+                return;
+            }
+            std::size_t Popped = 0U;
+            if (FirstCompleted == 0U)
+            {
+                while (!SentBuffers.empty())
+                {
+                    const auto& Front = SentBuffers.front();
+                    const auto SentLength = Front->EndOffset - Front->BeginOffset;
+                    if (!Front->SubmissionComplete || Front->AcknowledgedBytes < SentLength)
+                    {
+                        break;
+                    }
+                    SentBuffers.pop_front();
+                    ++Popped;
+                }
+                if (Popped >= CompletedCount)
+                {
+                    return;
+                }
+            }
+            std::size_t EraseBegin = 0U;
+            if (FirstCompleted > Popped)
+            {
+                EraseBegin = FirstCompleted - Popped;
+            }
+            std::size_t EraseEnd = 0U;
+            if (LastCompleted >= Popped)
+            {
+                EraseEnd = LastCompleted - Popped;
+            }
+            for (std::size_t Pos = EraseEnd + 1U; Pos > EraseBegin; --Pos)
+            {
+                const std::size_t Target = Pos - 1U;
+                if (Target >= SentBuffers.size())
+                {
+                    continue;
+                }
+                const auto& Sent = SentBuffers[Target];
+                const auto SentLength = Sent->EndOffset - Sent->BeginOffset;
+                if (Sent->SubmissionComplete && Sent->AcknowledgedBytes >= SentLength)
+                {
+                    SentBuffers.erase(SentBuffers.begin() + static_cast<std::ptrdiff_t>(Target));
+                }
+            }
+            return;
+        }
+        if (!FinSubmitted || !FinOffsetKnown || FinOffset != Offset)
+        {
+            return;
+        }
+        FinAcknowledged = true;
+        (void)FinAcknowledgedNotify.try_send(boost::system::error_code{});
+    }
+
     auto QuicSession::OnStreamDataAcknowledged(const std::int64_t StreamId, const std::uint64_t Offset,
         const std::uint64_t DataLength)
         -> void
@@ -559,64 +658,7 @@ namespace Prism::Quic::Detail
             return;
         }
         WakeWriteProgressWaiters();
-        const auto State = It->second;
-        if (DataLength != 0)
-        {
-            if (DataLength > (std::numeric_limits<std::uint64_t>::max)() - Offset)
-            {
-                return;
-            }
-            const auto AcknowledgedEnd = Offset + DataLength;
-            std::size_t CompletedCount = 0;
-            for (const auto& Sent : State->SentBuffers)
-            {
-                const auto RangeBegin = (std::max)(Offset, Sent->BeginOffset);
-                const auto RangeEnd = (std::min)(AcknowledgedEnd, Sent->EndOffset);
-                if (RangeEnd > RangeBegin)
-                {
-                    Sent->AcknowledgedBytes += RangeEnd - RangeBegin;
-                }
-                const auto SentLength = Sent->EndOffset - Sent->BeginOffset;
-                if (Sent->SubmissionComplete && Sent->AcknowledgedBytes >= SentLength)
-                {
-                    ++CompletedCount;
-                }
-            }
-            if (CompletedCount == 0U)
-            {
-                return;
-            }
-            while (!State->SentBuffers.empty())
-            {
-                const auto& Front = State->SentBuffers.front();
-                const auto SentLength = Front->EndOffset - Front->BeginOffset;
-                if (!Front->SubmissionComplete || Front->AcknowledgedBytes < SentLength)
-                {
-                    break;
-                }
-                State->SentBuffers.pop_front();
-                if (CompletedCount > 0U)
-                {
-                    --CompletedCount;
-                }
-            }
-            if (CompletedCount > 0U)
-            {
-                std::erase_if(State->SentBuffers,
-                    [](const auto& Sent)
-                    {
-                        const auto SentLength = Sent->EndOffset - Sent->BeginOffset;
-                        return Sent->SubmissionComplete && Sent->AcknowledgedBytes >= SentLength;
-                    });
-            }
-            return;
-        }
-        if (!State->FinSubmitted || !State->FinOffsetKnown || State->FinOffset != Offset)
-        {
-            return;
-        }
-        State->FinAcknowledged = true;
-        (void)State->FinAcknowledgedNotify.try_send(boost::system::error_code{});
+        It->second->AcknowledgeSentData(Offset, DataLength);
     }
 
     auto QuicSession::OnStreamReset(const std::int64_t StreamId, const std::uint64_t FinalSize,
@@ -645,11 +687,7 @@ namespace Prism::Quic::Detail
             return;
         }
         auto& State = *It->second;
-        State.PeerStopSending = true;
-        State.PeerApplicationErrorCode = ApplicationErrorCode;
-        State.PeerWriteFailure = std::make_error_code(std::errc::broken_pipe);
-        State.LocalWriteClosed = true;
-        State.LocalWriteFailure = Prism::Fault::FromNative(State.PeerWriteFailure);
+        State.RecordPeerStop(ApplicationErrorCode);
         (void)State.Notify.try_send(boost::system::error_code{});
         (void)State.FinAcknowledgedNotify.try_send(boost::system::error_code{});
         (void)WakeStreamFlowWaiter(*It->second);
@@ -732,7 +770,7 @@ namespace Prism::Quic::Detail
             while (!State->FinAcknowledged)
             {
                 if (State->PeerStopSending)
-                    co_return std::unexpected(PeerStreamFailure(*State));
+                    co_return std::unexpected(State->PeerShutdownFailure());
                 if (State->LocalWriteFailure.Failed())
                     co_return std::unexpected(State->LocalWriteFailure);
                 if (IsAcknowledgementTerminal(*State, *Connection))

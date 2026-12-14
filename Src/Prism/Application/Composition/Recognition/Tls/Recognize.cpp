@@ -28,7 +28,7 @@ namespace Prism::Composition::Recognition
             const auto Data = Snapshot.Data();
             const auto Bytes = std::span<const std::uint8_t>(
                 reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size());
-            const auto [Error, Parsed] = Core::ParseClientHelloProgress(Bytes);
+            auto [Error, Parsed] = Core::ParseClientHelloProgress(Bytes);
             if (Error == Prism::Error::NeedMore)
             {
                 return Core::MatchState::NeedMore;
@@ -37,7 +37,7 @@ namespace Prism::Composition::Recognition
             {
                 return Core::MatchState::Rejected;
             }
-            Features = Parsed;
+            Features = std::move(Parsed);
             return Core::MatchState::Structural;
         }
 
@@ -57,6 +57,40 @@ namespace Prism::Composition::Recognition
             Result.Status = Core::RecognitionStatus::Accepted;
             Result.PreparedState = std::make_shared<const Core::ClientHelloFeatures>(std::move(Features));
             return Result;
+        }
+
+        auto PrepareClientHelloMetaSync(const Core::PrepareContext& Context)
+            -> Core::PrepareResult
+        {
+            Core::PrepareResult Result;
+            Result.Candidate = Context.Candidate;
+            const auto Data = Context.Snapshot.Data();
+            const auto Bytes = std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size());
+            Core::ClientHelloView View;
+            const auto Status = Core::ParseClientHelloView(Bytes, View);
+            if (Status == Prism::Error::None)
+            {
+                auto Features = std::make_shared<Core::ClientHelloFeatures>();
+                Features->ServerName.assign(View.ServerName);
+                Features->HasEch = View.HasEch;
+                Result.Status = Core::RecognitionStatus::Accepted;
+                Result.PreparedState = std::move(Features);
+                return Result;
+            }
+            if (Status == Prism::Error::NeedMore)
+            {
+                Result.Status = Core::RecognitionStatus::NoMatch;
+                Result.NeedMore = true;
+                return Result;
+            }
+            return PrepareClientHelloSync(Context);
+        }
+
+        auto PrepareClientHelloMeta(Core::PrepareContext Context)
+            -> Net::awaitable<Core::PrepareResult>
+        {
+            co_return PrepareClientHelloMetaSync(Context);
         }
 
         auto PrepareClientHello(Core::PrepareContext Context)

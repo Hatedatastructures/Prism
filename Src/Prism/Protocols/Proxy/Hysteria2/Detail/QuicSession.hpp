@@ -227,6 +227,7 @@ namespace Prism::Hysteria2
                 Prepared_->Services.Authentication.Authenticator});
             auto AdmissionOptionsValue = AdmissionOptions{ProtocolExecutor(), Auth_,
                 Prepared_->Input.Config.MaxStreams, 1, {}, Metadata()};
+            AdmissionOptionsValue.OnAuthentication = TakeAuthenticationObserver();
             const auto WeakOwner =
                 std::weak_ptr<QuicSession>(std::static_pointer_cast<QuicSession>(shared_from_this()));
             AdmissionOptionsValue.CloseOwner = [WeakOwner]() -> std::expected<void, Prism::Fault::Failure>

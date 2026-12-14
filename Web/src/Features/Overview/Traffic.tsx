@@ -6,10 +6,11 @@ import { Area, AreaChart, Brush, CartesianGrid, ResponsiveContainer, Tooltip, XA
 import { CalendarDays } from 'lucide-react';
 import { EmptyState, FormatBytes, FormatCount, FormatRate, FormatTime, Panel } from '../../Components/Ui';
 import { SelectBox } from '../../Components/SelectBox';
-import type { OverviewSnapshot, TrafficSample } from '../../Services/DataSource';
+import type { OverviewSnapshot } from '../../Services/DataSource';
+import { BuildSnapshotTrafficSeries, type SamplePoint } from './Activity';
 
-/** @brief 相邻快照采样的速率点：时间取后一采样，上下行以字节每秒计，null 表示无法计算。 */
-export type SamplePoint = Readonly<{ Time: string; Up: number | null; Down: number | null }>;
+export type { SamplePoint };
+export const BuildTrafficSeries = BuildSnapshotTrafficSeries;
 const Ranges = [
     { Value: '30', Label: '最近 30 秒' },
     { Value: '60', Label: '最近 1 分钟' },
@@ -17,43 +18,6 @@ const Ranges = [
 ] as const;
 /** @brief 可见速率点选区的首尾索引；结束索引包含在选区内。 */
 type SampleSelection = Readonly<{ Start: number; End: number }>;
-
-/**
- * @brief 按输入顺序将相邻累计字节采样换算为上下行速率。
- * @param History 按原顺序使用的快照采样。
- * @return 以后一个采样时间表示的速率点；不足两个采样时为空数组。
- * @note 时间无效或不递增、计数回退或解析失败时，对应速率为 null。
- */
-export function BuildTrafficSeries(History: readonly TrafficSample[]): SamplePoint[] {
-    return History.slice(1).map((Sample, Index) => {
-        const Previous = History[Index];
-        if (!Previous) return { Time: Sample.Time, Up: null, Down: null };
-        const Seconds = (Date.parse(Sample.Time) - Date.parse(Previous.Time)) / 1000;
-        return {
-            Time: Sample.Time,
-            Up: CounterRate(Previous.Traffic.Up, Sample.Traffic.Up, Seconds),
-            Down: CounterRate(Previous.Traffic.Down, Sample.Traffic.Down, Seconds),
-        };
-    });
-}
-
-/**
- * @brief 用相邻累计字节和时间差计算单方向速率。
- * @param Previous 上一次累计字节数。
- * @param Current 本次累计字节数。
- * @param Seconds 两次采样的时间差，单位为秒。
- * @return 字节每秒；时间差无效或非正、计数解析失败或回退时返回 null。
- * @note 整数差值转为 number 时可能损失精度。
- */
-function CounterRate(Previous: string | number, Current: string | number, Seconds: number): number | null {
-    if (!Number.isFinite(Seconds) || Seconds <= 0) return null;
-    try {
-        const Difference = BigInt(Current) - BigInt(Previous);
-        return Difference < 0n ? null : Number(Difference) / Seconds;
-    } catch {
-        return null;
-    }
-}
 
 /**
  * @brief 显示快照流量速率、范围选择和协议会话，默认使用最近 60 秒。
@@ -72,7 +36,12 @@ export function TrafficPanel(
     const [Range, SetRange] = useState('60');
     const [Selection, SetSelection] = useState<SampleSelection | null>(null);
     const [RangeOpen, SetRangeOpen] = useState(false);
-    const Points = useMemo(() => BuildTrafficSeries(Input.Snapshot.History), [Input.Snapshot.History]);
+    const IntervalMs = Number(Input.Snapshot.SampleIntervalMs);
+    const MaxGapMs = Number.isFinite(IntervalMs) && IntervalMs > 0 ? IntervalMs * 2 : undefined;
+    const Points = useMemo(
+        () => BuildTrafficSeries(Input.Snapshot.History, MaxGapMs),
+        [Input.Snapshot.History, MaxGapMs],
+    );
     const LastTime = Date.parse(Points.at(-1)?.Time ?? '');
     const Visible = useMemo(
         () =>

@@ -19,6 +19,13 @@ test('Worker 默认聚焦当前状态，累计数据按需展示', async ({ page
 test('资源诊断默认收起，采样足够后显示真实曲线', async ({ page }) => {
     await page.goto('/resources?source=demo');
     await expect(page.getByText('等待下一次采样', { exact: false })).toBeVisible();
+    const First = page.getByRole('group', { name: '采样点读数' });
+    const Bars = First.locator('.resource-snapshot-bar > i');
+    await expect(Bars).toHaveCount(3);
+    const Lengths = await Bars.evaluateAll(Items => Items.map(Item => Item.getBoundingClientRect().width));
+    expect(Lengths[0]).toBeGreaterThan(Lengths[2]!);
+    expect(Lengths[2]).toBeGreaterThan(Lengths[1]!);
+    await expect(page.getByRole('group', { name: /^资源采样：/ })).toHaveCount(0);
     await expect(page.getByRole('term').filter({ hasText: /^P95$/ })).toBeVisible();
     const Detail = page.locator('details').filter({ has: page.getByText('诊断明细', { exact: false }) });
     await expect(Detail).not.toHaveAttribute('open', '');

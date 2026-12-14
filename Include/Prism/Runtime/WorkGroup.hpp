@@ -62,6 +62,10 @@ namespace Prism::Runtime
             std::shared_ptr<Prism::Memory::BytePool> SharedBytes;
             /** @brief Worker 的进程终态 storage；空时各 IoContextOwner 使用唯一进程存储。 */
             std::shared_ptr<Prism::Executor::CloseStore> Storage;
+            /** @brief 出站目标 IP 地址访问策略。 */
+            Prism::Network::OutboundPolicy Outbound{Prism::Network::OutboundPolicy::AllowAll};
+            /** @brief 是否允许使用 IPv6 拨号候选。 */
+            bool EnableIpv6{true};
         };
 
         /** @brief 使用默认选项创建工作线程组。 */
@@ -151,6 +155,31 @@ namespace Prism::Runtime
         [[nodiscard]] auto Find(Prism::WorkerId Id) const noexcept
             -> const Worker*;
 
+        /** @brief 每个 TCP 监听器各持一个轮转游标，初始位置由所属线程组错开。 */
+        class ListenerCursor final
+        {
+        public:
+            /**
+             * @brief 分配本监听器的轮转起点。
+             * @param Group 借用至监听器排空的线程组，独立监听器可为空。
+             */
+            explicit ListenerCursor(WorkGroup* Group) noexcept;
+
+            /**
+             * @brief 按轮转位置和活动负载挑选可接收的工作线程。
+             * @return 借用组内线程，组为空、停止或全部排空时返回空指针。
+             * @note 预选不占用名额，实际交接仍须核对代次并预约。
+             */
+            [[nodiscard]] auto Select() noexcept
+                -> Worker*;
+
+        private:
+            /** @brief 由进程持有的线程组。 */
+            WorkGroup* Group_;
+            /** @brief 当前端口下一次预挂接收所用的位置。 */
+            std::atomic<std::size_t> Next_{0};
+        };
+
         /** @brief 请求各 worker 在所属执行域采样并回收完全空闲的 PMR 池。 */
         auto RequestReclaimIdle() const
             -> void;
@@ -219,6 +248,13 @@ namespace Prism::Runtime
             -> std::vector<WorkerSnapshot>;
 
         /**
+         * @brief 无堆分配检查是否存在仍持有活动任务的工作线程。
+         * @return 任一工作线程活动任务数非零时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto HasActiveTasks() const noexcept
+            -> bool;
+
+        /**
          * @brief 合并 worker-local 轨迹页；每个 worker 保留独立游标和丢失计数。
          * @param QueryValue 同步借用的会话轨迹查询。
          * @return 合并并排序后的值快照；进程身份不匹配时返回空记录。
@@ -268,6 +304,8 @@ namespace Prism::Runtime
         std::vector<std::shared_ptr<Worker>> Workers_;
         /** @brief 轮转投递使用的下一个工作线程序号。 */
         std::atomic<std::size_t> NextWorker_{0};
+        /** @brief 仅注册监听器时递增，避免各端口预挂接收时从同一位置开始。 */
+        std::atomic<std::size_t> NextListener_{0};
         /** @brief 是否已请求停止或开始正常停机。 */
         std::atomic<bool> Stopping_;
         /** @brief 是否已有停机排空尝试在执行。 */

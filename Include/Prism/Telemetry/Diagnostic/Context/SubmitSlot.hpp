@@ -25,9 +25,9 @@ namespace Prism::Diagnose::Detail
         /** @brief 准入状态中安装代次的掩码。 */
         static constexpr std::uint64_t EpochMask = std::uint64_t{0x7FFFFFFFU} << 32U;
         /** @brief 合并保存封止位、代次和活动预约数的原子状态。 */
-        std::atomic<std::uint64_t> Admission{ClosedBit};
+        alignas(64) std::atomic<std::uint64_t> Admission{ClosedBit};
         /** @brief 当前安装的后台所有者；为空表示没有已登记所有者。 */
-        std::atomic<void*> Owner{nullptr};
+        alignas(64) std::atomic<void*> Owner{nullptr};
         /** @brief 当前安装的同步提交回调。 */
         std::atomic<SubmissionFunction> Submit{nullptr};
         /** @brief 当前安装的上下文捕获回调。 */
@@ -35,7 +35,7 @@ namespace Prism::Diagnose::Detail
         /** @brief 无上下文日志使用的默认级别阈值。 */
         std::atomic<std::uint8_t> Level{static_cast<std::uint8_t>(LogLevel::Info)};
         /** @brief 进程范围内格式化失败的累计次数。 */
-        std::atomic<std::uint64_t> FormatFailures{0U};
+        alignas(64) std::atomic<std::uint64_t> FormatFailures{0U};
         /** @brief 进程范围内提交预约竞争被拒绝的累计次数。 */
         std::atomic<std::uint64_t> AdmissionFailures{0U};
     };

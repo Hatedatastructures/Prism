@@ -6,6 +6,7 @@
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/EntityId.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 #include <Prism/Infra/Support/Lifetime.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Runtime/Network/TcpResources.hpp>
@@ -13,12 +14,14 @@
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
 #include <cstddef>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace Prism::Runtime
@@ -42,6 +45,8 @@ namespace Prism::Runtime
         Prism::Foundation::GenerationPin Generation;
         /** @brief 同代活动预约由 listener 的关闭 owner 持有至连接真实退休。 */
         bool GenerationUseReserved{false};
+        /** @brief 已解析的入站对端 IP 地址；非空时供 Session 跳过字符串反解析。 */
+        std::optional<Net::ip::address> SourceAddress{};
     };
 
     /** @brief 会话工厂交付的共享会话或准入失败。 */
@@ -94,6 +99,8 @@ namespace Prism::Runtime
             std::shared_ptr<TcpRes> Resources;
             /** @brief 从已读取的代次快照取得活动预约，在连接真实退休时归还。 */
             GenerationUseAcquirer AcquireGenerationUse;
+            /** @brief 可选的按源 IP 并发、速率与认证失败准入守卫。 */
+            std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
         };
 
     private:

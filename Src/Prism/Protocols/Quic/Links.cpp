@@ -241,15 +241,21 @@ namespace Prism::Quic
             Deliver();
         }
 
-        auto CoroutineReturned(std::exception_ptr Error)
+        auto CoroutineReturned(std::exception_ptr Error) noexcept
             -> void
         {
             if (!Error)
                 return;
             const auto Current = State.load(std::memory_order_acquire);
             if ((Current & Finished) != 0U || ((Current & Started) == 0U && !Invoke()))
-                std::rethrow_exception(Error);
-            Complete({0U, ShutdownException(std::move(Error))});
+                return;
+            try
+            {
+                Complete({0U, ShutdownException(std::move(Error))});
+            }
+            catch (...)
+            {
+            }
         }
 
         auto Deliver()

@@ -48,8 +48,11 @@ namespace Prism::Operations
               OperationsRouter(std::move(OptionsValue.OperationsRouter)),
               ReadDeadline(OptionsValue.ReadDeadline), DrainTimeout(OptionsValue.DrainTimeout),
               Bootstrap(std::move(OptionsValue.Bootstrap)),
-              WebResources(std::move(OptionsValue.WebResources)), Acceptor(StateStrand),
-              DrainTimer(StateStrand)
+              WebResources(std::move(OptionsValue.WebResources)),
+              MaxConnections(OptionsValue.MaxConnections),
+              ExposeBootstrapToken(OptionsValue.ExposeBootstrapToken),
+              Ingress(std::move(OptionsValue.Ingress)),
+              Acceptor(StateStrand), DrainTimer(StateStrand)
         {
         }
 
@@ -71,6 +74,12 @@ namespace Prism::Operations
         std::shared_ptr<const BootstrapIdentity> Bootstrap;
         /** @brief 可选的共享只读 Web 资源目录。 */
         std::shared_ptr<const Web::Catalog> WebResources;
+        /** @brief 同时允许的最大活动 HTTP 连接数；0 表示不限。 */
+        std::size_t MaxConnections{32};
+        /** @brief 是否允许读取 /Operations/Bootstrap 中的命令凭据。 */
+        bool ExposeBootstrapToken{false};
+        /** @brief 可选的按源 IP 限流与认证失败封禁守卫。 */
+        std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
         /** @brief 所有连接共享的请求预算。 */
         std::shared_ptr<HttpConnection::RequestBudget> RequestBudget{
             std::make_shared<HttpConnection::RequestBudget>()};
@@ -183,18 +192,63 @@ namespace Prism::Operations::HttpConnection
                     Net::redirect_error(Net::use_awaitable, Error));
                 if (Error)
                 {
-                    if (!State->StopRequested.load(std::memory_order_acquire))
+                    if (State->StopRequested.load(std::memory_order_acquire) ||
+                        Error == Net::error::operation_aborted)
                     {
-                        State->StateOperationFailed.store(true, std::memory_order_release);
-                        State->Running.store(false, std::memory_order_release);
-                        CloseOnStateStrand(State);
+                        break;
                     }
+                    const bool IsRecoverableAccept = Error == Net::error::connection_aborted ||
+                        Error == Net::error::connection_reset || Error == Net::error::interrupted ||
+                        Error == Net::error::try_again || Error == Net::error::would_block ||
+                        Error == Net::error::no_descriptors || Error == Net::error::no_buffer_space ||
+                        Error == Net::error::no_memory;
+                    if (IsRecoverableAccept)
+                    {
+                        if (Error == Net::error::no_descriptors || Error == Net::error::no_buffer_space ||
+                            Error == Net::error::no_memory)
+                        {
+                            Net::steady_timer Backoff(State->Executor, std::chrono::milliseconds{25});
+                            boost::system::error_code TimerError;
+                            co_await Backoff.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
+                        }
+                        continue;
+                    }
+                    State->StateOperationFailed.store(true, std::memory_order_release);
+                    State->Running.store(false, std::memory_order_release);
+                    CloseOnStateStrand(State);
                     break;
                 }
                 if (State->StopRequested.load(std::memory_order_acquire))
                 {
                     RequestConnectionCloseOnStateStrand(State, Connection);
                     break;
+                }
+                if (State->MaxConnections > 0U &&
+                    State->ActiveConnectionCount.load(std::memory_order_acquire) >= State->MaxConnections)
+                {
+                    RequestConnectionCloseOnStateStrand(State, Connection);
+                    continue;
+                }
+                boost::system::error_code PeerError;
+                const auto Remote = Connection->Socket->remote_endpoint(PeerError);
+                if (!PeerError)
+                {
+                    Connection->RemoteAddress = Remote.address();
+                }
+                if (State->Ingress && State->Ingress->IsEnabled())
+                {
+                    if (PeerError)
+                    {
+                        RequestConnectionCloseOnStateStrand(State, Connection);
+                        continue;
+                    }
+                    auto Admitted = State->Ingress->TryAdmit(Remote.address());
+                    if (!Admitted)
+                    {
+                        RequestConnectionCloseOnStateStrand(State, Connection);
+                        continue;
+                    }
+                    Connection->IpLease = std::move(*Admitted);
                 }
                 RegisterConnectionOnStateStrand(State, Connection);
                 if (State->StateOperationFailed.load(std::memory_order_acquire))

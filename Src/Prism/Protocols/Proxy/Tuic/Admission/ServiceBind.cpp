@@ -5,6 +5,7 @@
 #include <Prism/Infra/Support/FlowSink.hpp>
 #include <Prism/Network/Target.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
+#include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/Types.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Types.hpp>
 #include <Prism/Telemetry/Diagnostic/Logger.hpp>
@@ -61,7 +62,8 @@ namespace Prism::Tuic
                 .AccountId = Request.AccountId,
                 .Identity = std::move(Request.Identity),
                 .Lease = std::move(Request.Lease),
-                .Metadata = Request.Metadata};
+                .Metadata = Request.Metadata,
+                .Protocol = Prism::Contract::ProtocolType::Tuic};
             co_return co_await Relay->Run(std::move(RelayRequest));
         }
 
@@ -74,6 +76,13 @@ namespace Prism::Tuic
             const DatagramSessionReport& Report) noexcept
             -> void
         {
+            if (Report.Kind == Prism::Foundation::TrafficEventKind::Completed &&
+                Report.DatagramCount == 0U &&
+                Report.DroppedDatagrams == 0U && Report.UploadedBytes == 0U && Report.DownloadedBytes == 0U &&
+                Prism::Protocols::DatagramFailure::IsIdleClose(Report.Failure))
+            {
+                return;
+            }
             try
             {
                 Prism::Foundation::TrafficObservation Observation{Traffic,
@@ -82,7 +91,11 @@ namespace Prism::Tuic
                         .Session = Report.Metadata.TaskIdentity.SessionId,
                         .Stream = Report.Metadata.TaskIdentity.StreamId,
                         .Task = Report.Metadata.TaskIdentity.TaskId,
-                        .Account = Report.AccountId}};
+                        .Account = Report.AccountId,
+                        .Protocol = static_cast<std::uint64_t>(Prism::Contract::ProtocolType::Tuic),
+                        .Ingress = 1U,
+                        .Transport = Prism::Foundation::TrafficTransport::Quic,
+                        .PayloadLayer = Prism::Foundation::TrafficPayloadLayer::Datagram}};
                 if (Report.Kind == Prism::Foundation::TrafficEventKind::Bytes)
                 {
                     Observation.Transfer(Report.UploadedBytes,
@@ -92,7 +105,13 @@ namespace Prism::Tuic
                 }
                 else
                 {
-                    Observation.Complete(Report.Failure);
+                    auto TerminalFailure = Report.Failure;
+                    if (Report.DroppedDatagrams == 0U &&
+                        Prism::Protocols::DatagramFailure::IsIdleClose(TerminalFailure))
+                    {
+                        TerminalFailure = {};
+                    }
+                    Observation.Complete(TerminalFailure);
                 }
             }
             catch (...)

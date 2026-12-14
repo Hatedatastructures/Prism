@@ -24,16 +24,25 @@ namespace Prism::Executor
         if (!Resource)
             return;
         const bool Unavailable = Resource->IsDispatchUnavailable();
-        if (!Resource->Registered_.exchange(true, std::memory_order_acq_rel))
+        const auto Index = ShardIndex(Resource.get());
+        auto& ShardSlot = Shards_[Index];
+        bool Inserted = false;
+        try
         {
-            const auto Index = ShardIndex(Resource.get());
-            const bool DependentRetry = Resource->SupportsDependentRetry();
-            auto& ShardSlot = Shards_[Index];
-            bool Inserted = false;
-            try
+            std::scoped_lock Lock(ShardSlot.Gate);
+            if (!Resource->IsRetired() && !Resource->Registered_.exchange(true, std::memory_order_acq_rel))
             {
-                std::scoped_lock Lock(ShardSlot.Gate);
-                ShardSlot.Items.push_back(std::move(Resource));
+                const bool DependentRetry = Resource->SupportsDependentRetry();
+                auto* const Raw = Resource.get();
+                try
+                {
+                    ShardSlot.Items.push_back(std::move(Resource));
+                }
+                catch (...)
+                {
+                    Raw->Registered_.store(false, std::memory_order_release);
+                    throw;
+                }
                 if (DependentRetry)
                     DependentRetryCount_.fetch_add(1U, std::memory_order_release);
                 Retained_.fetch_add(1U, std::memory_order_release);
@@ -43,14 +52,13 @@ namespace Prism::Executor
                 }
                 Inserted = true;
             }
-            catch (...)
-            {
-                // 极端内存不足时不丢失状态位；保持已登记语义避免二次崩溃。
-            }
-            if (Inserted)
-            {
-                AdvanceProgress();
-            }
+        }
+        catch (...)
+        {
+        }
+        if (Inserted)
+        {
+            AdvanceProgress();
         }
         if (Unavailable && !Sealed_.exchange(true, std::memory_order_acq_rel))
         {
@@ -230,6 +238,8 @@ namespace Prism::Executor
             if (Items.empty())
             {
                 NonEmptyMask_.fetch_and(~(std::uint64_t{1U} << Idx), std::memory_order_release);
+                if (Items.capacity() > 64U)
+                    Items.shrink_to_fit();
             }
             if (ShardRemovedDependent != 0U)
                 DependentRetryCount_.fetch_sub(ShardRemovedDependent, std::memory_order_release);

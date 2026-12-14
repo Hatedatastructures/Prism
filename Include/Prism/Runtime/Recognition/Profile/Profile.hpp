@@ -322,6 +322,19 @@ namespace Prism::Recognition
         }
 
         /**
+         * @brief 带跨轮淘汰状态的零分配同步协议分类。
+         * @param Data 调用期间借用的首包字节视图。
+         * @param[in,out] State 跨多轮 NeedMore 复用的淘汰位图与试探计数。
+         * @return 同步分类结论。
+         */
+        [[nodiscard]] auto ClassifySync(std::span<const std::byte> Data,
+            FastClassifyState& State) const noexcept
+            -> FastVerdict
+        {
+            return Classifier_.ClassifySync(*this, Data, State);
+        }
+
+        /**
          * @brief 借用已编译的 L1 同步协议分类器。
          * @return 分类器常量引用，有效期不超过本 Profile。
          */

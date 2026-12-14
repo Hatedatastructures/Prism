@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import {
     ArrowDownRight,
@@ -140,11 +140,11 @@ export function FormatTime(Value: string | null | undefined, IncludeDate = false
     );
 }
 
-export function PageHeader(
-    Input: Readonly<{ Title: string; Description?: string; Actions?: ReactNode }>,
-): ReactNode {
+type PageHeading = Readonly<{ Title: string; Description?: string; Actions?: ReactNode }>;
+
+export function PageHeader(Input: PageHeading): ReactNode {
     return (
-        <header className="page-header mb-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <header className="page-header flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="min-w-0 space-y-1">
                 <h1 className="page-title">{Input.Title}</h1>
                 {Input.Description && (
@@ -155,6 +155,63 @@ export function PageHeader(
                 <div className="flex min-w-0 flex-wrap items-center gap-2">{Input.Actions}</div>
             )}
         </header>
+    );
+}
+
+/** @brief 页头统一显示标题和页面操作，具体工作面由各任务组织。 */
+export function WorkspacePage({
+    ClassName,
+    MobileView,
+    children,
+    ...Heading
+}: PageHeading & Readonly<{
+    ClassName: string;
+    MobileView?: 'list' | 'detail';
+    children: ReactNode;
+}>): ReactNode {
+    return (
+        <>
+            <PageHeader {...Heading} />
+            <div className={cn('prism-workspace', ClassName)} data-mobile-view={MobileView}>
+                {children}
+            </div>
+        </>
+    );
+}
+
+/** @brief 用对象名称的首字符和稳定的标识配色帮助辨认目录项。 */
+export function IdentityMark({ Name, Id }: Readonly<{ Name: string; Id: string }>): ReactNode {
+    let Hash = 2166136261;
+    for (const Character of Id) Hash = Math.imul(Hash ^ Character.charCodeAt(0), 16777619) >>> 0;
+    const Initial = Array.from(Name.trim() || Id)[0]?.toUpperCase();
+    return <span className="identity-mark" data-tint={Hash % 5} aria-hidden="true">{Initial}</span>;
+}
+
+/** @brief 比例图只承载可视化，精确读数和未提供状态由相邻的可见文本提供。 */
+export function ShareRing({ Shares, children }: Readonly<{
+    Shares: ReadonlyArray<Readonly<{ Key: string; Ratio: number; Color: string }>>;
+    children: ReactNode;
+}>): ReactNode {
+    let Offset = 0;
+    return (
+        <div className="share-ring">
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+                <circle cx="50" cy="50" r="43" stroke="var(--line)" />
+                {Shares.map(({ Key, Ratio, Color }) => {
+                    if (!Number.isFinite(Ratio) || Ratio <= 0 || Offset >= 1) return null;
+                    const Start = Offset;
+                    const Length = Math.min(1 - Start, Ratio);
+                    Offset += Length;
+                    const Gap = Length < 1 ? Math.min(.009, Length / 5) : 0;
+                    return (
+                        <circle key={Key} cx="50" cy="50" r="43" pathLength="1" stroke={Color}
+                            strokeDasharray={`${Length - Gap} ${1 - Length + Gap}`}
+                            strokeDashoffset={-Start - Gap / 2} />
+                    );
+                })}
+            </svg>
+            <div>{children}</div>
+        </div>
     );
 }
 
@@ -199,32 +256,15 @@ export function MobileMasterBack(Input: Readonly<{ Label: string; OnClick: () =>
     );
 }
 
-export function FocusMobileMasterBack(): void {
-    if (window.matchMedia('(max-width: 767px)').matches)
-        window.requestAnimationFrame(() =>
-            window.requestAnimationFrame(() => {
-                document.querySelector<HTMLButtonElement>('.mobile-master-back')?.focus();
-            }),
-        );
-}
-
-export function FocusMobileMasterList(): void {
-    if (window.matchMedia('(max-width: 767px)').matches)
-        window.requestAnimationFrame(() =>
-            window.requestAnimationFrame(() => {
-                document.querySelector<HTMLElement>('[data-mobile-master-list]')?.focus();
-            }),
-        );
-}
-
-/** @brief 仅在手机端列表/详情切换完成后移动焦点，不打断页面初次进入。 */
+/** @brief 视图提交后立即交接焦点，避免延迟回调打断用户随后的输入。 */
 export function useMobileMasterFocus(View: 'list' | 'detail'): void {
     const PreviousView = useRef(View);
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (PreviousView.current === View) return;
         PreviousView.current = View;
-        if (View === 'detail') FocusMobileMasterBack();
-        else FocusMobileMasterList();
+        if (!window.matchMedia('(max-width: 767px)').matches) return;
+        const Target = View === 'detail' ? '.mobile-master-back' : '[data-mobile-master-list]';
+        document.querySelector<HTMLElement>(Target)?.focus();
     }, [View]);
 }
 
@@ -310,7 +350,7 @@ export function Badge(
 
 export function StatusBadge(Input: Readonly<{ Label: string; Tone?: Tone }>): ReactNode {
     return (
-        <Badge Tone={Input.Tone ?? ToneForState(Input.Label)} Dot>
+        <Badge Tone={Input.Tone ?? ToneForState(Input.Label)} Dot ClassName="prism-state">
             {Input.Label}
         </Badge>
     );
@@ -526,7 +566,13 @@ export function QueryState(
             </div>
         );
     const RetryAction = Input.Retry && (
-        <Button type="button" variant="outline" size="sm" disabled={Input.Retrying} onClick={Input.Retry}>
+        <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="col-start-2 mt-2 w-fit"
+            disabled={Input.Retrying}
+            onClick={Input.Retry}>
             {Input.Retrying ? (
                 <>
                     <LoaderCircle className="animate-spin" aria-hidden="true" />

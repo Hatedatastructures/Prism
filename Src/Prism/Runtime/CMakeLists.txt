@@ -21,6 +21,7 @@ PrismAddStaticTarget(PrismRuntime
         Session/Registry/Registry.cpp
         Session/Registry/Metadata.cpp
         Session/Trace/Ring.cpp
+        HistoryGather.cpp
         TrafficCounter.cpp
         Worker.cpp
         WorkGroup.cpp

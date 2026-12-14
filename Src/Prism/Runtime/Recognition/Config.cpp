@@ -290,8 +290,13 @@ namespace Prism::Recognition::detail
     auto CompleteBufferResult(RecognizeResult Result, ProbeBuf& Buffer, const SharedIoTransport& Inbound)
         -> RecognizeResult
     {
-        Result.ProbeBytes = Buffer.Size();
-        Result.preread.assign(Buffer.Data().begin(), Buffer.Data().end());
+        const auto Data = Buffer.Data();
+        Result.ProbeBytes = Data.size();
+        if (!Data.empty())
+        {
+            Result.HasFirstByte = true;
+            Result.FirstByte = Data.front();
+        }
         auto Replay = Buffer.Replay(Inbound);
         if (!Replay)
         {
@@ -326,8 +331,13 @@ namespace Prism::Recognition::detail
     auto CompleteNoTransportResult(RecognizeResult Result, ProbeBuf& Buffer)
         -> RecognizeResult
     {
-        Result.ProbeBytes = Buffer.Size();
-        Result.preread.assign(Buffer.Data().begin(), Buffer.Data().end());
+        const auto Data = Buffer.Data();
+        Result.ProbeBytes = Data.size();
+        if (!Data.empty())
+        {
+            Result.HasFirstByte = true;
+            Result.FirstByte = Data.front();
+        }
         Result.transport.reset();
         return Result;
     }

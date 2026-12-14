@@ -34,6 +34,8 @@ RegisterAbi('Src/Prism/Protocols/Http/V3/Client/Calls.cpp',
   http3ClientCallbacks.map(([name, count, contract]) => [`NativeClientCallbacks::${name}`, count, contract]));
 RegisterAbi('Src/Prism/Application/Startup/Prep/BoundPrepare.hpp',
   [['SelectNativeTlsAlpn', 6, 'SSL_CTX_set_alpn_select_cb']]);
+RegisterAbi('Src/Prism/Network/Transport/Detail/TlsPlane.cpp',
+  [['DirectBioCtrlBridge', 4, 'BIO_meth_set_ctrl']]);
 RegisterAbi('Test/Prism/Integration/Interop/HysteriaCli/Hy2Support.cpp',
   [['SelectH3', 6, 'SSL_CTX_set_alpn_select_cb']]);
 RegisterAbi('Test/Prism/Integration/Interop/Trojan/TrustTun.cpp',

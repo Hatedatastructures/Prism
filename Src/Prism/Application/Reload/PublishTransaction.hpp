@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <Prism/Application/Commands/Query/Admin.hpp>
 #include <Prism/Application/Reload/GenerationTransaction.hpp>
 #include <Prism/Application/Shutdown/Shutdown.hpp>
 #include <Prism/Application/Startup/State.hpp>
@@ -32,6 +33,23 @@ namespace Prism::Application::Reload::PublicationTransaction
     using Failure = Prism::Fault::Failure;
     /** @brief 无成功值或 typed failure 的发布结果。 */
     using Outcome = std::expected<void, Failure>;
+    /** @brief 区分重载发布是否已跨过代次 CAS 提交点。 */
+    enum class PublishStage : std::uint8_t
+    {
+        /** @brief 尚未跨过代次提交点，外部配置文件可以安全回滚。 */
+        BeforeCommit,
+        /** @brief 已跨过代次提交点，外部配置文件不得再回滚到旧代次。 */
+        Committed,
+    };
+
+    /** @brief 发布结果及所处的不可逆提交阶段。 */
+    struct PublishReport final
+    {
+        /** @brief 发布和本地收尾的结果；成功时无错误。 */
+        Outcome Result{};
+        /** @brief 返回结果时所处的提交阶段。 */
+        PublishStage Stage{PublishStage::BeforeCommit};
+    };
     /** @brief 已准备但尚未发布的 Reload 代次。 */
     using PreparedReload = Prism::Application::Reload::PreparedGenerationReload;
     /** @brief 共享只读运行时代次快照。 */
@@ -198,6 +216,7 @@ namespace Prism::Application::Reload::PublicationTransaction
         State->DiagnoseFlushInterval = std::chrono::milliseconds{Epoch->Value().Settings.FlushIntervalMs};
         try
         {
+            OperationsManagementQueries::ConfigureHistory(*State);
             Prism::Application::Shutdown::ArmDiagnoseFlush(State);
         }
         catch (...)
@@ -212,6 +231,67 @@ namespace Prism::Application::Reload::PublicationTransaction
     }
 
     /**
+     * @brief 在跨过提交点前校验本地收尾所需的会话、诊断与 worker 上下文前提。
+     * @param State 同步借用的运行时；可空。
+     * @param Prepared 同步借用的待发布代次。
+     * @return 前提全部满足返回 true，否则返回 false。
+     */
+    [[nodiscard]] inline auto CanCommitReloadLocally(const std::shared_ptr<RuntimeState>& State,
+        const PreparedReload& Prepared) noexcept
+        -> bool
+    {
+        if (!State || !Prepared.Current || !Prepared.Identity || !Prepared.Candidate ||
+            !Prepared.Candidate->Services.Session || !Prepared.Candidate->Services.UseState ||
+            Prepared.Candidate->Services.Session->GenerationUseState !=
+                Prepared.Candidate->Services.UseState ||
+            !State->Diagnose)
+        {
+            return false;
+        }
+        const auto& CandidateSession = Prepared.Candidate->Services.Session;
+        const auto Epoch = CandidateSession->ProcessContext.RenderEpoch();
+        return Epoch && Prepared.WorkerContexts.size() == Prepared.Candidate->Services.WorkerSessions.size();
+    }
+
+    /**
+     * @brief 完成一次 Reload publication 并返回是否已跨过不可逆提交点。
+     * @param State 借用至等待结束的运行时；可空。
+     * @param Prepared 按值接管的已准备 Reload 代次。
+     * @return 等待发布或失败回滚结束，返回结果与提交阶段。
+     */
+    [[nodiscard]] inline auto PublishPreparedReloadWithStage(const std::shared_ptr<RuntimeState>& State,
+        PreparedReload Prepared)
+        -> Net::awaitable<PublishReport>
+    {
+        if (!State || !Prepared.Candidate || !Prepared.Current || !Prepared.Identity)
+        {
+            const auto Aborted =
+                co_await Abort(State, std::move(Prepared.Candidate), Failure{Prism::Fault::Code::Blocked});
+            co_return PublishReport{Aborted, PublishStage::BeforeCommit};
+        }
+        if (!Prepared.Candidate->Accounts.RuntimeTransaction || !CanCommitReloadLocally(State, Prepared))
+        {
+            const auto Aborted =
+                co_await Abort(State, std::move(Prepared.Candidate), Failure{Prism::Fault::Code::Blocked});
+            co_return PublishReport{Aborted, PublishStage::BeforeCommit};
+        }
+        const auto RuntimePublished = Prepared.Candidate->Accounts.RuntimeTransaction->Publish();
+        if (!RuntimePublished)
+        {
+            const auto Aborted = co_await Abort(State, std::move(Prepared.Candidate), RuntimePublished.error());
+            co_return PublishReport{Aborted, PublishStage::BeforeCommit};
+        }
+        const auto Published = co_await PublishUntilDeadline(State, Prepared);
+        if (!Published)
+        {
+            const auto Aborted = co_await Abort(State, std::move(Prepared.Candidate), Published.error());
+            co_return PublishReport{Aborted, PublishStage::BeforeCommit};
+        }
+        Prepared.Candidate->Accounts.RuntimeTransaction->Finalize();
+        co_return PublishReport{FinishCommittedReload(State, Prepared), PublishStage::Committed};
+    }
+
+    /**
      * @brief 完成一次 Reload publication；失败候选仍由同一 owner 真实 Drain。
      * @param State 借用至等待结束的运行时；可空。
      * @param Prepared 按值接管的已准备 Reload 代次。
@@ -221,28 +301,8 @@ namespace Prism::Application::Reload::PublicationTransaction
         PreparedReload Prepared)
         -> Net::awaitable<Outcome>
     {
-        if (!State || !Prepared.Candidate || !Prepared.Current || !Prepared.Identity)
-        {
-            co_return co_await Abort(State, std::move(Prepared.Candidate),
-                Failure{Prism::Fault::Code::Blocked});
-        }
-        if (!Prepared.Candidate->Accounts.RuntimeTransaction)
-        {
-            co_return co_await Abort(State, std::move(Prepared.Candidate),
-                Failure{Prism::Fault::Code::Blocked});
-        }
-        const auto RuntimePublished = Prepared.Candidate->Accounts.RuntimeTransaction->Publish();
-        if (!RuntimePublished)
-        {
-            co_return co_await Abort(State, std::move(Prepared.Candidate), RuntimePublished.error());
-        }
-        const auto Published = co_await PublishUntilDeadline(State, Prepared);
-        if (!Published)
-        {
-            co_return co_await Abort(State, std::move(Prepared.Candidate), Published.error());
-        }
-        Prepared.Candidate->Accounts.RuntimeTransaction->Finalize();
-        co_return FinishCommittedReload(State, Prepared);
+        const auto Report = co_await PublishPreparedReloadWithStage(State, std::move(Prepared));
+        co_return Report.Result;
     }
 
 } // namespace Prism::Application::Reload::PublicationTransaction

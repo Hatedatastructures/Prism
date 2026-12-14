@@ -2,6 +2,7 @@
 #pragma once
 
 #include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
@@ -542,6 +543,8 @@ namespace Prism::Transport
         std::weak_ptr<Prism::Executor::CloseStore> Storage_;
         /** @brief 进程级关闭存储。 */
         std::weak_ptr<Prism::Executor::CloseStore> ProcessStorage_;
+        /** @brief 保护 Anchor_ 并发读写的轻量自旋锁。 */
+        mutable Prism::Executor::SpinMutex AnchorGate_;
         /** @brief 挂接进程关闭存储的资源锚点。 */
         std::weak_ptr<Prism::Executor::ClosingResource> Anchor_;
         /** @brief 向原执行域投递退休工作的入口。 */

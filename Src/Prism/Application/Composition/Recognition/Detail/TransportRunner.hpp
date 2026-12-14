@@ -61,13 +61,14 @@ namespace Prism::Composition::Recognition
         -> Net::awaitable<Core::TransportAcceptResult>;
 
     /**
-     * @brief 校验已准备的 ClientHello 并等待 Reality 接入。
+     * @brief 校验已准备的 ClientHello 并等待 Reality 接入，失败时按需透传至伪装目标。
      * @param Config 按值接收的 Reality 配置。
+     * @param Fallback 可选伪装目标回落配置。
      * @param Input 按值接收的入站载体和预备状态；非空状态须为 ClientHelloFeatures。
      * @return 等待接入或拒绝处理后返回载体或错误；进入接入后失败不保证交回输入。
      */
     [[nodiscard]] auto RunRealityServerAccept(Prism::Reality::PreparedConfig Config,
-        Core::CarrierAcceptPreparedInput Input)
+        std::optional<RealityFallbackOptions> Fallback, Core::CarrierAcceptPreparedInput Input)
         -> Net::awaitable<Core::TransportAcceptResult>;
 
     /**

@@ -141,6 +141,8 @@ namespace Prism::Contract
         TrackedCount_ = 0;
         ResetAttempts();
         Retired_.store(true, std::memory_order_release);
+        if (Storage_)
+            Storage_->Unretain(this);
         Context_.reset();
     }
 
@@ -486,6 +488,8 @@ namespace Prism::Contract
         TrackedCount_ = 0;
         ResetAttempts();
         Retired_.store(true, std::memory_order_release);
+        if (Storage_)
+            Storage_->Unretain(this);
         Context_.reset();
     }
 

@@ -204,6 +204,13 @@ namespace Prism::Contract
         Prism::Foundation::GenerationUseLease Use_;
     };
 
+    /**
+     * @brief 向入口反馈已完成的协议凭据认证。
+     * @param Result 已验证 QUIC 对端的协议认证结果。
+     * @return 该来源处于失败封禁时返回 true，否则返回 false。
+     */
+    using QuicAuthenticationObserver = std::function<bool(Prism::Fault::Code Result)>;
+
     /** @brief 接管首包 CID、peer、完成观察者、请求元数据与唯一代次预约。 */
     struct QuicAcceptRequest final
     {
@@ -219,6 +226,8 @@ namespace Prism::Contract
         QuicConnectionGenerationLease GenerationUse;
         /** @brief Boundary 预发布的 Native server initial CID；直接测试 factory 可保持空值。 */
         std::optional<QuicServerConnectionId> ServerConnectionId{};
+        /** @brief 协议准入在 QUIC 握手完成后使用的认证观察入口。 */
+        QuicAuthenticationObserver OnAuthentication;
     };
 
     /**

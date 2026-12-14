@@ -52,6 +52,22 @@ namespace Prism::Composition::Recognition
             -> Core::PrepareResult;
 
         /**
+         * @brief 仅提取 SNI 与 ECH 标志的零拷贝轻量同步准备，供不需要 RawMessage 的载体使用。
+         * @param Context 调用期间借用的候选身份和预读快照。
+         * @return 成功返回 Accepted 与轻量特征状态，不足返回带 NeedMore 的 NoMatch，失败返回 NoMatch。
+         */
+        [[nodiscard]] auto PrepareClientHelloMetaSync(const Core::PrepareContext& Context)
+            -> Core::PrepareResult;
+
+        /**
+         * @brief 为不需要 RawMessage 的 TLS 候选执行轻量准备。
+         * @param Context 按值接收的候选身份和预读快照。
+         * @return 等待解析处理，返回轻量准备结果。
+         */
+        [[nodiscard]] auto PrepareClientHelloMeta(Core::PrepareContext Context)
+            -> Net::awaitable<Core::PrepareResult>;
+
+        /**
          * @brief 为 TLS 候选解析并保存 ClientHello 特征。
          * @param Context 按值接收的候选身份和预读快照。
          * @return 等待解析处理；成功返回 Accepted 和特征状态，输入不足返回带 NeedMore 标志的 NoMatch，

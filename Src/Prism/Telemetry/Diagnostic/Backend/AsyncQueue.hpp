@@ -91,13 +91,12 @@ namespace Prism::Diagnose::Detail
         {
         }
 
-        /** @brief 已取得门闩时释放并唤醒等待者。 */
+        /** @brief 已取得门闩时释放。 */
         ~SubmissionGate()
         {
             if (Acquired_)
             {
                 Gate_.clear(std::memory_order_release);
-                Gate_.notify_all();
             }
         }
 
@@ -125,13 +124,16 @@ namespace Prism::Diagnose::Detail
         /**
          * @brief 在有界次数内尝试取得入队门闩。
          * @param Gate 由提交方共享并保持有效的门闩。
+         * @param Waiters 等待门闩释放的停机或异常处理线程计数。
          */
-        explicit BoundedEnqueueGate(std::atomic_flag& Gate) noexcept : Gate_(Gate)
+        BoundedEnqueueGate(std::atomic_flag& Gate, std::atomic<std::uint32_t>& Waiters) noexcept
+            : Gate_(Gate), Waiters_(Waiters)
         {
             constexpr std::size_t MaxSpins = 64U;
             for (std::size_t Spin = 0U; Spin < MaxSpins; ++Spin)
             {
-                if (!Gate_.test_and_set(std::memory_order_acquire))
+                if (!Gate_.test(std::memory_order_relaxed) &&
+                    !Gate_.test_and_set(std::memory_order_acquire))
                 {
                     Acquired_ = true;
                     return;
@@ -143,13 +145,16 @@ namespace Prism::Diagnose::Detail
             }
         }
 
-        /** @brief 已取得门闩时释放并唤醒等待者。 */
+        /** @brief 已取得门闩时释放并在有等待者时唤醒。 */
         ~BoundedEnqueueGate()
         {
             if (Acquired_)
             {
-                Gate_.clear(std::memory_order_release);
-                Gate_.notify_all();
+                Gate_.clear(std::memory_order_seq_cst);
+                if (Waiters_.load(std::memory_order_seq_cst) != 0U)
+                {
+                    Gate_.notify_all();
+                }
             }
         }
 
@@ -166,6 +171,8 @@ namespace Prism::Diagnose::Detail
     private:
         /** @brief 外部拥有的提交门闩。 */
         std::atomic_flag& Gate_;
+        /** @brief 外部拥有的门闩等待者计数。 */
+        std::atomic<std::uint32_t>& Waiters_;
         /** @brief 是否成功取得门闩。 */
         bool Acquired_{false};
     };
@@ -267,7 +274,7 @@ namespace Prism::Diagnose::Detail
                     std::chrono::system_clock::now().time_since_epoch())
                         .count());
 
-            BoundedEnqueueGate Gate(State.EnqueueGate_);
+            BoundedEnqueueGate Gate(State.EnqueueGate_, State.EnqueueWaiters_);
             if (!Gate.Acquired())
             {
                 State.Snapshots_.Recycle(std::move(Record));
@@ -450,7 +457,7 @@ namespace Prism::Diagnose::Detail
             const std::uint64_t Id) noexcept
             -> ControlAttempt
         {
-            BoundedEnqueueGate Gate(State.EnqueueGate_);
+            BoundedEnqueueGate Gate(State.EnqueueGate_, State.EnqueueWaiters_);
             if (!Gate.Acquired() || State.WorkerFailed_.load(std::memory_order_acquire) ||
                 State.Stopping_.load(std::memory_order_acquire))
             {

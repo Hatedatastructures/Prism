@@ -226,8 +226,11 @@ namespace Prism::Application
             auto Runtime =
                 std::make_shared<AppState>(AppState::Options{.WorkerCount = Config.Runtime.WorkerCount,
                     .Generation = Phase->Generation->Id(),
-                    .Dns = Assembly::MakeDnsConfig(Config.Dns),
-                    .BytePool = *BytePool});
+                    .Dns = Assembly::MakeDnsConfig(Config.Dns, Config.Runtime.AllowPrivateOutbound,
+                        Config.Runtime.EnableIpv6),
+                    .BytePool = *BytePool,
+                    .Outbound = Prism::Network::ResolveOutboundPolicy(Config.Runtime.AllowPrivateOutbound),
+                    .EnableIpv6 = Config.Runtime.EnableIpv6});
             std::expected<void, Prism::Fault::Failure> AdmissionAuthority{
                 std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
             if (Phase->Accounts.Identities)

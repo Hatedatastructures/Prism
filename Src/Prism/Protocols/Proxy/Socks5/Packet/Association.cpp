@@ -1,10 +1,22 @@
 /** @file Association.cpp @brief SOCKS5 UDP 目标解析实现。 */
 #include <Prism/Infra/Executor/Strand.hpp>
+#include <optional>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Packet/Association.hpp>
 
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/multiple_exceptions.hpp>
 #include <boost/asio/strand.hpp>
+
+#ifdef _WIN32
+#include <mstcpip.h>
+#include <winsock2.h>
+#endif
+
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <variant>
 
 #include "Address.hpp"
 
@@ -251,68 +263,23 @@ namespace Prism::Socks5
     [[nodiscard]] auto UdpAssoc::FrameLoop()
         -> Net::awaitable<Prism::Fault::Code>
     {
+        using boost::asio::experimental::awaitable_operators::operator||;
         try
         {
-            Net::steady_timer Idle(Ex_);
-            std::vector<std::byte> Rx(65535);
-            ReplyWorkspace Reply{std::span<std::byte>(Rx), {}};
-            while (true)
+            DuplexState State(Ex_);
+            const auto Outcome = co_await (RunIngressPump(State) || RunEgressPump(State, 0U) ||
+                RunEgressPump(State, 1U) || WatchIdle(State));
+            const auto Status =
+                std::visit([](const Prism::Fault::Code Value) noexcept { return Value; }, Outcome);
+            if (Status == Prism::Fault::Code::Canceled)
             {
-                if (Retirement_->IsCloseRequested())
-                    co_return Prism::Fault::Code::Canceled;
-                Net::ip::udp::endpoint ClientEp;
-                boost::system::error_code ErrorCode;
-                ReceiveOptions Receive{Retirement_->Ingress(), Idle, Rx, ClientEp, ErrorCode};
-                const auto Size = co_await RecvGuarded(Receive);
-                if (ErrorCode)
-                {
-                    const auto Code = ObserveNativeError(ErrorCode);
-                    if (Code == Prism::Fault::Code::Canceled)
-                        co_return Code;
-                    RequestRetirement();
-                    co_return Prism::Fault::Code::Success;
-                }
-                if (!Size)
-                {
-                    RequestRetirement();
-                    co_return Prism::Fault::Code::Success;
-                }
-                const auto ControlPeer = BindGate_->ControlPeer();
-                if (!ControlPeer || ClientEp.address() != ControlPeer->address())
-                    continue;
-                AcceptedDatagram Packet;
-                const auto Window =
-                    std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Rx.data()), *Size);
-                if (ParseUdpDatagram(Window, Packet.Target, Packet.Payload) != Error::None)
-                    continue;
-                Packet.Peer = ClientEp;
-                ++DatagramCount_;
-                if (!FirstTargetReported_ && !Packet.Target.Host.empty() && Packet.Target.Port != 0U)
-                {
-                    FirstTargetReported_ = true;
-                    if (Opts_.OnFirstTarget)
-                    {
-                        try
-                        {
-                            Opts_.OnFirstTarget(Packet.Target);
-                        }
-                        catch (...)
-                        {
-                        }
-                    }
-                }
-                const auto Status = co_await Prism::Protocols::AwaitDatagramDeadline(Exchange(Packet, Reply),
-                    {Ex_, Opts_.IdleTimeout});
-                if (Prism::Fault::Failed(Status))
-                {
-                    // 先启动最终关闭以唤醒并发 TCP watcher，再等待它退栈完成 drain。
-                    if (Status == Prism::Fault::Code::Canceled)
-                        RequestCancellationRetirement();
-                    else
-                        RequestRetirement();
-                    co_return Status;
-                }
+                RequestCancellationRetirement();
             }
+            else
+            {
+                RequestRetirement();
+            }
+            co_return Status;
         }
         catch (const boost::asio::multiple_exceptions& ErrorValue)
         {
@@ -334,39 +301,169 @@ namespace Prism::Socks5
         }
     }
 
-    auto UdpAssoc::Exchange(const AcceptedDatagram& Packet, ReplyWorkspace& Reply)
+    [[nodiscard]] auto UdpAssoc::WatchIdle(const DuplexState& State)
+        -> Net::awaitable<Prism::Fault::Code>
+    {
+        Net::steady_timer Timer(Ex_);
+        if (Opts_.IdleTimeout.count() <= 0)
+        {
+            Timer.expires_at(Net::steady_timer::time_point::max());
+            boost::system::error_code Error;
+            co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
+            co_return Prism::Fault::Code::Canceled;
+        }
+        while (!Retirement_->IsCloseRequested())
+        {
+            const auto Deadline = State.LastActivity + Opts_.IdleTimeout;
+            if (std::chrono::steady_clock::now() >= Deadline)
+            {
+                co_return Prism::Fault::Code::Success;
+            }
+            Timer.expires_at(Deadline);
+            boost::system::error_code Error;
+            co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
+            if (Error)
+            {
+                co_return Prism::Fault::Code::Canceled;
+            }
+        }
+        co_return Prism::Fault::Code::Canceled;
+    }
+
+    [[nodiscard]] auto UdpAssoc::RunIngressPump(DuplexState& State)
+        -> Net::awaitable<Prism::Fault::Code>
+    {
+        auto Rx = std::make_unique_for_overwrite<std::byte[]>(65535U);
+        while (true)
+        {
+            if (Retirement_->IsCloseRequested())
+            {
+                co_return Prism::Fault::Code::Canceled;
+            }
+            Net::ip::udp::endpoint ClientEp;
+            boost::system::error_code ErrorCode;
+            const auto Size = co_await Retirement_->Ingress().async_receive_from(
+                Net::buffer(Rx.get(), 65535U), ClientEp, Net::redirect_error(Net::use_awaitable, ErrorCode));
+            if (ErrorCode)
+            {
+                const auto Code = ObserveNativeError(ErrorCode);
+                if (Code == Prism::Fault::Code::Canceled)
+                {
+                    co_return Code;
+                }
+                co_return Prism::Fault::Code::Success;
+            }
+            const auto ControlPeer = BindGate_->ControlPeer();
+            if (!ControlPeer || ClientEp.address() != ControlPeer->address())
+            {
+                continue;
+            }
+            AcceptedDatagram Packet;
+            const auto Window =
+                std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Rx.get()), Size);
+            if (ParseUdpDatagram(Window, Packet.Target, Packet.Payload) != Error::None)
+            {
+                continue;
+            }
+            Packet.Peer = ClientEp;
+            State.ClientPeer = ClientEp;
+            State.LastActivity = std::chrono::steady_clock::now();
+            ++DatagramCount_;
+            if (!FirstTargetReported_ && !Packet.Target.Host.empty() && Packet.Target.Port != 0U)
+            {
+                FirstTargetReported_ = true;
+                if (Opts_.OnFirstTarget)
+                {
+                    try
+                    {
+                        Opts_.OnFirstTarget(Packet.Target);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+            }
+            const auto Status = co_await ForwardIngress(Packet, State);
+            if (Prism::Fault::Failed(Status))
+            {
+                co_return Status;
+            }
+        }
+    }
+
+    [[nodiscard]] auto UdpAssoc::ForwardIngress(const AcceptedDatagram& Packet, DuplexState& State)
         -> Net::awaitable<Prism::Fault::Code>
     {
         auto Target = co_await ResolveTarget(Packet.Target);
         if (Retirement_->IsCloseRequested())
+        {
             co_return Prism::Fault::Code::Canceled;
+        }
         if (!Target)
         {
             if (Target.error().Code != Prism::Fault::Code::Canceled)
+            {
                 Retirement_->RecordFailure(Target.error());
+            }
             co_return Target.error().Code;
         }
         boost::system::error_code ErrorCode;
-        auto& Egress = Retirement_->Egress();
-        auto& Ingress = Retirement_->Ingress();
-        auto Protocol = Retirement_->EgressProtocol();
-        if (!Egress.is_open() || !Protocol || *Protocol != Target->protocol())
+        std::size_t FamilyIndex = 0U;
+        if (Target->address().is_v6())
         {
-            if (Egress.is_open())
-            {
-                const auto Close = Retirement_->CloseEgress();
-                if (Close.Failed())
-                    co_return Close.Code;
-            }
+            FamilyIndex = 1U;
+        }
+        auto& Egress = Retirement_->Egress(FamilyIndex);
+        if (!Egress.is_open())
+        {
             Egress.open(Target->protocol(), ErrorCode);
             if (!ErrorCode)
             {
-                Retirement_->SetEgressProtocol(Target->protocol());
+#ifdef _WIN32
+                BOOL ConnResetBehavior = FALSE;
+                DWORD BytesReturned = 0;
+                (void)::WSAIoctl(static_cast<SOCKET>(Egress.native_handle()), SIO_UDP_CONNRESET,
+                    &ConnResetBehavior, sizeof(ConnResetBehavior), nullptr, 0, &BytesReturned, nullptr,
+                    nullptr);
+#endif
             }
+        }
+        else if (!State.EgressActive[FamilyIndex])
+        {
+#ifdef _WIN32
+            BOOL ConnResetBehavior = FALSE;
+            DWORD BytesReturned = 0;
+            (void)::WSAIoctl(static_cast<SOCKET>(Egress.native_handle()), SIO_UDP_CONNRESET,
+                &ConnResetBehavior, sizeof(ConnResetBehavior), nullptr, 0, &BytesReturned, nullptr, nullptr);
+#endif
         }
         if (ErrorCode)
         {
             co_return ObserveNativeError(ErrorCode);
+        }
+        if (std::ranges::find(State.AllowedTargets, *Target) == State.AllowedTargets.end())
+        {
+            constexpr std::size_t MaxTrackedTargets = 256U;
+            if (State.AllowedTargets.size() >= MaxTrackedTargets)
+            {
+                State.AllowedTargets.erase(State.AllowedTargets.begin());
+            }
+            State.AllowedTargets.push_back(*Target);
+        }
+        std::optional<Prism::Contract::PayPermit> UpPermit;
+        if (Prism::Contract::RequiresPermit(Opts_.Budget))
+        {
+            auto Grant = co_await Prism::Contract::ReservePacket(Opts_.Budget,
+                Prism::Contract::PayloadDirection::Upload, Packet.Payload.size());
+            if (!Grant)
+            {
+                co_return Grant.error().Code;
+            }
+            if (Retirement_->IsCloseRequested())
+            {
+                co_return Prism::Fault::Code::Canceled;
+            }
+            UpPermit.emplace(std::move(*Grant));
         }
         const auto Sent =
             co_await Egress.async_send_to(Net::buffer(Packet.Payload.data(), Packet.Payload.size()), *Target,
@@ -375,39 +472,99 @@ namespace Prism::Socks5
         {
             co_return ObserveNativeError(ErrorCode);
         }
+        if (!State.EgressActive[FamilyIndex])
+        {
+            State.EgressActive[FamilyIndex] = true;
+            (void)State.EgressReady[FamilyIndex].try_send(boost::system::error_code{});
+        }
+        if (UpPermit)
+        {
+            UpPermit->Finish(Sent);
+        }
         if (Retirement_->IsCloseRequested())
+        {
             co_return Prism::Fault::Code::Canceled;
+        }
+        State.LastActivity = std::chrono::steady_clock::now();
         SentBytes_ += Sent;
         Observation_.Transfer(Sent, Prism::Foundation::TrafficObservation::Direction::Upload);
-        Net::ip::udp::endpoint Source;
-        std::size_t Size = 0;
-        for (;;)
+        co_return Prism::Fault::Code::Success;
+    }
+
+    [[nodiscard]] auto UdpAssoc::RunEgressPump(DuplexState& State, const std::size_t FamilyIndex)
+        -> Net::awaitable<Prism::Fault::Code>
+    {
+        std::unique_ptr<std::byte[]> Payload;
+        std::vector<std::uint8_t> ReplyWire;
+        auto& Egress = Retirement_->Egress(FamilyIndex);
+        auto& Ingress = Retirement_->Ingress();
+        while (!Retirement_->IsCloseRequested())
         {
-            Size = co_await Egress.async_receive_from(Net::buffer(Reply.Payload.data(), Reply.Payload.size()),
+            if (!State.EgressActive[FamilyIndex] || !Egress.is_open())
+            {
+                boost::system::error_code ReadyError;
+                co_await State.EgressReady[FamilyIndex].async_receive(
+                    Net::redirect_error(Net::use_awaitable, ReadyError));
+                if (ReadyError || Retirement_->IsCloseRequested())
+                {
+                    co_return Prism::Fault::Code::Canceled;
+                }
+                continue;
+            }
+            if (!Payload)
+            {
+                Payload = std::make_unique_for_overwrite<std::byte[]>(65535U);
+            }
+            Net::ip::udp::endpoint Source;
+            boost::system::error_code ErrorCode;
+            const auto Size = co_await Egress.async_receive_from(Net::buffer(Payload.get(), 65535U),
                 Source, Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
                 co_return ObserveNativeError(ErrorCode);
             }
-            if (Source == *Target)
+            if (!State.ClientPeer ||
+                std::ranges::find(State.AllowedTargets, Source) == State.AllowedTargets.end())
             {
-                break;
+                continue;
             }
+            if (Retirement_->IsCloseRequested())
+            {
+                co_return Prism::Fault::Code::Canceled;
+            }
+            State.LastActivity = std::chrono::steady_clock::now();
+            std::optional<Prism::Contract::PayPermit> DownPermit;
+            if (Prism::Contract::RequiresPermit(Opts_.Budget))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(Opts_.Budget,
+                    Prism::Contract::PayloadDirection::Download, Size);
+                if (!Grant)
+                {
+                    co_return Grant.error().Code;
+                }
+                if (Retirement_->IsCloseRequested())
+                {
+                    co_return Prism::Fault::Code::Canceled;
+                }
+                DownPermit.emplace(std::move(*Grant));
+            }
+            BuildUdpDatagram(Detail::EndpointToAddress(Source),
+                std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Payload.get()), Size),
+                ReplyWire);
+            co_await Ingress.async_send_to(Net::buffer(ReplyWire), *State.ClientPeer,
+                Net::redirect_error(Net::use_awaitable, ErrorCode));
+            if (ErrorCode)
+            {
+                co_return ObserveNativeError(ErrorCode);
+            }
+            if (DownPermit)
+            {
+                DownPermit->Finish(Size);
+            }
+            RecvBytes_ += Size;
+            Observation_.Transfer(Size, Prism::Foundation::TrafficObservation::Direction::Download);
         }
-        if (Retirement_->IsCloseRequested())
-            co_return Prism::Fault::Code::Canceled;
-        BuildUdpDatagram(Detail::EndpointToAddress(Source),
-            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Reply.Payload.data()), Size),
-            Reply.Wire);
-        co_await Ingress.async_send_to(Net::buffer(Reply.Wire), Packet.Peer,
-            Net::redirect_error(Net::use_awaitable, ErrorCode));
-        if (ErrorCode)
-        {
-            co_return ObserveNativeError(ErrorCode);
-        }
-        RecvBytes_ += Size;
-        Observation_.Transfer(Size, Prism::Foundation::TrafficObservation::Direction::Download);
-        co_return Prism::Fault::Code::Success;
+        co_return Prism::Fault::Code::Canceled;
     }
 
     [[nodiscard]] auto UdpAssoc::RecvGuarded(ReceiveOptions Options)

@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { FolderPlus, Pencil, RefreshCw, Search, UserPlus } from 'lucide-react';
+import { Folder, FolderPlus, Pencil, RefreshCw, Search, UserPlus, UsersRound } from 'lucide-react';
 import { NavLink, useSearchParams } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
@@ -23,25 +23,31 @@ import { SearchField } from '../../Components/ResControl';
 import {
     EmptyState,
     FormatBytes,
+    IdentityMark,
     FormatCount,
     MobileMasterBack,
-    PageHeader,
+    WorkspacePage,
     QueryState,
     StatusBadge,
     useMobileMasterFocus,
 } from '../../Components/Ui';
 import type { AccountRecord, AdminActionResult, GroupRecord, OperationRecord } from '../../Services/DataSource';
 import { OperationPresentation } from '../Operations/OpPresent';
-import { useAdminInfiniteQuery, useAdminMutation } from '../UseOps';
+import { useAdminInfiniteQuery, useAdminMutation, useBootstrapIdentity } from '../UseOps';
 import { SummarizeLoadedMetric } from './GroupView';
 import { useGroupOperationSettlement } from './OpSettle';
 
 export default function GroupsPage(): ReactNode {
     const [Params, SetParams] = useSearchParams();
     const QueryClient = useQueryClient();
-    const [MobileView, SetMobileView] = useState<'list' | 'detail'>(() =>
-        Params.get('mobile_view') === 'list' ? 'list' : Params.has('group') ? 'detail' : 'list',
-    );
+    const MobileView = Params.get('mobile_view') === 'list'
+        ? 'list'
+        : Params.has('group') ? 'detail' : 'list';
+    const ReturnToDirectory = (): void => {
+        const Next = new URLSearchParams(Params);
+        Next.set('mobile_view', 'list');
+        SetParams(Next, { replace: true });
+    };
     useMobileMasterFocus(MobileView);
     const [CreateOpen, SetCreateOpen] = useState(false),
         [RenameOpen, SetRenameOpen] = useState(false),
@@ -55,9 +61,6 @@ export default function GroupsPage(): ReactNode {
     const GroupsQuery = useAdminInfiniteQuery('groups-directory', (Source, Page) => Source.GetGroups(Page));
     const AccountsQuery = useAdminInfiniteQuery('accounts-group-members', (Source, Page) =>
         Source.GetAccounts(Page),
-    );
-    const SessionsQuery = useAdminInfiniteQuery('sessions-group-members', (Source, Page) =>
-        Source.GetSessions(Page),
     );
     const Create = useAdminMutation((Source, Name: string) => Source.CreateGroup(Name));
     const Rename = useAdminMutation((Source, Value: Readonly<{ Id: string; Name: string }>) =>
@@ -75,10 +78,10 @@ export default function GroupsPage(): ReactNode {
         `${Value.Name} ${Value.Id}`.toLocaleLowerCase().includes(DirectoryTerm),
     );
     const ShowUnassigned = '未分组账户 没有 group id'.includes(DirectoryTerm);
-    const GroupId = Params.get('group') ?? Groups[0]?.Id ?? '__unassigned__';
+    const GroupId = Params.get('group') ?? VisibleGroups[0]?.Id ?? (ShowUnassigned ? '__unassigned__' : '');
     const Unassigned = GroupId === '__unassigned__';
     const Selected = Groups.find(Value => Value.Id === GroupId) ?? null;
-    const MissingGroup = !!Params.get('group') && !Selected && GroupsQuery.data !== undefined;
+    const MissingGroup = !!Params.get('group') && !Unassigned && !Selected && GroupsQuery.data !== undefined;
     const Search = Params.get('q') ?? '';
     const Members = useMemo(
         () =>
@@ -93,7 +96,8 @@ export default function GroupsPage(): ReactNode {
     const Result = LatestResult,
         Failure = Create.error ?? Rename.error ?? Assign.error;
     const Settlement = useGroupOperationSettlement(Result);
-    const Busy = Create.isPending || Rename.isPending || Assign.isPending || Settlement.Pending;
+    const Access = useBootstrapIdentity();
+    const Busy = !Access.isSuccess || Access.data.ReadOnly === true || Create.isPending || Rename.isPending || Assign.isPending || Settlement.Pending;
     const OperationId = Result?.OperationId ?? Result?.Operation?.Id;
     const OperationScope = Result?.OperationScope;
     const InitialOperationState = Result?.Status ?? Result?.Operation?.State;
@@ -122,10 +126,13 @@ export default function GroupsPage(): ReactNode {
         SetParams(Next, { replace: Key === 'q' });
     };
     const SelectGroup = (Value: string): void => {
-        Update('group', Value);
+        const Next = new URLSearchParams(Params);
+        if (Value !== GroupId) Next.delete('q');
+        Next.set('group', Value);
+        Next.delete('mobile_view');
+        SetParams(Next);
         SetRenameText(Groups.find(Group => Group.Id === Value)?.Name ?? '');
         SetCandidateId('');
-        SetMobileView('detail');
     };
     const CreateGroup = async (): Promise<void> => {
         if (NewName.trim().length < 2) return;
@@ -175,99 +182,64 @@ export default function GroupsPage(): ReactNode {
         ),
     );
     return (
-        <div className="access-page" data-mobile-view={MobileView}>
-            <PageHeader
-                Title="用户组"
-                Description="为账户设置默认策略来源；账户流量与连接仍按账户身份独立记录。"
-                Actions={
-                    <>
-                        <Dialog open={CreateOpen} onOpenChange={SetCreateOpen}>
-                            <DialogTrigger asChild>
-                                <Button type="button" disabled={Busy}>
-                                    <FolderPlus aria-hidden="true" />
-                                    新建用户组
-                                </Button>
-                            </DialogTrigger>
-                            <DialogContent>
-                                <DialogHeader>
-                                    <DialogTitle>新建用户组</DialogTitle>
-                                    <DialogDescription>
-                                        名称创建后可用于分配账户与管理默认策略。
-                                    </DialogDescription>
-                                </DialogHeader>
-                                <TextInput
-                                    value={NewName}
-                                    maxLength={40}
-                                    onChange={Event => SetNewName(Event.target.value)}
-                                    placeholder="输入用户组名称"
-                                    aria-label="新用户组名称"
-                                />
-                                <DialogFooter>
-                                    <Button variant="outline" onClick={() => SetCreateOpen(false)}>
-                                        取消
-                                    </Button>
-                                    <Button
-                                        disabled={Busy || NewName.trim().length < 2}
-                                        onClick={() => void CreateGroup()}>
-                                        {Create.isPending ? '正在创建…' : '创建用户组'}
-                                    </Button>
-                                </DialogFooter>
-                            </DialogContent>
-                        </Dialog>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            disabled={GroupsQuery.isFetching || AccountsQuery.isFetching}
-                            onClick={() =>
-                                void Promise.all([
-                                    GroupsQuery.refetch(),
-                                    AccountsQuery.refetch(),
-                                    SessionsQuery.refetch(),
-                                ])
-                            }>
-                            <RefreshCw
-                                className={GroupsQuery.isFetching ? 'animate-spin' : ''}
-                                aria-hidden="true"
+        <WorkspacePage
+            ClassName="access-page group-console"
+            MobileView={MobileView}
+            Title="用户组"
+            Actions={
+                <>
+                    <Dialog open={CreateOpen} onOpenChange={SetCreateOpen}>
+                        <DialogTrigger asChild>
+                            <Button type="button" disabled={Busy}>
+                                <FolderPlus aria-hidden="true" />
+                                新建用户组
+                            </Button>
+                        </DialogTrigger>
+                        <DialogContent>
+                            <DialogHeader>
+                                <DialogTitle>新建用户组</DialogTitle>
+                                <DialogDescription>
+                                    名称创建后可用于分配账户与管理默认策略。
+                                </DialogDescription>
+                            </DialogHeader>
+                            <TextInput
+                                value={NewName}
+                                maxLength={40}
+                                onChange={Event => SetNewName(Event.target.value)}
+                                placeholder="输入用户组名称"
+                                aria-label="新用户组名称"
                             />
-                            刷新目录
-                        </Button>
-                    </>
-                }
-            />
-            <section className="access-toolbar" aria-label="用户组检索">
-                <SearchField
-                    Label="搜索用户组"
-                    Value={DirectorySearch}
-                    OnValueChange={SetDirectorySearch}
-                    Placeholder="搜索已载入的组名或 Group ID"
-                    ClassName="access-toolbar-search"
-                />
-            </section>
-            <section aria-label="用户组状态汇总" className="access-summary">
-                <dl className="access-summary-values">
-                    <GroupReading
-                        Label="用户组"
-                        Value={GroupsQuery.data ? FormatCount(Groups.length) : '—'}
-                        Hint={GroupsQuery.hasNextPage ? '目录继续分页' : '当前目录'}
-                    />
-                    <GroupReading
-                        Label="账户"
-                        Value={AccountsQuery.data ? FormatCount(Accounts.length) : '—'}
-                        Hint="当前已载入账户"
-                    />
-                    <GroupReading
-                        Label="组内根连接"
-                        Value={TotalSessions.Total === null ? '未提供' : FormatCount(TotalSessions.Total)}
-                        Hint={`已载入组中 ${TotalSessions.Known} / ${TotalSessions.Count} 提供计数`}
-                    />
-                    <GroupReading
-                        Label="组累计流量"
-                        Value={TotalTraffic.Total === null ? '未提供' : FormatBytes(TotalTraffic.Total)}
-                        Hint={`已载入组中 ${TotalTraffic.Known} / ${TotalTraffic.Count} 提供流量`}
-                    />
-                </dl>
-                <p className="access-summary-scope">统计覆盖已载入的用户组和账户。缺测数据标为“未提供”。</p>
-            </section>
+                            <DialogFooter>
+                                <Button variant="outline" onClick={() => SetCreateOpen(false)}>
+                                    取消
+                                </Button>
+                                <Button
+                                    disabled={Busy || NewName.trim().length < 2}
+                                    onClick={() => void CreateGroup()}>
+                                    {Create.isPending ? '正在创建…' : '创建用户组'}
+                                </Button>
+                            </DialogFooter>
+                        </DialogContent>
+                    </Dialog>
+                    <Button
+                        type="button"
+                        variant="outline"
+                        disabled={GroupsQuery.isFetching || AccountsQuery.isFetching}
+                        onClick={() =>
+                            void Promise.all([
+                                GroupsQuery.refetch(),
+                                AccountsQuery.refetch(),
+                                QueryClient.refetchQueries({ queryKey: ['operations', 'sessions-group-members'], type: 'active' }),
+                            ])
+                        }>
+                        <RefreshCw
+                            className={GroupsQuery.isFetching ? 'animate-spin' : ''}
+                            aria-hidden="true"
+                        />
+                        刷新目录
+                    </Button>
+                </>
+            }>
             {MissingGroup && (
                 <Alert role="status">
                     <AlertTitle>未在当前已载入范围找到指定组</AlertTitle>
@@ -276,11 +248,11 @@ export default function GroupsPage(): ReactNode {
                     </AlertDescription>
                 </Alert>
             )}
-            <div className="access-workspace">
+            <div className="access-workspace prism-spread">
                 <section
                     role="region"
                     aria-label="用户组目录"
-                    className={`${MobileView === 'detail' ? 'hidden md:block' : ''} access-directory`}
+                    className={`${MobileView === 'detail' ? 'hidden md:block' : ''} access-directory prism-panel`}
                     data-mobile-master-list
                     tabIndex={-1}>
                     <header className="access-directory-header">
@@ -290,6 +262,15 @@ export default function GroupsPage(): ReactNode {
                             {!DirectoryTerm && GroupsQuery.hasNextPage ? '+' : ''}
                         </span>
                     </header>
+                    <section className="access-toolbar" aria-label="用户组检索">
+                        <SearchField
+                            Label="搜索用户组"
+                            Value={DirectorySearch}
+                            OnValueChange={SetDirectorySearch}
+                            Placeholder="组名或 Group ID"
+                            ClassName="access-toolbar-search"
+                        />
+                    </section>
                     <QueryState
                         Pending={GroupsQuery.isPending}
                         Error={GroupsQuery.error}
@@ -308,6 +289,7 @@ export default function GroupsPage(): ReactNode {
                                         className="access-directory-entry access-unassigned"
                                         aria-pressed={Unassigned}
                                         onClick={() => SelectGroup('__unassigned__')}>
+                                        <span className="group-emblem" aria-hidden="true"><Folder /></span>
                                         <span className="access-directory-title">
                                             <span className="access-directory-name">未分组账户</span>
                                             <span className="access-directory-count">
@@ -342,16 +324,19 @@ export default function GroupsPage(): ReactNode {
                 <section
                     role="region"
                     aria-label="用户组详情"
-                    className={`${MobileView === 'list' ? 'hidden md:block' : ''} access-detail`}>
+                    className={`${MobileView === 'list' ? 'hidden md:block' : ''} access-detail prism-panel`}>
                     <div className="access-mobile-back md:hidden">
-                        <MobileMasterBack Label="返回分组目录" OnClick={() => SetMobileView('list')} />
+                        <MobileMasterBack Label="返回分组目录" OnClick={ReturnToDirectory} />
                     </div>
+                    {DirectoryTerm && ((Selected && !VisibleGroups.includes(Selected)) || (Unassigned && !ShowUnassigned)) && (
+                        <p className="access-outside-filter" role="status">当前组不在目录搜索结果中，仍显示所选组。</p>
+                    )}
                     <GroupInspector
+                        key={GroupId}
                         Group={Selected}
                         Unassigned={Unassigned}
                         Members={Members}
                         Accounts={Accounts}
-                        Sessions={SessionsQuery.data?.pages.flatMap(Page => Page.Items) ?? []}
                         Search={Search}
                         OnSearch={Value => Update('q', Value)}
                         Busy={Busy}
@@ -367,6 +352,31 @@ export default function GroupsPage(): ReactNode {
                         SetRenameText={SetRenameText}
                         OnRename={RenameGroup}
                     />
+                </section>
+                <section aria-label="用户组状态汇总" className="access-summary prism-panel">
+                    <dl className="access-summary-values">
+                        <GroupReading
+                            Label="用户组"
+                            Value={GroupsQuery.data ? FormatCount(Groups.length) : '—'}
+                            Hint={GroupsQuery.hasNextPage ? '目录继续分页' : '当前目录'}
+                        />
+                        <GroupReading
+                            Label="账户"
+                            Value={AccountsQuery.data ? FormatCount(Accounts.length) : '—'}
+                            Hint="当前已载入账户"
+                        />
+                        <GroupReading
+                            Label="组内根连接"
+                            Value={TotalSessions.Total === null ? '未提供' : FormatCount(TotalSessions.Total)}
+                            Hint={`已载入组中 ${TotalSessions.Known} / ${TotalSessions.Count} 提供计数`}
+                        />
+                        <GroupReading
+                            Label="组累计流量"
+                            Value={TotalTraffic.Total === null ? '未提供' : FormatBytes(TotalTraffic.Total)}
+                            Hint={`已载入组中 ${TotalTraffic.Known} / ${TotalTraffic.Count} 提供流量`}
+                        />
+                    </dl>
+                    <p className="access-summary-scope">默认策略按组设置，流量与连接按账户统计。统计仅覆盖已载入的用户组和账户。</p>
                 </section>
             </div>
             <Dialog
@@ -418,7 +428,7 @@ export default function GroupsPage(): ReactNode {
             {Result && (
                 <ActionResult Value={Result} Pending={Settlement.Pending} Operation={VerifiedOperation} />
             )}
-        </div>
+        </WorkspacePage>
     );
 }
 
@@ -434,6 +444,7 @@ function GroupTable(
                         aria-pressed={Input.Selected === Value.Id}
                         onClick={() => Input.OnSelect(Value.Id)}
                         className="access-directory-entry">
+                        <span className="group-emblem" aria-hidden="true"><UsersRound /></span>
                         <span className="access-directory-name">{Value.Name}</span>
                         <span className="access-directory-id">{Value.Id}</span>
                         <span className="access-directory-meta">
@@ -452,7 +463,6 @@ function GroupInspector(
         Unassigned: boolean;
         Members: readonly AccountRecord[];
         Accounts: readonly AccountRecord[];
-        Sessions: readonly Readonly<{ AccountId: string }>[];
         Search: string;
         OnSearch: (Value: string) => void;
         Busy: boolean;
@@ -469,17 +479,23 @@ function GroupInspector(
         OnRename: () => Promise<void>;
     }>,
 ): ReactNode {
+    const [Tab, SetTab] = useState('members');
+    const Sessions = useAdminInfiniteQuery(
+        'sessions-group-members', (Source, Page) => Source.GetSessions(Page), [],
+        { Enabled: Tab === 'activity' && (Input.Unassigned || !!Input.Group), Refresh: false },
+    );
     const Title = Input.Unassigned ? '未分组账户' : (Input.Group?.Name ?? '选择用户组');
     if (!Input.Unassigned && !Input.Group)
         return <EmptyState Title="选择一个用户组" Detail="从目录选择用户组，查看成员与当前可观测连接。" />;
-    const MemberSessions = Input.Sessions.filter(Value =>
-        Input.Members.some(Account => Account.Id === Value.AccountId),
-    ).length;
+    const MemberIds = new Set(Input.Members.map(Account => Account.Id));
+    const MemberSessions = Sessions.data?.pages.flatMap(Page => Page.Items)
+        .filter(Value => (Value.Active || Value.Draining) && MemberIds.has(Value.AccountId)).length;
     const Available = Input.Accounts.filter(Value => !Input.Group || Value.GroupId !== Input.Group.Id);
     return (
         <div className="access-inspector">
             <header className="access-inspector-header">
-                <div className="min-w-0">
+                <div className="access-record-heading">
+                    <span className="group-emblem" aria-hidden="true">{Input.Unassigned ? <Folder /> : <UsersRound />}</span>
                     <h2 className="access-object-title">{Title}</h2>
                     <p className="access-identity">
                         {Input.Unassigned ? '没有设置 Group ID 的账户' : `Group ID · ${Input.Group!.Id}`}
@@ -559,8 +575,8 @@ function GroupInspector(
                     </div>
                 )}
             </header>
-            <Tabs defaultValue="members">
-                <TabsList variant="line" className="access-tabs">
+            <Tabs value={Tab} onValueChange={SetTab}>
+                <TabsList className="access-tabs">
                     <TabsTrigger className="min-w-max flex-none" value="members">
                         成员 {Input.Members.length}
                     </TabsTrigger>
@@ -608,14 +624,17 @@ function GroupInspector(
                                 {Input.Members.map(Value => (
                                     <TableRow key={Value.Id}>
                                         <TableCell>
-                                            <NavLink
-                                                className="font-medium underline-offset-4 hover:underline"
-                                                to={`/accounts?account=${encodeURIComponent(Value.Id)}`}>
-                                                {Value.Label}
-                                            </NavLink>
-                                            <p className="font-mono text-xs text-muted-foreground">
-                                                {Value.Id}
-                                            </p>
+                                            <div className="access-member-identity">
+                                                <IdentityMark Name={Value.Label} Id={Value.Id} />
+                                                <NavLink
+                                                    className="font-medium underline-offset-4 hover:underline"
+                                                    to={`/accounts?account=${encodeURIComponent(Value.Id)}`}>
+                                                    {Value.Label}
+                                                </NavLink>
+                                                <p className="font-mono text-xs text-muted-foreground">
+                                                    {Value.Id}
+                                                </p>
+                                            </div>
                                         </TableCell>
                                         <TableCell>
                                             <StatusBadge
@@ -648,7 +667,7 @@ function GroupInspector(
                 <TabsContent value="activity" className="access-tab-content access-overview">
                     <dl className="access-activity-facts">
                         <Fact Label="当前成员" Value={FormatCount(Input.Members.length)} />
-                        <Fact Label="当前载入关联 Session" Value={FormatCount(MemberSessions)} />
+                        <Fact Label="已载入活跃 Session" Value={Sessions.isPending ? '读取中' : Sessions.error ? '读取失败' : FormatCount(MemberSessions)} />
                         <Fact
                             Label="组快照根连接"
                             Value={Input.Group ? FormatCount(Input.Group.ActiveSessions) : '未提供'}

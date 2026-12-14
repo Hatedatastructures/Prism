@@ -149,7 +149,7 @@ namespace Prism::Application::OperationsReload
      * @brief 准备候选代次、持久化配置并发布结果。
      * @param Request 按值持有的候选、运行时、操作标识和持久化租约。
      * @return 等待准备、持久化及发布或失败处理结束，返回操作结果。
-     * @note 发布失败时先尝试回滚文件；租约由请求保留至协程帧释放。
+     * @note 提交点前失败才回滚文件并保留主失败；提交点后失败不再回滚磁盘配置。
      */
     [[nodiscard]] auto RunPersistedReload(PersistedReloadRequest Request)
         -> Net::awaitable<Outcome>;
@@ -247,7 +247,7 @@ namespace Prism::Application::OperationsReload
                         Prism::Operations::ProcessTargetScope{State->Process->Id()}},
                     Prism::Application::Reload::PublicationTransaction::DrainValidated(State,
                         std::move(*Candidate)),
-                    Current->Id()});
+                    Current->Id(), Prism::Statistics::ProcessAction::Validate});
         }
         const auto ResultGeneration = (*Candidate)->Id();
         if (PersistenceLease)
@@ -260,7 +260,7 @@ namespace Prism::Application::OperationsReload
                     RunPersistedReload(PersistedReloadRequest{
                         ReloadWork{std::move(*Candidate), Current->Id(), Command.Correlation, Deadline},
                         State, Completion.Id().Value(), std::move(PersistenceLease)}),
-                    ResultGeneration});
+                    ResultGeneration, Prism::Statistics::ProcessAction::Persist});
         }
         return Prism::Application::CommandOperationOwner::StartScopedCommand(
             Prism::Application::CommandOperationOwner::ScopedCommandRequest{State, Completion,
@@ -269,7 +269,7 @@ namespace Prism::Application::OperationsReload
                     Prism::Operations::ProcessTargetScope{State->Process->Id()}},
                 RunPreparedReload(
                     ReloadWork{std::move(*Candidate), Current->Id(), Command.Correlation, Deadline}, State),
-                ResultGeneration});
+                ResultGeneration, Prism::Statistics::ProcessAction::Apply});
     }
 
 } // namespace Prism::Application::OperationsReload

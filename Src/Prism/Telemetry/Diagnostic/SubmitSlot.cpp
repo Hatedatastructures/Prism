@@ -24,8 +24,11 @@ namespace Prism::Diagnose::Detail
     {
         if (Slot_)
         {
-            Slot_->Admission.fetch_sub(1U, std::memory_order_acq_rel);
-            Slot_->Admission.notify_all();
+            const auto Prev = Slot_->Admission.fetch_sub(1U, std::memory_order_acq_rel);
+            if ((Prev & SubmitSlot::ClosedBit) != 0U && (Prev & SubmitSlot::ActiveMask) == 1U)
+            {
+                Slot_->Admission.notify_all();
+            }
         }
     }
 

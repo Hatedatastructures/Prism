@@ -19,7 +19,8 @@ namespace Prism::Runtime
               Prism::Memory::CurrentResource(), Value.Bytes}),
           WorkerGroup_(std::make_unique<WorkGroup>(
               WorkGroup::Options{Value.Id, Value.Generation, Value.WorkerCount, Value.MailboxCapacity,
-                  Value.Dns, Value.Publication, Value.Bytes, Resources_.Bytes, std::move(Value.Storage)}))
+                  Value.Dns, Value.Publication, Value.Bytes, Resources_.Bytes, std::move(Value.Storage),
+                  Value.Outbound, Value.EnableIpv6}))
     {
     }
 

@@ -12,18 +12,34 @@ namespace Prism::Foundation::Identifier
     auto ReserveSessionId() noexcept
         -> Prism::SessionId
     {
-        static std::atomic<std::uint64_t> Next{1};
+        constexpr std::uint64_t BlockStride{4096U};
+        static std::atomic<std::uint64_t> Next{1U};
+        thread_local std::uint64_t LocalCurrent{0U};
+        thread_local std::uint64_t LocalLimit{0U};
+        if (LocalCurrent < LocalLimit)
+        {
+            return Prism::SessionId{LocalCurrent++};
+        }
         auto Candidate = Next.load(std::memory_order_relaxed);
         while (Candidate != 0U)
         {
-            auto Following = std::uint64_t{0};
-            if (Candidate != std::numeric_limits<std::uint64_t>::max())
+            const auto Remaining = std::numeric_limits<std::uint64_t>::max() - Candidate;
+            auto Batch = BlockStride;
+            auto Following = std::uint64_t{0U};
+            if (Remaining >= BlockStride)
             {
-                Following = Candidate + 1U;
+                Following = Candidate + BlockStride;
+            }
+            else
+            {
+                Batch = Remaining + 1U;
+                Following = 0U;
             }
             if (Next.compare_exchange_weak(Candidate, Following, std::memory_order_relaxed,
                     std::memory_order_relaxed))
             {
+                LocalCurrent = Candidate + 1U;
+                LocalLimit = Candidate + Batch;
                 return Prism::SessionId{Candidate};
             }
         }

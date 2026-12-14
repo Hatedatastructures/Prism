@@ -20,10 +20,10 @@ namespace Prism::Statistics
             -> DetailedEvent
         {
             const auto& [Sequence, Timestamp, Correlation, Generation, Process, Worker, Account, Session,
-                Stream, Task, ScopeValue, Kind, Severity, Terminal, Truncated, Detail, ParentTask,
-                Operation] = Event;
+                Stream, Task, ScopeValue, Kind, Severity, Terminal, Truncated, Action, Detail,
+                ParentTask, Operation] = Event;
             return {Sequence, Timestamp, Correlation, Generation, Process, Worker, Account, Session, Stream,
-                Task, ScopeValue, Kind, Severity, Terminal, Truncated, {}, ParentTask, Operation};
+                Task, ScopeValue, Kind, Severity, Terminal, Truncated, Action, {}, ParentTask, Operation};
         }
     } // namespace
 

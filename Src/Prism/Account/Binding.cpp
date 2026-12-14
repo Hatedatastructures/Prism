@@ -12,4 +12,30 @@ namespace Prism::Account
             return Source->Load(AccountId());
         return Policy_;
     }
+
+    auto TransferFor(const std::shared_ptr<const AccountBinding>& Binding) noexcept
+        -> Contract::PayloadAccess
+    {
+        if (!Binding)
+        {
+            return {};
+        }
+        const auto Policy = Binding->ResourcePolicy();
+        if (!Policy)
+        {
+            return std::unexpected(Fault::Failure{Fault::Code::Forbidden});
+        }
+        if (const auto Budget = Binding->Runtime()->Transfer())
+        {
+            return Budget;
+        }
+        const auto& Transfer = Policy->Settings().Transfer;
+        const bool Limited = Transfer.TrafficBytes || Transfer.UploadBytesPerSecond ||
+            Transfer.DownloadBytesPerSecond;
+        if (!Limited)
+        {
+            return {};
+        }
+        return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
+    }
 } // namespace Prism::Account

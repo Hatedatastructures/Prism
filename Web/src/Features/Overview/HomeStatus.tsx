@@ -1,9 +1,11 @@
 import type { ReactNode } from 'react';
-import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, TriangleAlert } from 'lucide-react';
+import { ArrowRight, ChevronDown, CircleAlert, CircleCheck, TriangleAlert } from 'lucide-react';
 import { NavLink } from 'react-router';
 import { FormatBytes, FormatCount, FormatTime } from '../../Components/Ui';
-import type { CursorPage, EventPage, IngressRecord, OverviewSnapshot } from '../../Services/DataSource';
+import type { CursorPage, EventPage, IngressRecord, OverviewSnapshot, WorkerRecord } from '../../Services/DataSource';
 import { WithTime } from '../TimeRange';
+import { HighestQueue, type DispatchIssues } from './Monitor';
+import { Seconds } from './Activity';
 import { DecideOverview } from './HomeLogic';
 import type { OverviewQueryState } from './HomeLogic';
 
@@ -12,6 +14,8 @@ export function HomeStatus(
     Input: Readonly<{
         Snapshot: OverviewSnapshot;
         Ingresses: CursorPage<IngressRecord> | null;
+        Workers: CursorPage<WorkerRecord> | null;
+        Issues: ReturnType<typeof DispatchIssues>;
         Events: EventPage | null;
         OverviewState: OverviewQueryState;
         IngressState: OverviewQueryState;
@@ -36,56 +40,84 @@ export function HomeStatus(
     const StatusIcon = Tone === 'good' ? CircleCheck : Tone === 'danger' ? CircleAlert : TriangleAlert;
     const HasObservationNotice = Decision.Observation.State !== 'reported';
     const LostRanges = Input.EventState === 'success' ? (Input.Events?.LostRanges ?? []) : [];
-    const Health = Input.Snapshot.Health;
+    const { Health, Counts } = Input.Snapshot;
+    const Worker = HighestQueue(Input.Workers?.Items ?? []);
+    const QueueComplete = Input.Workers && !Input.Workers.HasMore &&
+        BigInt(Input.Workers.Items.length) === BigInt(Counts.WorkersTotal) &&
+        Input.Workers.Items.every(Row => BigInt(Row.QueueCapacity) > 0n);
+    const Queue = Worker && QueueComplete
+        ? BigInt(Worker.QueueDepth) > 0n
+            ? `队列占用最高 · ${Worker.Name}　${FormatCount(Worker.QueueDepth)} / ${FormatCount(Worker.QueueCapacity)}`
+            : '当前队列均为空'
+        : '查看线程分流';
+    const Issues = Input.Issues;
+    const DispatchNotice = Issues && [
+        Issues.Full > 0n && `遇满 ${FormatCount(String(Issues.Full))} 次`,
+        Issues.Rejected > 0n && `拒绝 ${FormatCount(String(Issues.Rejected))} 次`,
+        Issues.Failed > 0n && `命令失败 ${FormatCount(String(Issues.Failed))} 次`,
+    ].filter(Boolean).join(' · ');
     const ProtocolReports = [
         { Label: 'TCP', Ready: Health.TcpReady },
         { Label: 'UDP', Ready: Health.UdpReady },
         { Label: 'QUIC', Ready: Health.QuicReady },
-    ];
+    ].map(Protocol => {
+        const Listed = Input.IngressState === 'success' && Input.Ingresses?.Items.some(
+            Row => Row.Transport.toUpperCase() === Protocol.Label,
+        );
+        const Complete = Input.IngressState === 'success' && Input.Ingresses && !Input.Ingresses.HasMore;
+        const State = Listed ? (Protocol.Ready ? '上报就绪' : '未就绪') : Complete ? '未列出入口' : '范围待核对';
+        return { ...Protocol, State, Ready: Boolean(Listed && Protocol.Ready) };
+    });
     const ShowProtocolReports =
         Input.OverviewState === 'success' &&
         Decision.Availability.Code !== 'snapshot-invalid' &&
         Decision.Availability.Code !== 'snapshot-stale';
     return (
         <section className="overview-status" data-tone={Tone} aria-label="运行状态与数据质量">
+            <header className="overview-heading">
+                <h2>
+                    <span className="overview-health-icon"><StatusIcon aria-hidden="true" /></span>
+                    {Decision.Availability.Title}
+                </h2>
+                <span className="overview-status-sample">
+                    {Input.OverviewState === 'error' ? '上次采样' : '采样'}{' '}
+                    <time dateTime={Input.Snapshot.SampledAt}>{FormatTime(Input.Snapshot.SampledAt)}</time>
+                </span>
+            </header>
             <div className="overview-status-main">
-                <div className="overview-status-copy">
-                    <div className="overview-status-icon">
-                        <StatusIcon aria-hidden="true" />
-                    </div>
-                    <div className="overview-status-text">
-                        <h2>{Decision.Availability.Title}</h2>
-                        <p className="overview-status-detail">{Decision.Availability.Detail}</p>
-                    </div>
-                    <div className="overview-status-actions">
-                        <NavLink
-                            className="overview-link overview-status-action"
-                            to={WithTime(Decision.Availability.NextPath, Input.Params)}>
-                            {Decision.Availability.NextLabel}
-                            <ChevronRight aria-hidden="true" />
-                        </NavLink>
-                        <span className="overview-status-sample">
-                            <Clock3 aria-hidden="true" />
-                            <span>{Input.OverviewState === 'error' ? '上次采样' : '快照采样'}</span>
-                            <time dateTime={Input.Snapshot.SampledAt}>{FormatTime(Input.Snapshot.SampledAt)}</time>
-                        </span>
-                    </div>
-                </div>
+                <p className="overview-status-detail">{Decision.Availability.Detail}</p>
                 {ShowProtocolReports && (
                     <dl className="overview-protocol-report" aria-label="快照报告的协议状态">
                         {ProtocolReports.map(Protocol => (
-                            <div key={Protocol.Label}>
+                            <div key={Protocol.Label} data-ready={Protocol.Ready}>
                                 <dt>{Protocol.Label}</dt>
-                                <dd data-ready={Protocol.Ready}>{Protocol.Ready ? '上报就绪' : '未就绪'}</dd>
+                                <dd>{Protocol.State}</dd>
                             </div>
                         ))}
                     </dl>
                 )}
-            </div>
-            <div className="overview-status-footer">
+                {ShowProtocolReports && (
+                    <button type="button" className="overview-queue-link"
+                        onClick={() => {
+                            const Target = document.getElementById('worker-distribution');
+                            Target?.focus({ preventScroll: true });
+                            Target?.scrollIntoView({ block: 'start', behavior: 'instant' });
+                        }}>
+                        <span>
+                            <strong>接收线程 {FormatCount(Counts.WorkersAccepting)} / {FormatCount(Counts.WorkersTotal)}</strong>
+                            {BigInt(Counts.WorkersAccepting) === 0n && (
+                                <span className="dispatch-alert">当前没有线程接收新任务</span>
+                            )}
+                            <span>{Queue}</span>
+                            {DispatchNotice && Issues && (
+                                <span className="dispatch-alert">近 {Seconds(Issues.Elapsed)} · {DispatchNotice}</span>
+                            )}
+                        </span>
+                        <ArrowRight aria-hidden="true" />
+                    </button>
+                )}
                 {HasObservationNotice && (
                     <div role="status" className="overview-status-notice">
-                        <strong>观测质量</strong>
                         <span>
                             {Decision.Observation.Detail}
                             {LostRanges.length > 0 && (
@@ -100,8 +132,21 @@ export function HomeStatus(
                         </span>
                     </div>
                 )}
+            </div>
+            <div className="overview-status-footer">
+                <NavLink className="overview-link" to={WithTime(Decision.Availability.NextPath, Input.Params)}>
+                    {Decision.Availability.NextLabel}
+                    <ArrowRight aria-hidden="true" />
+                </NavLink>
                 <details
                     className="overview-status-evidence"
+                    onBlur={Event => {
+                        const Evidence = Event.currentTarget;
+                        if (!Evidence.open || Evidence.contains(Event.relatedTarget)) return;
+                        // 窄屏说明参与页面排版，在指针按下时收起会把目标移出指针下方。
+                        const Body = Evidence.querySelector('.overview-status-evidence-body');
+                        if (Body && getComputedStyle(Body).position === 'absolute') Evidence.open = false;
+                    }}
                     onKeyDown={Event => {
                         if (Event.key === 'Escape') {
                             Event.currentTarget.open = false;
@@ -114,7 +159,7 @@ export function HomeStatus(
                             <ChevronDown aria-hidden="true" />
                         </span>
                     </summary>
-                    <div className="overview-status-evidence-body">
+                    <div className="overview-status-evidence-body" tabIndex={0} role="region" aria-label="实例与判定依据详情">
                         <div className="min-w-0 space-y-2">
                             <p className="font-semibold">实例身份</p>
                             <p className="break-all font-mono">

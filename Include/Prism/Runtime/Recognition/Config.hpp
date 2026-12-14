@@ -130,6 +130,10 @@ namespace Prism::Recognition
         SharedIoTransport transport;
         /** @brief 需要交给后续阶段的预读字节。 */
         std::vector<std::byte> preread;
+        /** @brief 首字节是否已记录（免去热路径复制整个预读向量）。 */
+        bool HasFirstByte{false};
+        /** @brief 探测到的首个字节，用于诊断日志格式化。 */
+        std::byte FirstByte{};
         /** @brief 识别出的 scheme。 */
         std::string scheme;
         /** @brief 是否接受候选且未标记污染。 */
@@ -155,8 +159,8 @@ namespace Prism::Recognition
         std::uint16_t CryptoTrials{0};
         /** @brief 识别失败的领域分类。 */
         Prism::Fault::Code FaultCode{Prism::Fault::Code::Success};
-        /** @brief 保留的原生错误码。 */
-        boost::system::error_code NativeError{};
+        /** @brief 原样保留候选提交的标准错误类别和值，缺少原生原因时为空。 */
+        std::error_code NativeError{};
         /** @brief 载体握手与协商元数据。 */
         CarrierMetadata Carrier{};
         /** @brief 认证准备阶段产生的类型化入站状态。 */

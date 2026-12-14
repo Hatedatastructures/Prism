@@ -132,9 +132,9 @@ namespace Prism::Quic::Detail
     {
     public:
         /** @brief 最多保留的包数。 */
-        static constexpr std::size_t Capacity{64U};
+        static constexpr std::size_t Capacity{512U};
         /** @brief 最多保留的载荷字节数。 */
-        static constexpr std::size_t ByteLimit{128U * 1024U};
+        static constexpr std::size_t ByteLimit{2048U * 1024U};
 
         /**
          * @brief 从唯一生产者复制并提交一个 UDP 包。
@@ -164,6 +164,12 @@ namespace Prism::Quic::Detail
 
             auto& Slot = Slots_[static_cast<std::size_t>(Head % Capacity)];
             Slot.Peer = Peer;
+            if (Slot.Payload.capacity() > 4096U && Payload.size() <= 2048U)
+            {
+                std::vector<std::byte> Compact;
+                Compact.reserve(2048U);
+                Slot.Payload.swap(Compact);
+            }
             Slot.Payload.assign(Payload.begin(), Payload.end());
             Bytes_.fetch_add(Slot.Payload.size(), std::memory_order_release);
             Head_.store(Head + 1U, std::memory_order_release);
@@ -171,8 +177,8 @@ namespace Prism::Quic::Detail
         }
 
         /**
-         * @brief 从唯一消费者取出一个包。
-         * @param[out] Value 接收移出的包；队列为空时不改变。
+         * @brief 从唯一消费者取出一个包并交换复用的载荷缓冲。
+         * @param[in,out] Value 接收移出的包并归还旧缓冲容量供后续槽位复用；队列为空时不改变。
          * @return 取到包返回 true，队列为空时返回 false。
          */
         [[nodiscard]] auto Pop(OwnedIngressPacket& Value) noexcept
@@ -185,7 +191,9 @@ namespace Prism::Quic::Detail
             }
             auto& Slot = Slots_[static_cast<std::size_t>(Tail % Capacity)];
             const auto Size = Slot.Payload.size();
-            Value = std::move(Slot);
+            Value.Peer = Slot.Peer;
+            Value.Payload.swap(Slot.Payload);
+            Slot.Payload.clear();
             Tail_.store(Tail + 1U, std::memory_order_release);
             Bytes_.fetch_sub(Size, std::memory_order_acq_rel);
             return true;
@@ -198,13 +206,17 @@ namespace Prism::Quic::Detail
             Accepting_.store(false, std::memory_order_release);
         }
 
-        /** @brief 由消费者移除当前队列中的包。 */
+        /** @brief 由消费者移除当前队列中的包并释放槽位缓冲。 */
         auto Clear() noexcept
             -> void
         {
             OwnedIngressPacket Value;
             while (Pop(Value))
             {
+            }
+            for (auto& Slot : Slots_)
+            {
+                std::vector<std::byte>{}.swap(Slot.Payload);
             }
         }
 
@@ -233,14 +245,14 @@ namespace Prism::Quic::Detail
     private:
         /** @brief 生产者和消费者共享的固定容量槽位。 */
         std::array<OwnedIngressPacket, Capacity> Slots_{};
-        /** @brief 生产者已发布的下一个写入序号。 */
-        std::atomic<std::uint64_t> Head_{0};
-        /** @brief 消费者已释放的下一个读取序号。 */
-        std::atomic<std::uint64_t> Tail_{0};
-        /** @brief 已入队载荷的字节数快照。 */
-        std::atomic<std::size_t> Bytes_{0};
+        /** @brief 生产者已发布的下一个写入序号（独立缓存行消除 SPSC 伪共享）。 */
+        alignas(64) std::atomic<std::uint64_t> Head_{0};
+        /** @brief 消费者已释放的下一个读取序号（独立缓存行消除 SPSC 伪共享）。 */
+        alignas(64) std::atomic<std::uint64_t> Tail_{0};
+        /** @brief 已入队载荷的字节数快照（独立缓存行消除 SPSC 伪共享）。 */
+        alignas(64) std::atomic<std::size_t> Bytes_{0};
         /** @brief 是否继续接纳新的生产者提交。 */
-        std::atomic<bool> Accepting_{true};
+        alignas(64) std::atomic<bool> Accepting_{true};
     };
 
     /** @brief 保留到 ACK 或 stream close 的传输字节。 */
@@ -271,10 +283,7 @@ namespace Prism::Quic::Detail
     class AtomicClosedFlag final
     {
     public:
-        /**
-         * @brief 以指定值初始化关闭标志。
-         * @param Value 初始关闭状态。
-         */
+        /** @brief 以指定值初始化关闭标志。 */
         explicit AtomicClosedFlag(const bool Value = false) noexcept : Value_(Value)
         {
         }
@@ -340,6 +349,24 @@ namespace Prism::Quic::Detail
         {
         }
 
+        /**
+         * @brief 记录对端停止发送时的确认状态和写入错误。
+         * @param ApplicationErrorCode 对端携带的应用错误码。
+         * @details 在连接执行器上、释放发送缓冲前调用。
+         */
+        auto RecordPeerStop(std::uint64_t ApplicationErrorCode) noexcept -> void;
+
+        /**
+         * @brief 区分半关闭时的对端取消与流错误。
+         * @return 保留原生错误，取消不表示本端 FIN 已确认。
+         * @details 仅用于半关闭，不用于数据写入。
+         */
+        [[nodiscard]] auto PeerShutdownFailure() const noexcept -> Prism::Fault::Failure;
+
+        /** @brief 处理流字节或 FIN 确认并回收已完成缓冲。 */
+        auto AcknowledgeSentData(std::uint64_t Offset, std::uint64_t DataLength)
+            -> void;
+
         /** @brief 流状态及通知通道使用的执行器。 */
         boost::asio::any_io_executor Executor;
         /** @brief 此流的 QUIC 标识。 */
@@ -394,6 +421,8 @@ namespace Prism::Quic::Detail
         bool PeerReset{false};
         /** @brief 是否收到对端的停止发送请求。 */
         bool PeerStopSending{false};
+        /** @brief 对端以零错误码停止发送前，已有非空负载且已全部确认。 */
+        bool PeerStoppedAfterDelivery{false};
         /** @brief 对端流控制事件携带的应用错误码。 */
         std::uint64_t PeerApplicationErrorCode{0};
         /** @brief 对端重置流时声明的最终字节数。 */
@@ -430,7 +459,7 @@ namespace Prism::Quic::Detail
     struct DatagramState final
     {
         /** @brief 跨执行器接收事件可缓存的包数上限。 */
-        static constexpr std::size_t MaxBufferedDatagrams{64U};
+        static constexpr std::size_t MaxBufferedDatagrams{256U};
         /** @brief 跨执行器接收操作的等待者上限。 */
         static constexpr std::size_t MaxCrossReceiveWaiters{64U};
         /** @brief 保留完整数据队列、当前控制唤醒和上一代 stale 控制令牌的容量。 */
@@ -446,7 +475,7 @@ namespace Prism::Quic::Detail
             boost::asio::any_io_executor ProtocolExecutorValue, DgramInbox::Limits LimitsValue)
             : Executor(std::move(ExecutorValue)), ProtocolExecutor(std::move(ProtocolExecutorValue)),
               Notify(Executor, 1), Inbox(LimitsValue), CrossNotify(ProtocolExecutor, CrossEventCapacity),
-              Outbound(Executor, 256)
+              Outbound(Executor, 512)
         {
         }
 

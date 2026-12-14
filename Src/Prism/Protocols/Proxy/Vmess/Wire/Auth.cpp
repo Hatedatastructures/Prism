@@ -20,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <limits>
 #include <vector>
@@ -28,30 +29,75 @@ namespace Prism::Vmess
 {
     namespace Detail
     {
-        [[nodiscard]] auto KdfStage::operator()(std::span<const std::uint8_t> Message) const
+        struct KdfPads final
+        {
+            std::span<const std::array<std::uint8_t, 64>> Ipads;
+            std::span<const std::array<std::uint8_t, 64>> Opads;
+        };
+
+        [[nodiscard]] auto EvalKdfLevel(const KdfPads& Pads, const std::size_t Level,
+            std::span<const std::uint8_t> Message)
             -> std::array<std::uint8_t, 32>
         {
-            std::vector<std::uint8_t> InnerIn(64 + Message.size());
-            std::copy(Ipad.begin(), Ipad.end(), InnerIn.begin());
-            std::copy(Message.begin(), Message.end(), InnerIn.begin() + 64);
-            const auto Inner = Previous(InnerIn);
-
-            std::array<std::uint8_t, 64 + 32> OuterIn{};
-            std::copy(Opad.begin(), Opad.end(), OuterIn.begin());
-            std::copy(Inner.begin(), Inner.end(), OuterIn.begin() + 64);
-            return Previous(OuterIn);
+            if (Level == 0U)
+            {
+                return detail::HmacSha256(detail::AsBytes(KdfInnerMarker), Message);
+            }
+            const auto& Ipad = Pads.Ipads[Level - 1U];
+            const auto& Opad = Pads.Opads[Level - 1U];
+            std::array<std::uint8_t, 32> Inner{};
+            const auto Needed = 64U + Message.size();
+            if (Needed <= 320U)
+            {
+                std::array<std::uint8_t, 320U> InnerIn;
+                std::memcpy(InnerIn.data(), Ipad.data(), 64U);
+                if (!Message.empty())
+                {
+                    std::memcpy(InnerIn.data() + 64U, Message.data(), Message.size());
+                }
+                Inner = EvalKdfLevel(Pads, Level - 1U,
+                    std::span<const std::uint8_t>(InnerIn.data(), Needed));
+            }
+            else
+            {
+                std::vector<std::uint8_t> InnerIn(Needed);
+                std::memcpy(InnerIn.data(), Ipad.data(), 64U);
+                std::memcpy(InnerIn.data() + 64U, Message.data(), Message.size());
+                Inner = EvalKdfLevel(Pads, Level - 1U, InnerIn);
+            }
+            std::array<std::uint8_t, 64U + 32U> OuterIn;
+            std::memcpy(OuterIn.data(), Opad.data(), 64U);
+            std::memcpy(OuterIn.data() + 64U, Inner.data(), 32U);
+            return EvalKdfLevel(Pads, Level - 1U, OuterIn);
         }
 
-        [[nodiscard]] auto BaseKdf(std::span<const std::uint8_t> Message)
+        [[nodiscard]] auto EvalKdf(std::span<const std::uint8_t> Key,
+            std::span<const std::span<const std::uint8_t>> Paths)
             -> std::array<std::uint8_t, 32>
         {
-            return detail::HmacSha256(detail::AsBytes(KdfInnerMarker), Message);
-        }
-
-        auto AppendKdfStage(KdfFunction& Chain, std::span<const std::uint8_t> Path)
-            -> void
-        {
-            Chain = KdfStage{Chain, detail::XorPad(Path, 0x36), detail::XorPad(Path, 0x5C)};
+            if (Paths.size() <= 4U)
+            {
+                std::array<std::array<std::uint8_t, 64>, 4> Ipads{};
+                std::array<std::array<std::uint8_t, 64>, 4> Opads{};
+                for (std::size_t I = 0; I < Paths.size(); ++I)
+                {
+                    Ipads[I] = detail::XorPad(Paths[I], 0x36);
+                    Opads[I] = detail::XorPad(Paths[I], 0x5C);
+                }
+                const KdfPads Pads{
+                    std::span<const std::array<std::uint8_t, 64>>(Ipads.data(), Paths.size()),
+                    std::span<const std::array<std::uint8_t, 64>>(Opads.data(), Paths.size())};
+                return EvalKdfLevel(Pads, Paths.size(), Key);
+            }
+            std::vector<std::array<std::uint8_t, 64>> Ipads(Paths.size());
+            std::vector<std::array<std::uint8_t, 64>> Opads(Paths.size());
+            for (std::size_t I = 0; I < Paths.size(); ++I)
+            {
+                Ipads[I] = detail::XorPad(Paths[I], 0x36);
+                Opads[I] = detail::XorPad(Paths[I], 0x5C);
+            }
+            const KdfPads Pads{Ipads, Opads};
+            return EvalKdfLevel(Pads, Paths.size(), Key);
         }
     } // namespace Detail
 
@@ -220,24 +266,38 @@ namespace Prism::Vmess
             return Prism::Text::HexNibble(Character);
         }
 
+        constexpr auto MakeCrc32Table() noexcept
+            -> std::array<std::uint32_t, 256>
+        {
+            std::array<std::uint32_t, 256> Table{};
+            for (std::uint32_t Index = 0; Index < 256U; ++Index)
+            {
+                std::uint32_t Value = Index;
+                for (int Bit = 0; Bit < 8; ++Bit)
+                {
+                    if ((Value & 1U) != 0U)
+                    {
+                        Value = (Value >> 1U) ^ 0xEDB88320U;
+                    }
+                    else
+                    {
+                        Value >>= 1U;
+                    }
+                }
+                Table[Index] = Value;
+            }
+            return Table;
+        }
+
+        inline constexpr auto Crc32Table = MakeCrc32Table();
+
         [[nodiscard]] auto Crc32(std::span<const std::uint8_t> Data)
             -> std::uint32_t
         {
             std::uint32_t Crc = 0xFFFFFFFFU;
             for (const auto Byte : Data)
             {
-                Crc ^= Byte;
-                for (int I = 0; I < 8; ++I)
-                {
-                    if ((Crc & 1U) != 0U)
-                    {
-                        Crc = (Crc >> 1) ^ 0xEDB88320U;
-                    }
-                    else
-                    {
-                        Crc >>= 1;
-                    }
-                }
+                Crc = Crc32Table[(Crc ^ Byte) & 0xFFU] ^ (Crc >> 8U);
             }
             return Crc ^ 0xFFFFFFFFU;
         }
@@ -259,11 +319,31 @@ namespace Prism::Vmess
     [[nodiscard]] auto CmdKeyFromUuid(std::span<const std::uint8_t, 16> Uuid)
         -> std::array<std::uint8_t, 16>
     {
+        struct CmdKeyCacheEntry final
+        {
+            std::array<std::uint8_t, 16> Uuid{};
+            std::array<std::uint8_t, 16> CmdKey{};
+            bool Valid{false};
+        };
+        thread_local std::array<CmdKeyCacheEntry, 8> Cache{};
+        thread_local std::size_t NextSlot = 0;
+        for (const auto& Entry : Cache)
+        {
+            if (Entry.Valid && std::memcmp(Entry.Uuid.data(), Uuid.data(), 16U) == 0)
+            {
+                return Entry.CmdKey;
+            }
+        }
         std::array<std::uint8_t, 16 + 36> Input{};
         std::copy(Uuid.begin(), Uuid.end(), Input.begin());
         const auto Salt = detail::AsBytes(UuidSalt);
         std::copy(Salt.begin(), Salt.end(), Input.begin() + 16);
-        return detail::Md5(Input);
+        const auto Result = detail::Md5(Input);
+        auto& Slot = Cache[NextSlot++ & 7U];
+        std::memcpy(Slot.Uuid.data(), Uuid.data(), 16U);
+        Slot.CmdKey = Result;
+        Slot.Valid = true;
+        return Result;
     }
 
     [[nodiscard]] auto ParseUuid(std::string_view Uuid, std::span<std::uint8_t, 16> Output)
@@ -361,9 +441,37 @@ namespace Prism::Vmess
     auto ValidateAuthId(std::span<const std::uint8_t, 16> CmdKey, std::span<const std::uint8_t, 16> AuthId)
         -> Error
     {
-        const auto AuthKey = Kdf(CmdKey, KdfAuthId);
-        const auto AuthPlain = detail::AesEcbDecrypt(std::span<const std::uint8_t, 16>(AuthKey.data(), 16),
-            std::span<const std::uint8_t, 16>(AuthId.data(), 16));
+        struct AuthKeyCacheEntry final
+        {
+            std::array<std::uint8_t, 16> CmdKey{};
+            AES_KEY DecryptKey{};
+            bool Valid{false};
+        };
+        thread_local std::array<AuthKeyCacheEntry, 8> Cache{};
+        thread_local std::size_t NextSlot = 0;
+        const AES_KEY* CachedKey = nullptr;
+        for (const auto& Entry : Cache)
+        {
+            if (Entry.Valid && std::memcmp(Entry.CmdKey.data(), CmdKey.data(), 16U) == 0)
+            {
+                CachedKey = &Entry.DecryptKey;
+                break;
+            }
+        }
+        if (CachedKey == nullptr)
+        {
+            const auto AuthKey = Kdf(CmdKey, KdfAuthId);
+            auto& Slot = Cache[NextSlot++ & 7U];
+            if (AES_set_decrypt_key(AuthKey.data(), 128, &Slot.DecryptKey) != 0)
+            {
+                return Error::BadAuth;
+            }
+            std::memcpy(Slot.CmdKey.data(), CmdKey.data(), 16U);
+            Slot.Valid = true;
+            CachedKey = &Slot.DecryptKey;
+        }
+        std::array<std::uint8_t, 16> AuthPlain{};
+        AES_decrypt(AuthId.data(), AuthPlain.data(), CachedKey);
         const auto ExpectedCrc =
             detail::Crc32(std::span<const std::uint8_t>(AuthPlain.data(), TimestampLen + AuthRandomLen));
         std::uint32_t CrcDifference = 0;

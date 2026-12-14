@@ -66,6 +66,8 @@ namespace Prism::Application::Configuration
         std::string CertificateFile;
         /** @brief 服务端私钥文件路径。 */
         std::string PrivateKeyFile;
+        /** @brief 允许协商的最低 TLS 版本，支持 TLS1.2 或 TLS1.3。 */
+        std::string MinVersion{"TLS1.2"};
 
         /** @brief 服务端 ECH 配置。 */
         struct EchServerConfiguration final
@@ -139,9 +141,21 @@ namespace Prism::Application::Configuration
         /** @brief 会话超时配置，单位为毫秒。 */
         std::uint32_t SessionTimeout{30000};
         /** @brief 进程级活动 TCP 会话上限；0 表示不限制。 */
-        std::uint32_t MaxConnections{0};
+        std::uint32_t MaxConnections{4096};
         /** @brief 是否保留向上游拨号的 IPv6 候选。 */
         bool EnableIpv6{true};
+        /** @brief 是否允许出站连接访问回环、内网及链路本地地址。 */
+        bool AllowPrivateOutbound{false};
+        /** @brief 单源 IP 前缀允许的最大并发入站连接数；0 表示不限。 */
+        std::uint32_t MaxConnectionsPerIp{1024};
+        /** @brief 单源 IP 前缀每秒允许的新增入站准入速率；0 表示不限。 */
+        std::uint32_t MaxAdmissionsPerIpPerSecond{500};
+        /** @brief 单源 IP 前缀入站令牌桶突发容量；0 表示按速率默认。 */
+        std::uint32_t IngressBurstPerIp{1000};
+        /** @brief 触发临时封禁的连续认证失败阈值；0 表示不启用。 */
+        std::uint32_t AuthFailureThreshold{30};
+        /** @brief 触发临时封禁后的冷却秒数。 */
+        std::uint32_t AuthBanSeconds{60};
         /** @brief 进程共享字节池配置。 */
         BytePoolConfiguration BytePool{};
     };
@@ -261,11 +275,15 @@ namespace Prism::Application::Configuration
     struct OperationsConfiguration final
     {
         /** @brief 是否启用管理服务。 */
-        bool Enabled{true};
+        bool Enabled{false};
         /** @brief 管理服务监听地址及端口。 */
         std::string Endpoint{"127.0.0.1:9090"};
         /** @brief 管理服务超时配置，单位为毫秒。 */
         std::uint32_t Timeout{1000};
+        /** @brief 管理服务允许的最大并发连接数；0 表示不限。 */
+        std::uint32_t MaxConnections{32};
+        /** @brief 是否允许读取 /Operations/Bootstrap 中的命令凭据。 */
+        bool ExposeBootstrapToken{false};
         /** @brief Web 目录；未指定使用宿主默认值，空字符串禁用，相对路径相对配置文件。 */
         std::optional<std::string> WebDirectory{};
     };

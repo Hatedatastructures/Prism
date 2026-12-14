@@ -12,6 +12,11 @@ add_subdirectory(Runtime)
 add_subdirectory(Application)
 
 add_executable(Prism Application/PrismMain.cpp Application/FastAllocator.cpp)
+if(WIN32 AND NOT PRISM_ENABLE_ASAN)
+    target_sources(Prism PRIVATE Application/Prism.rc)
+    set_property(SOURCE Application/Prism.rc APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Application/Prism.manifest")
+endif()
 if(MINGW AND NOT PRISM_ENABLE_ASAN)
     set(_PrismMingwRuntimeOptions -static-libgcc -static-libstdc++)
     target_link_options(Prism PRIVATE ${_PrismMingwRuntimeOptions})

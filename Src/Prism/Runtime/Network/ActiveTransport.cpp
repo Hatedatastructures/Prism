@@ -230,7 +230,6 @@ namespace Prism::Runtime
         if (Fatal)
         {
             Owner->Fail({Prism::Fault::Code::IoError});
-            std::rethrow_exception(Fatal);
         }
     }
 

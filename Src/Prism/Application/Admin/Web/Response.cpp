@@ -10,9 +10,9 @@ namespace Prism::Operations::Web
         if (!Asset)
             return std::nullopt;
         std::string Result;
-        Result.reserve(Asset->Body.size() + 512);
+        Result.reserve(Asset->Size + 512);
         Result.append("HTTP/1.1 200 OK\r\nContent-Type: ").append(Asset->ContentType);
-        Result.append("\r\nContent-Length: ").append(std::to_string(Asset->Body.size()));
+        Result.append("\r\nContent-Length: ").append(std::to_string(Asset->Size));
         Result.append("\r\nConnection: close\r\nX-Content-Type-Options: nosniff");
         Result.append("\r\nReferrer-Policy: no-referrer\r\nCache-Control: ");
         if (Asset->Immutable)
@@ -23,9 +23,14 @@ namespace Prism::Operations::Web
         {
             Result.append("\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; ");
             Result.append("style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; ");
-            Result.append("font-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'");
+            Result.append("font-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; object-src 'none'");
         }
-        Result.append("\r\n\r\n").append(Asset->Body);
+        Result.append("\r\n\r\n");
+        if (!Resources.AppendBody(*Asset, Result))
+        {
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                   "Connection: close\r\nCache-Control: no-store\r\n\r\n";
+        }
         return Result;
     }
 } // namespace Prism::Operations::Web

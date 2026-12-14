@@ -2,7 +2,12 @@
 #include <Prism/Application/Admin/Http/Limits.hpp>
 #include <Prism/Application/Admin/Routes/Reload.hpp>
 
+#include <Prism/Application/Admin/Routes/RequestParser.hpp>
+
+#include <algorithm>
 #include <array>
+#include <limits>
+#include <utility>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -317,6 +322,110 @@ namespace Prism::Operations
             return std::unexpected(ReloadDocumentError::Malformed);
         }
         return Result;
+    }
+
+    namespace
+    {
+        /** @brief 跳过空白并按顺序消费一个 JSON 结构字符。 */
+        [[nodiscard]] auto TakeCharacter(const std::string_view Json, std::size_t& Offset, const char Expected)
+            -> bool
+        {
+            SkipWhitespace(Json, Offset);
+            return Offset < Json.size() && Json[Offset++] == Expected;
+        }
+
+        /** @brief 检查幂等键的长度及字符，阻止控制字符进入账本。 */
+        [[nodiscard]] auto IsRequestKey(const std::string_view Key) noexcept
+            -> bool
+        {
+            return Key.size() >= 16U && Key.size() <= 96U &&
+                std::ranges::all_of(Key, [](const unsigned char Value)
+                {
+                    return (Value >= '0' && Value <= '9') || (Value >= 'a' && Value <= 'z') ||
+                        (Value >= 'A' && Value <= 'Z') || Value == '-' || Value == '_';
+                });
+        }
+
+        /** @brief 拒绝空白原因、控制字符和过长文本。 */
+        [[nodiscard]] auto IsPlainText(const std::string_view Text, const std::size_t Limit) noexcept
+            -> bool
+        {
+            return Text.size() <= Limit && Text.find_first_not_of(' ') != std::string_view::npos &&
+                std::ranges::none_of(Text, [](const unsigned char Value) { return Value < 32U || Value == 127U; });
+        }
+    } // namespace
+
+    auto ParseAdjustment(const std::string_view Json, const std::string_view RequestKey)
+        -> std::optional<AdjustCommand>
+    {
+        constexpr std::array<std::string_view, 7U> Names{"account_key", "generation", "cycle_start",
+            "revision", "kind", "bytes", "reason"};
+        const bool Valid = Json.size() <= 4096U && IsRequestKey(RequestKey);
+        if (!Valid)
+        {
+            return std::nullopt;
+        }
+        std::array<std::string, Names.size()> Fields;
+        std::size_t Offset{0};
+        for (std::size_t Index = 0; Index < Names.size(); ++Index)
+        {
+            char Separator = ',';
+            if (Index == 0U)
+            {
+                Separator = '{';
+            }
+            if (!TakeCharacter(Json, Offset, Separator))
+            {
+                return std::nullopt;
+            }
+            SkipWhitespace(Json, Offset);
+            std::string Name;
+            if (!ParseString(Json, Offset, Name) || !TakeCharacter(Json, Offset, ':'))
+            {
+                return std::nullopt;
+            }
+            const auto Found = std::ranges::find(Names, Name);
+            if (Found == Names.end())
+            {
+                return std::nullopt;
+            }
+            SkipWhitespace(Json, Offset);
+            auto& Value = Fields[static_cast<std::size_t>(Found - Names.begin())];
+            const bool Unique = Value.empty() && ParseString(Json, Offset, Value) && !Value.empty();
+            if (!Unique)
+            {
+                return std::nullopt;
+            }
+        }
+        if (!TakeCharacter(Json, Offset, '}'))
+        {
+            return std::nullopt;
+        }
+        SkipWhitespace(Json, Offset);
+        AdjustCommand Value;
+        const bool Complete = Offset == Json.size() && IsPlainText(Fields[0], 256U) &&
+            ParseBaseGeneration(Fields[1], Value.Generation) &&
+            RequestParserDetail::ParseUnsigned(Fields[2], Value.CycleStart) &&
+            Value.CycleStart <= static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)()) &&
+            RequestParserDetail::ParseUnsigned(Fields[3], Value.Revision) &&
+            RequestParserDetail::ParseUnsigned(Fields[5], Value.Bytes) && Value.Bytes != 0U &&
+            IsPlainText(Fields[6], 512U);
+        if (!Complete)
+        {
+            return std::nullopt;
+        }
+        if (Fields[4] == "release_uncertain")
+        {
+            Value.Kind = AdjustKind::ReleaseUncertain;
+        }
+        else if (Fields[4] != "add_allowance")
+        {
+            return std::nullopt;
+        }
+        Value.Key = std::move(Fields[0]);
+        Value.Reason = std::move(Fields[6]);
+        Value.RequestKey = RequestKey;
+        return Value;
     }
 
 } // namespace Prism::Operations

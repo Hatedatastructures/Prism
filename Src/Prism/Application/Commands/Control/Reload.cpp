@@ -64,18 +64,25 @@ namespace Prism::Application::OperationsReload
         if (!File)
             co_return co_await Prism::Application::Reload::PublicationTransaction::Abort(Request.State,
                 std::move(Prepared->Candidate), File.error());
-        const auto Published =
-            co_await Prism::Application::Reload::PublicationTransaction::PublishPreparedReload(Request.State,
-                std::move(*Prepared));
-        if (!Published)
+        const auto Report =
+            co_await Prism::Application::Reload::PublicationTransaction::PublishPreparedReloadWithStage(
+                Request.State, std::move(*Prepared));
+        if (!Report.Result)
         {
+            if (Report.Stage == Prism::Application::Reload::PublicationTransaction::PublishStage::Committed)
+            {
+                File->Commit();
+                co_return Report.Result;
+            }
             const auto Restored = File->Rollback();
-            if (!Restored)
-                co_return std::unexpected(Restored.error());
-            co_return Published;
+            if (!Restored && Request.State)
+            {
+                Request.State->ObservationFailures.fetch_add(1U, std::memory_order_relaxed);
+            }
+            co_return Report.Result;
         }
         File->Commit();
-        co_return Published;
+        co_return Report.Result;
     }
 
 } // namespace Prism::Application::OperationsReload

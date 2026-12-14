@@ -1,14 +1,27 @@
-*.pyc
-*.os
-*~
-build_options.*
-\.*
-config.log
-*.o
+# 构建与编译产物
 build/
 build*/
-_external/
+cmake-build-*/
+compile_commands.json
+*.o
+*.os
+*.so
+*.a
+*.exe
+*.pyc
+*.gcov.json.gz
+vgcore.*
+*~
 \#*\#
+
+# 运行日志、本地数据与依赖
+logs/
+*.log
+data
+node_modules
+
+# 隐藏目录与工具本地状态（仅显式保留项目级配置）
+\.*
 !.github
 !.gitignore
 !.gitattributes
@@ -17,55 +30,14 @@ _external/
 !.tidy-safe
 !.claude
 !.agents
-.claude/plan/
-*.so
-*.a
-vgcore.*
-indexlib/config.h
-indexlib/config.cpp
-data
-testdata/*Test/
-testdata/*TestE/
-error_log_collector.log
-coro_trace.log
-*.log
-.idea/
 .vscode/
-logs/
-test.h
-bazel-*
-!.bazelignore
-!.bazelrc
-*.exe
-cmake-build-*/
-node_modules
-compile_commands.json
-
-# Ignore Bzlmod lock file until it is more stable
-MODULE.bazel.lock
+.idea/
+.claude/plan/
+.claude/loop-prompts/
+.claude/worktrees/
+.claude/settings.json
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
-audit_report.md
-bug.md
 
-docx.md
-todo.md
-.claude/loop-prompts/roadmap-generator.md
-tools/restlstest/go.mod
-tools/restlstest/go.sum
-tools/restlstest/main.go
-*.gcov.json.gz
-
-# 本机性能测试生成的 Go 编译缓存。
-/Scripts/Performance/NativeM0GoCache-*/
-
-# 本机性能测试的逐次运行报告：机器生成，含 DPAPI 密文与原始遥测指针，不进入版本控制。
-# 只保留正式报告与目录索引；新增运行报告默认被忽略，正式报告需显式加入白名单。
-/Scripts/Performance/*
-!/Scripts/Performance/README.md
-!/Scripts/Performance/GateBase.md
-!/Scripts/Performance/NativeM1-20261106.md
-!/Scripts/Performance/TransportAllProtocols-20261112.md
-
-# 本机任务工作区：任务卡、交接 State 和临时交接材料，不进入版本控制。
+# 本机临时任务工作区
 /TaskWorkspace/

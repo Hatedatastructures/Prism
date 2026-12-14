@@ -54,7 +54,7 @@
 namespace Prism::Application::BoundaryStartup
 {
     /**
-     * @brief 按 h3、h2、HTTP/1.1 顺序选择客户端提供的 ALPN。
+     * @brief 按 h3、tuic、h2、HTTP/1.1 顺序选择客户端提供的 ALPN。
      * @param 1 OpenSSL 服务端会话；当前未使用。
      * @param[out] Out 接收指向所选协议字节的指针。
      * @param[out] OutLength 接收所选协议字节数的指针。
@@ -63,15 +63,29 @@ namespace Prism::Application::BoundaryStartup
      * @param 6 OpenSSL 回调参数；当前未使用。
      * @return 找到协议时返回 SSL_TLSEXT_ERR_OK，否则返回 SSL_TLSEXT_ERR_NOACK。
      */
-    inline auto SelectNativeTlsAlpn(SSL*, const unsigned char** Out, unsigned char* OutLength,
+    inline auto SelectNativeTlsAlpn(SSL* Ssl, const unsigned char** Out, unsigned char* OutLength,
         const unsigned char* In, const unsigned int InLength, void*)
         -> int
     {
         static constexpr unsigned char H3[] = {0x02, 'h', '3'};
+        static constexpr unsigned char Tuic[] = {0x04, 't', 'u', 'i', 'c'};
         static constexpr unsigned char H2[] = {0x02, 'h', '2'};
         static constexpr unsigned char Http11[] = {0x08, 'h', 't', 't', 'p', '/', '1', '.', '1'};
-        const std::array<std::span<const unsigned char>, 3> Protocols{H3, H2, Http11};
-        for (const auto Protocol : Protocols)
+        if (Ssl != nullptr && SSL_is_quic(Ssl) != 0)
+        {
+            const std::array<std::span<const unsigned char>, 2> QuicProtocols{H3, Tuic};
+            for (const auto Protocol : QuicProtocols)
+            {
+                if (SSL_select_next_proto(const_cast<unsigned char**>(Out), OutLength, Protocol.data(),
+                        static_cast<unsigned int>(Protocol.size()), In, InLength) == OPENSSL_NPN_NEGOTIATED)
+                {
+                    return SSL_TLSEXT_ERR_OK;
+                }
+            }
+            return SSL_TLSEXT_ERR_NOACK;
+        }
+        const std::array<std::span<const unsigned char>, 2> TcpProtocols{H2, Http11};
+        for (const auto Protocol : TcpProtocols)
         {
             if (SSL_select_next_proto(const_cast<unsigned char**>(Out), OutLength, Protocol.data(),
                     static_cast<unsigned int>(Protocol.size()), In, InLength) == OPENSSL_NPN_NEGOTIATED)
@@ -207,8 +221,30 @@ namespace Prism::Application::BoundaryStartup
         try
         {
             auto Context = std::make_shared<Net::ssl::context>(Net::ssl::context::tls_server);
-            Context->set_options(Net::ssl::context::default_workarounds | Net::ssl::context::no_sslv2 |
-                Net::ssl::context::no_sslv3 | Net::ssl::context::single_dh_use);
+            auto ContextOptions = Net::ssl::context::default_workarounds | Net::ssl::context::no_sslv2 |
+                Net::ssl::context::no_sslv3 | Net::ssl::context::no_tlsv1 |
+                Net::ssl::context::no_tlsv1_1 | Net::ssl::context::single_dh_use;
+            std::uint16_t MinProtoVersion = TLS1_2_VERSION;
+            if (ConfigurationValue.NativeTls.MinVersion == "TLS1.3")
+            {
+                ContextOptions |= Net::ssl::context::no_tlsv1_2;
+                MinProtoVersion = TLS1_3_VERSION;
+            }
+            Context->set_options(ContextOptions);
+            if (!SSL_CTX_set_min_proto_version(Context->native_handle(), MinProtoVersion))
+            {
+                return std::unexpected(Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
+                    "NativeTls.MinVersion", "failed to apply minimum TLS protocol version"));
+            }
+            (void)SSL_CTX_set_options(Context->native_handle(),
+                SSL_OP_NO_COMPRESSION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+            (void)SSL_CTX_set_mode(Context->native_handle(),
+                SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
+                    SSL_MODE_RELEASE_BUFFERS);
+            (void)SSL_CTX_set_session_cache_mode(Context->native_handle(), SSL_SESS_CACHE_SERVER);
+            (void)SSL_CTX_sess_set_cache_size(Context->native_handle(), 16384U);
+            (void)SSL_CTX_set_timeout(Context->native_handle(), 3600U);
+            (void)SSL_CTX_set_num_tickets(Context->native_handle(), 2U);
             Context->use_certificate_chain_file(Certificate.string());
             Context->use_private_key_file(PrivateKey.string(), Net::ssl::context::pem);
             if (!SSL_CTX_check_private_key(Context->native_handle()))

@@ -45,6 +45,8 @@ flowchart LR
 
 ## 一条普通 TCP 连接
 
+[WorkGroup::ListenerCursor](../../Src/Prism/Runtime/WorkGroup.cpp) 为每个 TCP 监听器分配错开的起点，之后各端口独立轮转。Windows 每个端口并发预挂 4 个接收请求，分开轮转可以避免各端口的同一接收位置总是选中同一个线程。多线程时先检查轮到的线程，有排队或活跃准入时再比较另一个可接收线程。排空的线程不再作为新目标。等待 accept 时目标可能变化，监听器在真正交接前复核。选中只决定执行域，代次和准入回执仍在 [AdmitOwner](../../Src/Prism/Runtime/Control/AdmissionOwner.cpp) 校验。只有一个工作线程时直接使用它。
+
 会话工厂显式返回 `ResourceUnavailable` 时，监听器关闭这条连接，排空后归还额度，继续接受下一条连接。工厂返回其他错误或抛出异常时，监听器将错误交给 `OnFailure`。应用用此回调发起停机。
 
 仓库默认配置的 `tcp-main` 使用 `Configured` 识别，启用的 `binding-socks5` 引用 `protocol-socks5`。这个入口没有指定候选 ID，`ProfileBuilder` 会选用唯一的候选。 [默认配置](../../Include/Prism/Application/Configuration/Prism.json) · [候选选择](../../Src/Prism/Application/Composition/Recognition/ProfileBuilder.cpp)
@@ -142,6 +144,8 @@ TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存�
 
 配置了 UDP 或 QUIC 入口时，`Boundary::DatagramListener` 从 UDP socket 收包，`DatagramClassifier` 做入口分类，`DatagramDispatch` 将包转给相应处理者。应用将当前代次的 `DatagramSelect` 交给 dispatcher，供新接入选择使用。已经建立的 QUIC 连接由连接表定位。 [启动数据报入口](../../Src/Prism/Application/Startup/Prep/BoundServices.hpp) · [分发顺序](../../Src/Prism/Network/Packet/Dispatch.cpp)
 
+TCP 会话在入站准入结束时报告认证结果。QUIC Registry 在接纳新连接时把源地址守卫的观察回调交给协议 owner，Hysteria2 和 TUIC 在完成传输握手后报告凭据校验结果。多包 Initial 重组条目保留原始 UDP 对端和准入租约，连接接纳后由关闭 owner 保留租约至排空。 [源 IP 守卫](../../Include/Prism/Infra/Support/IngressGuard.hpp)
+
 | 类型 | 对应的职责 |
 | --- | --- |
 | [`DatagramSelect`](../../Include/Prism/Contracts/Packet/Select.hpp) | 将同一运行代次的原生 UDP 绑定和 QUIC 绑定作为一次选择交给入口。 |
@@ -153,6 +157,10 @@ TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存�
 ## 管理、重载与关闭
 
 管理入口由 [`Operations::Controller`](../../Include/Prism/Application/Admin/Controller.hpp) 持有独立管理线程、`HttpServer` 和 `Router`。`HttpServer` 管理 HTTP listener 与连接，`Router` 将类型化查询或命令交给启动时装入的 handler。实际读取 Runtime 状态、执行配置重载等操作由 `Application` 的 handler 完成。 [HTTP listener](../../Include/Prism/Application/Admin/Http/Server.hpp) · [路由接口](../../Include/Prism/Application/Admin/Http/Router.hpp) · [Application 装入的 handler](../../Src/Prism/Application/Commands/Startup.hpp)
+
+管理服务启动和配置发布时，[管理查询](../../Src/Prism/Application/Commands/Query/Admin.cpp) 为当前代次配置账户、工作线程、协议和端口的索引。[控制线程的历史采样](../../Src/Prism/Runtime/HistoryGather.cpp) 只处理已消费的数值观察，按资源与指标建立有界时间桶。常驻流量计数器使用各精度共用的采样时段，历史只为实际观察到的增量保留资源记录。淘汰时连同对应时段一起移除。延迟按原桶索引采样，归档只存放首尾非空桶间的计数、真实最大值和超范围样本数。批量读取保持请求顺序。参见[查询实现](../../Src/Prism/Application/Commands/Query/Readings.cpp)和[响应编码](../../Src/Prism/Application/Admin/Routes/Json/Readings.cpp)。
+
+[会话](../../Src/Prism/Runtime/Session/Session.cpp) 在移交根租约前解析账户预算。无限制的流仍可选用原生中继。受限流按每次写入授权和结算，数据报按整包授权，未使用的许可随对象释放返还。[账户预算](../../Src/Prism/Account/Policy/TransferBudget.cpp) 负责跨线程的信用和限速，持久账本在[存储执行域](../../Src/Prism/Application/Storage/Store/SqliteUsage.cpp)上读写。流量观察和额度授权独立，统计队列丢失不会增加账户信用。
 
 管理操作列表按 ID 降序分页。查询在控制 executor 上按写入顺序遍历一次保留事件，记录每个操作最后一个事件的位置和最近一次受理的时间，只为请求页构造拥有数据的快照。整个读取同步完成，事件引用在返回前结束借用。操作状态按写入顺序更新，时间戳可以重复或倒退。 [操作查询](../../Src/Prism/Application/Commands/Query/Admin.cpp) · [事件环借用约定](../../Include/Prism/Telemetry/Statistics/EventRing.hpp)
 
@@ -168,6 +176,12 @@ TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存�
 | [`AccountLease`](../../Include/Prism/Account/Auth/Lease.hpp) | 某个账户的活动准入凭据。协议认证后移交给数据面，使用结束后归还。 |
 
 进程级关闭从 `ShutdownRuntime()` 开始，协调入口、协议绑定、worker 和管理服务。单条 TCP 会话的关闭从 `Session::Run()` 返回前的收尾代码开始，具体 I/O 退出再沿 `ActTrans` 或协议 owner 追。 [进程停机](../../Src/Prism/Application/Shutdown/Shutdown.hpp) · [会话关闭](../../Src/Prism/Runtime/Session/Session.cpp) · [所有权与异步生命周期](../Standards/Ownership.md)
+
+### 按连接和执行线程回收资源
+
+[H2Mux 读循环](../../Src/Prism/Protocols/Multiplex/H2Mux/Server.cpp) 记录连接终态。[根会话](../../Src/Prism/Protocols/Multiplex/RootLife.cpp) 等待实际退休后再交付本次运行结果。[关闭存储](../../Src/Prism/Infra/Executor/CloseStore.cpp) 查询失败保活对象时只读退休标记，实际释放由[应用状态](../../Src/Prism/Application/Startup/State.cpp)发起。
+
+[内存维护](../../Src/Prism/Application/Shutdown/Shutdown.hpp) 在控制线程按预算回收空闲字节段，并由各 [worker](../../Src/Prism/Runtime/Worker.cpp) 归还本地中继缓存和空闲 PMR 池。[Windows 分配器](../../Src/Prism/Application/FastAllocator.cpp) 在原分配线程合并远端归还，8 KiB 页全部空闲后可以撤销提交。Windows 可执行程序的[清单](../../Src/Prism/Application/Prism.manifest)为支持分段堆的系统启用此选项。
 
 ## 从重构前的名字找实现
 

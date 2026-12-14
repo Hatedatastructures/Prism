@@ -306,22 +306,8 @@ namespace Prism::Network::Dns::Detail
                 auto Addresses = FilterIps(Rule->Addresses);
                 if (Addresses.empty())
                 {
-                    const bool HasBlockedAddress = std::any_of(Rule->Addresses.begin(), Rule->Addresses.end(),
-                        [this](const auto& Address) { return Rules_.IsBlacklisted(Address); });
-                    const bool DisabledIpv6Only = Config_.DisableIpv6 && !Rule->Addresses.empty() &&
-                        std::all_of(Rule->Addresses.begin(), Rule->Addresses.end(),
-                            [](const auto& Address) { return Address.is_v6(); });
-                    auto Code = Prism::Fault::Code::UnsupportedAddress;
-                    if (HasBlockedAddress)
-                    {
-                        Code = Prism::Fault::Code::Blocked;
-                    }
-                    else if (DisabledIpv6Only)
-                    {
-                        Code = Prism::Fault::Code::Ipv6Disabled;
-                    }
                     return std::expected<AddrList, Prism::Fault::Failure>{
-                        std::unexpected(Prism::Fault::Failure{Code, {}})};
+                        std::unexpected(ClassifyEmptyFilterFailure(Rule->Addresses))};
                 }
                 CacheResults_.StorePositive(Name, Addresses, DefaultTtl());
                 return CacheResults_.MakeAddressList(Addresses);
@@ -618,6 +604,13 @@ namespace Prism::Network::Dns::Detail
             {
                 return std::unexpected(Result.Error);
             }
+            if (Result.Error.Succeeded() && !Result.Response.Ips.Empty())
+            {
+                const auto FilteredFailure =
+                    ClassifyEmptyFilterFailure(Result.Response.Ips, Prism::Fault::Code::DnsFailed);
+                CacheResults_.StoreNegative(Name, FilteredFailure);
+                return std::unexpected(FilteredFailure);
+            }
             CacheResults_.StoreNegative(Name, Result.Error);
             if (Result.Error.Failed())
             {
@@ -636,14 +629,106 @@ namespace Prism::Network::Dns::Detail
             -> Net::awaitable<QueryResult>
         {
             using Net::experimental::awaitable_operators::operator&&;
+            using Net::experimental::awaitable_operators::operator||;
 
             if (Config_.DisableIpv6)
             {
                 co_return co_await QueryOne(Name, QType::A);
             }
-            auto [Primary, Secondary] = co_await (QueryOne(Name, QType::A) && QueryOne(Name, QType::Aaaa));
+            // RFC 8305 50ms Happy Eyeballs：任一地址族先获得有效地址后，
+            // 至多再等待另一地址族 50ms，避免 IPv6/IPv4 黑洞阻塞建连数秒。
+            constexpr auto ResolutionDelay = std::chrono::milliseconds(50);
+            const auto Executor = co_await Net::this_coro::executor;
+            Net::steady_timer CancelA(Executor, Net::steady_timer::time_point::max());
+            Net::steady_timer CancelAaaa(Executor, Net::steady_timer::time_point::max());
+            bool TriggerA = false;
+            bool TriggerAaaa = false;
+            bool DoneA = false;
+            bool DoneAaaa = false;
+            bool GraceArmed = false;
+            QueryResult PrimaryResult;
+            QueryResult SecondaryResult;
+            struct DualFamilyRace final
+            {
+                ResolverState& Owner;
+                const std::string& Name;
+                std::chrono::milliseconds ResolutionDelay;
+                Net::steady_timer& CancelA;
+                Net::steady_timer& CancelAaaa;
+                bool& TriggerA;
+                bool& TriggerAaaa;
+                bool& DoneA;
+                bool& DoneAaaa;
+                bool& GraceArmed;
+                QueryResult& PrimaryResult;
+                QueryResult& SecondaryResult;
+
+                static auto WaitGrace(Net::steady_timer& Timer, const bool& Triggered)
+                    -> Net::awaitable<void>
+                {
+                    while (!Triggered)
+                    {
+                        boost::system::error_code Error;
+                        co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
+                        if (!!(co_await Net::this_coro::cancellation_state).cancelled())
+                        {
+                            co_return;
+                        }
+                    }
+                    boost::system::error_code GraceError;
+                    co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, GraceError));
+                }
+
+                auto RunA()
+                    -> Net::awaitable<void>
+                {
+                    auto Outcome = co_await (Owner.QueryOne(Name, QType::A) || WaitGrace(CancelA, TriggerA));
+                    DoneA = true;
+                    if (Outcome.index() == 0U)
+                    {
+                        PrimaryResult = std::move(std::get<0>(Outcome));
+                        if (PrimaryResult.Error.Succeeded() && Owner.HasAllowedIp(PrimaryResult.Response.Ips) &&
+                            !DoneAaaa && !GraceArmed)
+                        {
+                            GraceArmed = true;
+                            TriggerAaaa = true;
+                            CancelAaaa.expires_after(ResolutionDelay);
+                        }
+                    }
+                    if (DoneAaaa)
+                    {
+                        CancelAaaa.cancel();
+                    }
+                }
+
+                auto RunAaaa()
+                    -> Net::awaitable<void>
+                {
+                    auto Outcome =
+                        co_await (Owner.QueryOne(Name, QType::Aaaa) || WaitGrace(CancelAaaa, TriggerAaaa));
+                    DoneAaaa = true;
+                    if (Outcome.index() == 0U)
+                    {
+                        SecondaryResult = std::move(std::get<0>(Outcome));
+                        if (SecondaryResult.Error.Succeeded() &&
+                            Owner.HasAllowedIp(SecondaryResult.Response.Ips) && !DoneA && !GraceArmed)
+                        {
+                            GraceArmed = true;
+                            TriggerA = true;
+                            CancelA.expires_after(ResolutionDelay);
+                        }
+                    }
+                    if (DoneA)
+                    {
+                        CancelA.cancel();
+                    }
+                }
+            };
+            DualFamilyRace Race{*this, Name, ResolutionDelay, CancelA, CancelAaaa, TriggerA, TriggerAaaa,
+                DoneA, DoneAaaa, GraceArmed, PrimaryResult, SecondaryResult};
+            co_await (Race.RunA() && Race.RunAaaa());
             co_return Detail::MergeFamilies(
-                Detail::FamilyMergeRequest{std::move(Primary), std::move(Secondary), Pool_});
+                Detail::FamilyMergeRequest{std::move(PrimaryResult), std::move(SecondaryResult), Pool_});
         }
 
         /**
@@ -707,6 +792,41 @@ namespace Prism::Network::Dns::Detail
          * @return 过滤后列表
          */
         template <class AddressRange>
+        [[nodiscard]] auto ClassifyEmptyFilterFailure(const AddressRange& Addresses,
+            const Prism::Fault::Code Fallback = Prism::Fault::Code::UnsupportedAddress) const
+            -> Prism::Fault::Failure
+        {
+            const bool HasBlockedAddress = std::any_of(Addresses.begin(), Addresses.end(),
+                [this](const auto& Address) { return Rules_.IsBlacklisted(Address); });
+            const bool DisabledIpv6Only = Config_.DisableIpv6 && (Addresses.begin() != Addresses.end()) &&
+                std::all_of(Addresses.begin(), Addresses.end(),
+                    [](const auto& Address) { return Address.is_v6(); });
+            if (HasBlockedAddress)
+            {
+                return Prism::Fault::Failure{Prism::Fault::Code::Blocked, {}};
+            }
+            if (DisabledIpv6Only)
+            {
+                return Prism::Fault::Failure{Prism::Fault::Code::Ipv6Disabled, {}};
+            }
+            return Prism::Fault::Failure{Fallback, {}};
+        }
+
+        template <class AddressRange>
+        [[nodiscard]] auto HasAllowedIp(const AddressRange& Addresses) const noexcept
+            -> bool
+        {
+            for (const auto& Address : Addresses)
+            {
+                if (!Rules_.IsBlacklisted(Address) && !(Config_.DisableIpv6 && Address.is_v6()))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        template <class AddressRange>
         [[nodiscard]] auto FilterIps(const AddressRange& Addresses) const
             -> std::vector<Net::ip::address>
         {
@@ -727,7 +847,7 @@ namespace Prism::Network::Dns::Detail
         RulesEngine Rules_;                                               ///< 规则引擎（地址/CNAME/黑名单）
         Net::any_io_executor Serial_;                                     ///< 查询、缓存与维护的单一执行序列
         std::shared_ptr<ResolverSharedState> State_;                      ///< 查询资源与维护协程共享状态
-        Memory::BytePool Pool_{Memory::BytePoolOptions{.BlockCount = 4}}; ///< 合并与OS回退地址列表的冷池
+        Memory::BytePool Pool_{Memory::BytePoolOptions{.BlockCount = 128}}; ///< 合并与OS回退地址列表的冷池
         std::atomic<std::uint64_t> Hits_{0};                              ///< 缓存命中计数
         CacheResult CacheResults_; ///< 缓存与独占 typed 返回值转换 owner。
         MaintOwner<ResolverSharedState> Maintenance_;

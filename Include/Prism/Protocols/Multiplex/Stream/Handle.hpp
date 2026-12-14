@@ -118,24 +118,12 @@ namespace Prism::Mux
         }
 
         /**
-         * @brief 请求写方向半关闭并尽力发送 FIN。
-         * @return 等待发送尝试结束；不保证对端收到 FIN。
+         * @brief 请求写方向半关闭并发送 FIN。
+         * @return 等待发送结束并返回协议错误码；成功或已发送返回空错误。
+         * @details 并发调用共享在途 FIN 结果，避免重复发帧。
          */
         auto Shutdown()
-            -> Net::awaitable<void>
-        {
-            co_await Net::dispatch(Ex_, Net::use_awaitable);
-            if (FinSent_)
-            {
-                co_return;
-            }
-            FinSent_ = true;
-            if (Session_)
-            {
-                co_await Session_->SendFin(Id_);
-            }
-            co_return;
-        }
+            -> Net::awaitable<ProtocolEc>;
 
         /**
          * @brief 关闭本地句柄并从流表移除。
@@ -538,8 +526,26 @@ namespace Prism::Mux
         std::optional<Prism::Fault::Failure> PeerFailure_;
         /** @brief 是否已本地关闭或收到对端 RST。 */
         bool Closed_{false};
-        /** @brief 本端是否已请求发送 FIN。 */
+        /** @brief 协调并发 Shutdown() 等待同一在途 FIN 发送结果的状态。 */
+        struct FinWaitState final
+        {
+            /** @brief 唤醒等待在途 FIN 完成的广播定时器。 */
+            Net::steady_timer Signal;
+            /** @brief 在途 FIN 发送是否已完成并写入结果。 */
+            bool Done{false};
+            /** @brief 在途 FIN 发送完成时的协议错误码。 */
+            ProtocolEc Result{};
+
+            explicit FinWaitState(const Net::any_io_executor& Executor)
+                : Signal(Executor, Net::steady_timer::time_point::max())
+            {
+            }
+        };
+
+        /** @brief 本端是否已成功发送 FIN。 */
         bool FinSent_{false};
+        /** @brief 当前在途 FIN 发送的等待广播状态。 */
+        std::shared_ptr<FinWaitState> FinWait_;
         /** @brief 当前读取使用的一次性取消标志。 */
         bool Canceled_{false};
         /** @brief 无挂起读取时保留给下一次空读的取消标志。 */

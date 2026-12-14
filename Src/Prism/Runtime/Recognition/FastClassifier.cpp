@@ -25,14 +25,13 @@ namespace Prism::Recognition
     namespace
     {
         /** @brief 按小端字面量拼装 4 字节前缀。 */
-        [[nodiscard]] constexpr auto Pack4(const char C0, const char C1, const char C2,
-            const char C3) noexcept
+        [[nodiscard]] constexpr auto Pack4(const char (&Tag)[5]) noexcept
             -> std::uint32_t
         {
-            return static_cast<std::uint32_t>(static_cast<unsigned char>(C0)) |
-                (static_cast<std::uint32_t>(static_cast<unsigned char>(C1)) << 8U) |
-                (static_cast<std::uint32_t>(static_cast<unsigned char>(C2)) << 16U) |
-                (static_cast<std::uint32_t>(static_cast<unsigned char>(C3)) << 24U);
+            return static_cast<std::uint32_t>(static_cast<unsigned char>(Tag[0])) |
+                (static_cast<std::uint32_t>(static_cast<unsigned char>(Tag[1])) << 8U) |
+                (static_cast<std::uint32_t>(static_cast<unsigned char>(Tag[2])) << 16U) |
+                (static_cast<std::uint32_t>(static_cast<unsigned char>(Tag[3])) << 24U);
         }
 
         /** @brief 按小端读取 4 字节无符号整数。 */
@@ -280,24 +279,24 @@ namespace Prism::Recognition
             const auto Word = LoadU32Le(Data.data());
             switch (Word)
             {
-            case Pack4('G', 'E', 'T', ' '):
-            case Pack4('P', 'U', 'T', ' '):
+            case Pack4("GET "):
+            case Pack4("PUT "):
                 return MatchState::Structural;
-            case Pack4('P', 'O', 'S', 'T'):
+            case Pack4("POST"):
                 return MatchesMethodPrefix(Data, "POST ");
-            case Pack4('H', 'E', 'A', 'D'):
+            case Pack4("HEAD"):
                 return MatchesMethodPrefix(Data, "HEAD ");
-            case Pack4('C', 'O', 'N', 'N'):
+            case Pack4("CONN"):
                 return MatchesMethodPrefix(Data, "CONNECT ");
-            case Pack4('D', 'E', 'L', 'E'):
+            case Pack4("DELE"):
                 return MatchesMethodPrefix(Data, "DELETE ");
-            case Pack4('O', 'P', 'T', 'I'):
+            case Pack4("OPTI"):
                 return MatchesMethodPrefix(Data, "OPTIONS ");
-            case Pack4('T', 'R', 'A', 'C'):
+            case Pack4("TRAC"):
                 return MatchesMethodPrefix(Data, "TRACE ");
-            case Pack4('P', 'A', 'T', 'C'):
+            case Pack4("PATC"):
                 return MatchesMethodPrefix(Data, "PATCH ");
-            case Pack4('P', 'R', 'I', ' '):
+            case Pack4("PRI "):
                 return MatchesMethodPrefix(Data, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
             default:
                 return MatchState::Rejected;
@@ -536,6 +535,289 @@ namespace Prism::Recognition
         const std::span<const std::byte> Data) const noexcept
         -> FastVerdict
     {
+        FastClassifyState EphemeralState;
+        return ClassifySync(ProfileRef, Data, EphemeralState);
+    }
+
+    auto FastClassifier::TryRouteTlsHello(ClassifyStage& Stage) const noexcept
+        -> bool
+    {
+        const auto MaxProbe = Stage.ProfileRef.Budget().MaxProbeBytes;
+        const auto RawBytes = std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(Stage.Data.data()), Stage.Data.size());
+        const auto HelloStatus = ParseClientHelloView(RawBytes, Stage.Verdict.ClientHello);
+        if (HelloStatus == Error::None)
+        {
+            Stage.Verdict.HasClientHello = true;
+            if (!HasRoutes_)
+                return true;
+            const auto Routed = Stage.ProfileRef.LookupRoute(Stage.Verdict.ClientHello.ServerName);
+            if (!Routed)
+                return true;
+            const auto RoutedId = static_cast<std::size_t>(*Routed);
+            if (RoutedId >= SlotById_.size() || SlotById_[RoutedId] >= 64U)
+            {
+                Stage.Verdict.Decision = FastDecision::NoMatch;
+                return false;
+            }
+            Stage.ActiveMask &= (std::uint64_t{1} << SlotById_[RoutedId]);
+            if (Stage.ActiveMask == 0U)
+            {
+                Stage.Verdict.Decision = FastDecision::NoMatch;
+                return false;
+            }
+            return true;
+        }
+        if (HelloStatus == Error::NeedMore)
+        {
+            if (!HasRoutes_)
+                return true;
+            if (Stage.Data.size() >= MaxProbe)
+            {
+                Stage.Verdict.Decision = FastDecision::BudgetExceeded;
+                return false;
+            }
+            Stage.Verdict.Decision = FastDecision::NeedMore;
+            Stage.Verdict.RequiredBytes = (std::min)(MaxProbe,
+                (std::max)(Stage.Data.size() + 1U, Stage.Verdict.ClientHello.RequiredBytes));
+            return false;
+        }
+        if (Stage.Data.size() >= TlsRecordHeaderSize && RawBytes[1] == 0x03U)
+        {
+            Stage.Verdict.Decision = FastDecision::FallbackToAsync;
+            return false;
+        }
+        return true;
+    }
+
+    auto FastClassifier::InspectActiveCandidates(ClassifyStage& Stage,
+        const ProbeSnapshot& Snapshot) const noexcept
+        -> void
+    {
+        const auto Specs = Stage.ProfileRef.CandidateSpecs();
+        std::uint64_t InspectMask = Stage.ActiveMask;
+        if (MinOpaqueBytes_ > 0U && Stage.Data.size() < MinOpaqueBytes_)
+        {
+            if ((InspectMask & OpaqueSlotMask_) != 0U)
+            {
+                ++Stage.NeedMoreCount;
+                Stage.MinNeedBytes = MinOpaqueBytes_;
+                InspectMask &= ~OpaqueSlotMask_;
+            }
+        }
+        while (InspectMask != 0U)
+        {
+            const auto Slot = static_cast<std::size_t>(std::countr_zero(InspectMask));
+            InspectMask &= (InspectMask - 1U);
+            if ((FlagsBySlot_[Slot] & FlagOpaque) != 0U && Stage.Data.size() < MinBytesBySlot_[Slot])
+            {
+                ++Stage.NeedMoreCount;
+                const auto Needed = static_cast<std::size_t>(MinBytesBySlot_[Slot]);
+                if (Stage.MinNeedBytes == 0U || Needed < Stage.MinNeedBytes)
+                    Stage.MinNeedBytes = Needed;
+                continue;
+            }
+            const auto& Spec = Specs[Slot];
+            const auto Match = Spec.Inspect(Snapshot);
+            if (Match == MatchState::Rejected)
+            {
+                Stage.State.RejectedMask |= (std::uint64_t{1} << Slot);
+                continue;
+            }
+            if (Match == MatchState::NeedMore)
+            {
+                ++Stage.NeedMoreCount;
+                auto Boundary = static_cast<std::size_t>(MinBytesBySlot_[Slot]);
+                if (Stage.Data.size() >= Boundary && Spec.NextBoundary)
+                    Boundary = Spec.NextBoundary(Snapshot);
+                if (Boundary <= Stage.Data.size())
+                    Boundary = Stage.Data.size() + 1U;
+                if (Stage.MinNeedBytes == 0U || Boundary < Stage.MinNeedBytes)
+                    Stage.MinNeedBytes = Boundary;
+                continue;
+            }
+            Stage.StructuralMask |= (std::uint64_t{1} << Slot);
+            ++Stage.StructuralCount;
+        }
+    }
+
+    namespace
+    {
+        struct PrepareSelectionInput final
+        {
+            std::span<const StackAcceptedMeta> Accepted;
+            std::span<PreparedPayloadSlot> Payloads;
+            bool PrepareNeedMore{false};
+            std::size_t PrepareRequired{0U};
+            std::size_t NeedMoreCount{0U};
+            std::size_t MinNeedBytes{0U};
+            std::size_t DataSize{0U};
+            std::size_t MaxProbe{0U};
+        };
+
+        auto FinalizePreparedVerdict(const PrepareSelectionInput& Input, FastVerdict& Verdict) noexcept
+            -> void
+        {
+            if (Input.PrepareNeedMore)
+            {
+                if (Input.DataSize >= Input.MaxProbe)
+                {
+                    Verdict.Decision = FastDecision::BudgetExceeded;
+                    return;
+                }
+                Verdict.Decision = FastDecision::NeedMore;
+                Verdict.RequiredBytes = (std::min)(Input.MaxProbe, Input.PrepareRequired);
+                return;
+            }
+            if (Input.Accepted.empty())
+            {
+                if (Input.NeedMoreCount > 0U)
+                {
+                    if (Input.DataSize >= Input.MaxProbe)
+                    {
+                        Verdict.Decision = FastDecision::BudgetExceeded;
+                        return;
+                    }
+                    Verdict.Decision = FastDecision::NeedMore;
+                    Verdict.RequiredBytes =
+                        (std::min)(Input.MaxProbe, (std::max)(Input.DataSize + 1U, Input.MinNeedBytes));
+                    return;
+                }
+                Verdict.Decision = FastDecision::NoMatch;
+                return;
+            }
+            bool Ambiguous = false;
+            const auto* Winner = SelectWinnerStack(Input.Accepted.data(), Input.Accepted.size(), Ambiguous);
+            if (Ambiguous)
+            {
+                Verdict.Decision = FastDecision::Ambiguous;
+                return;
+            }
+            if (Winner != nullptr)
+            {
+                Verdict.Decision = FastDecision::Accepted;
+                Verdict.Winner = Winner->Id;
+                if (Winner->StateIndex >= 0)
+                {
+                    auto& Slot = Input.Payloads[static_cast<std::size_t>(Winner->StateIndex)];
+                    Verdict.PreparedState = std::move(Slot.PreparedState);
+                    Verdict.PreparedIngress = std::move(Slot.PreparedIngress);
+                }
+                return;
+            }
+            Verdict.Decision = FastDecision::NoMatch;
+        }
+    } // namespace
+
+    auto FastClassifier::PrepareAndSelectWinner(ClassifyStage& Stage,
+        const ProbeSnapshot& Snapshot) const noexcept
+        -> void
+    {
+        const auto Specs = Stage.ProfileRef.CandidateSpecs();
+        const auto MaxProbe = Stage.ProfileRef.Budget().MaxProbeBytes;
+        const auto MaxCrypto = Stage.ProfileRef.Budget().MaxCryptoTrials;
+        StackAcceptedMeta Accepted[64];
+        std::size_t AcceptedCount = 0;
+        PreparedPayloadSlot Payloads[4];
+        std::size_t PayloadCount = 0;
+        bool PrepareNeedMore = false;
+        std::size_t PrepareRequired = Stage.Data.size() + 1U;
+        bool HasNonStructuralWinner = false;
+        std::int32_t BestNonStructuralPriority = 0;
+        std::uint64_t Mask = Stage.StructuralMask;
+        while (Mask != 0U)
+        {
+            const auto Slot = static_cast<std::size_t>(std::countr_zero(Mask));
+            Mask &= (Mask - 1U);
+            const auto Priority = PriorityBySlot_[Slot];
+            if (HasNonStructuralWinner && Priority < BestNonStructuralPriority)
+                continue;
+            const auto Id = OrderedIds_[Slot];
+            const auto Flags = FlagsBySlot_[Slot];
+            if ((Flags & FlagHasPrepare) == 0U || (Flags & FlagInspectSatisfiesPrepare) != 0U)
+            {
+                Accepted[AcceptedCount++] = StackAcceptedMeta{Id, Priority, Flags, -1};
+                if (!IsStructuralOnlyCleartextFlags(Flags) &&
+                    (!HasNonStructuralWinner || Priority > BestNonStructuralPriority))
+                {
+                    HasNonStructuralWinner = true;
+                    BestNonStructuralPriority = Priority;
+                }
+                continue;
+            }
+            if ((Flags & FlagHasSyncPrepare) == 0U)
+            {
+                Stage.Verdict.Decision = FastDecision::FallbackToAsync;
+                return;
+            }
+            const bool IsOpaque = (Flags & FlagOpaque) != 0U;
+            if (IsOpaque)
+            {
+                if (static_cast<std::size_t>(Stage.State.CumulativeCryptoTrials) >= MaxCrypto)
+                {
+                    Stage.Verdict.Decision = FastDecision::BudgetExceeded;
+                    return;
+                }
+                ++Stage.State.CumulativeCryptoTrials;
+                ++Stage.Verdict.CryptoTrials;
+            }
+            PrepareContext Context;
+            Context.Candidate = Id;
+            Context.Snapshot = Snapshot;
+            Context.Budget = Stage.ProfileRef.Budget();
+            auto Prepared = Specs[Slot].SyncPrepare(Context);
+            if (Prepared.NeedMore && !Prepared.Polluted)
+            {
+                if (IsOpaque && Stage.Verdict.CryptoTrials > 0U)
+                {
+                    --Stage.Verdict.CryptoTrials;
+                    if (Stage.State.CumulativeCryptoTrials > 0U)
+                        --Stage.State.CumulativeCryptoTrials;
+                }
+                PrepareNeedMore = true;
+                if (Prepared.RequiredBytes && *Prepared.RequiredBytes > PrepareRequired)
+                    PrepareRequired = *Prepared.RequiredBytes;
+                break;
+            }
+            if (Prepared.Polluted)
+            {
+                Stage.Verdict.Decision = FastDecision::FallbackToAsync;
+                return;
+            }
+            if (Prepared.Status == RecognitionStatus::Accepted)
+            {
+                std::int8_t StateIndex = -1;
+                if ((Prepared.PreparedState || Prepared.PreparedIngress) && PayloadCount < 4U)
+                {
+                    StateIndex = static_cast<std::int8_t>(PayloadCount);
+                    Payloads[PayloadCount].PreparedState = std::move(Prepared.PreparedState);
+                    Payloads[PayloadCount].PreparedIngress = std::move(Prepared.PreparedIngress);
+                    ++PayloadCount;
+                }
+                Accepted[AcceptedCount++] = StackAcceptedMeta{Id, Priority, Flags, StateIndex};
+                if (!IsStructuralOnlyCleartextFlags(Flags) &&
+                    (!HasNonStructuralWinner || Priority > BestNonStructuralPriority))
+                {
+                    HasNonStructuralWinner = true;
+                    BestNonStructuralPriority = Priority;
+                }
+            }
+            else
+            {
+                Stage.State.RejectedMask |= (std::uint64_t{1} << Slot);
+            }
+        }
+        FinalizePreparedVerdict(
+            PrepareSelectionInput{std::span<const StackAcceptedMeta>(Accepted, AcceptedCount), Payloads,
+                PrepareNeedMore, PrepareRequired, Stage.NeedMoreCount, Stage.MinNeedBytes, Stage.Data.size(),
+                MaxProbe},
+            Stage.Verdict);
+    }
+
+    auto FastClassifier::ClassifySync(const Profile& ProfileRef,
+        const std::span<const std::byte> Data, FastClassifyState& State) const noexcept
+        -> FastVerdict
+    {
         FastVerdict Verdict;
         if (!Compiled_ || Data.empty())
         {
@@ -548,135 +830,22 @@ namespace Prism::Recognition
             Verdict.Decision = FastDecision::FallbackToAsync;
             return Verdict;
         }
-
         const auto FirstByte = std::to_integer<std::uint8_t>(Data.front());
-        std::uint64_t ActiveMask = FirstByteSlotMask_[FirstByte];
-        if (ActiveMask == 0U)
+        ClassifyStage Stage{ProfileRef, Data, State, Verdict,
+            FirstByteSlotMask_[FirstByte] & ~State.RejectedMask};
+        if (Stage.ActiveMask == 0U)
         {
             Verdict.Decision = FastDecision::NoMatch;
             return Verdict;
         }
-
-        const auto Specs = ProfileRef.CandidateSpecs();
-        const auto MaxProbe = ProfileRef.Budget().MaxProbeBytes;
-        const auto MaxCrypto = ProfileRef.Budget().MaxCryptoTrials;
-
-        // Tier 2: 首字节为 0x16 且存在激活的 TLS 候选时，单遍零拷贝解析 ClientHello 与 O(1) SNI 路由。
-        if (FirstByte == 0x16U && (ActiveMask & TlsSlotMask_) != 0U)
-        {
-            const auto RawBytes = std::span<const std::uint8_t>(
-                reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size());
-            const auto HelloStatus = ParseClientHelloView(RawBytes, Verdict.ClientHello);
-            if (HelloStatus == Error::None)
-            {
-                Verdict.HasClientHello = true;
-                if (HasRoutes_)
-                {
-                    const auto Routed = ProfileRef.LookupRoute(Verdict.ClientHello.ServerName);
-                    if (Routed)
-                    {
-                        const auto RoutedId = static_cast<std::size_t>(*Routed);
-                        if (RoutedId >= SlotById_.size() || SlotById_[RoutedId] >= 64U)
-                        {
-                            Verdict.Decision = FastDecision::NoMatch;
-                            return Verdict;
-                        }
-                        ActiveMask &= (std::uint64_t{1} << SlotById_[RoutedId]);
-                        if (ActiveMask == 0U)
-                        {
-                            Verdict.Decision = FastDecision::NoMatch;
-                            return Verdict;
-                        }
-                    }
-                }
-            }
-            else if (HelloStatus == Error::NeedMore)
-            {
-                if (HasRoutes_)
-                {
-                    if (Data.size() >= MaxProbe)
-                    {
-                        Verdict.Decision = FastDecision::BudgetExceeded;
-                        return Verdict;
-                    }
-                    Verdict.Decision = FastDecision::NeedMore;
-                    Verdict.RequiredBytes =
-                        (std::min)(MaxProbe, (std::max)(Data.size() + 1U, Verdict.ClientHello.RequiredBytes));
-                    return Verdict;
-                }
-            }
-            else if (Data.size() >= TlsRecordHeaderSize && RawBytes[1] == 0x03U)
-            {
-                Verdict.Decision = FastDecision::FallbackToAsync;
-                return Verdict;
-            }
-        }
-
+        if (FirstByte == 0x16U && (Stage.ActiveMask & TlsSlotMask_) != 0U && !TryRouteTlsHello(Stage))
+            return Verdict;
         const auto Snapshot = ProbeSnapshot::FromBorrowed(Data);
-        std::size_t NeedMoreCount = 0;
-        std::size_t MinNeedBytes = 0;
-
-        // 短包快速屏蔽：Data.size() 小于全部不透明候选最小长度时，单条位运算排除所有不透明候选。
-        std::uint64_t InspectMask = ActiveMask;
-        if (MinOpaqueBytes_ > 0U && Data.size() < MinOpaqueBytes_)
+        InspectActiveCandidates(Stage, Snapshot);
+        if (Stage.StructuralCount == 0U)
         {
-            const auto SkippedOpaque = InspectMask & OpaqueSlotMask_;
-            if (SkippedOpaque != 0U)
-            {
-                ++NeedMoreCount;
-                MinNeedBytes = MinOpaqueBytes_;
-                InspectMask &= ~OpaqueSlotMask_;
-            }
-        }
-
-        std::uint64_t StructuralMask = 0;
-        std::size_t StructuralCount = 0;
-        while (InspectMask != 0U)
-        {
-            const auto Slot = static_cast<std::size_t>(std::countr_zero(InspectMask));
-            InspectMask &= (InspectMask - 1U);
-            const auto Flags = FlagsBySlot_[Slot];
-            if ((Flags & FlagOpaque) != 0U && Data.size() < MinBytesBySlot_[Slot])
-            {
-                ++NeedMoreCount;
-                const auto Needed = static_cast<std::size_t>(MinBytesBySlot_[Slot]);
-                if (MinNeedBytes == 0U || Needed < MinNeedBytes)
-                {
-                    MinNeedBytes = Needed;
-                }
-                continue;
-            }
-            const auto& Spec = Specs[Slot];
-            const auto State = Spec.Inspect(Snapshot);
-            if (State == MatchState::Rejected)
-            {
-                continue;
-            }
-            if (State == MatchState::NeedMore)
-            {
-                ++NeedMoreCount;
-                auto Boundary = static_cast<std::size_t>(MinBytesBySlot_[Slot]);
-                if (Data.size() >= Boundary && Spec.NextBoundary)
-                {
-                    Boundary = Spec.NextBoundary(Snapshot);
-                }
-                if (Boundary <= Data.size())
-                {
-                    Boundary = Data.size() + 1U;
-                }
-                if (MinNeedBytes == 0U || Boundary < MinNeedBytes)
-                {
-                    MinNeedBytes = Boundary;
-                }
-                continue;
-            }
-            StructuralMask |= (std::uint64_t{1} << Slot);
-            ++StructuralCount;
-        }
-
-        if (StructuralCount == 0U)
-        {
-            if (NeedMoreCount > 0U)
+            const auto MaxProbe = ProfileRef.Budget().MaxProbeBytes;
+            if (Stage.NeedMoreCount > 0U)
             {
                 if (Data.size() >= MaxProbe)
                 {
@@ -684,155 +853,29 @@ namespace Prism::Recognition
                     return Verdict;
                 }
                 Verdict.Decision = FastDecision::NeedMore;
-                Verdict.RequiredBytes = (std::min)(MaxProbe, (std::max)(Data.size() + 1U, MinNeedBytes));
+                Verdict.RequiredBytes = (std::min)(MaxProbe, (std::max)(Data.size() + 1U, Stage.MinNeedBytes));
                 return Verdict;
             }
             Verdict.Decision = FastDecision::NoMatch;
             return Verdict;
         }
-
-        if (Mode_ == RecognitionMode::Deterministic && StructuralCount != 1U)
+        if (Mode_ == RecognitionMode::Deterministic && Stage.StructuralCount != 1U)
         {
             Verdict.Decision = FastDecision::Ambiguous;
             return Verdict;
         }
-
-        // 单候选零认证快路径：如 SOCKS5 / HTTP / 已按 SNI 唯一路由的 TLS 候选，直接返回！
-        if (StructuralCount == 1U)
+        if (Stage.StructuralCount == 1U)
         {
-            const auto Slot = static_cast<std::size_t>(std::countr_zero(StructuralMask));
+            const auto Slot = static_cast<std::size_t>(std::countr_zero(Stage.StructuralMask));
             const auto Flags = FlagsBySlot_[Slot];
-            const bool HasPrepare = (Flags & FlagHasPrepare) != 0U;
-            const bool InspectSatisfies = (Flags & FlagInspectSatisfiesPrepare) != 0U;
-            if (!HasPrepare || InspectSatisfies)
+            if ((Flags & FlagHasPrepare) == 0U || (Flags & FlagInspectSatisfiesPrepare) != 0U)
             {
                 Verdict.Decision = FastDecision::Accepted;
                 Verdict.Winner = OrderedIds_[Slot];
                 return Verdict;
             }
         }
-
-        StackAcceptedMeta Accepted[64];
-        std::size_t AcceptedCount = 0;
-        PreparedPayloadSlot Payloads[4];
-        std::size_t PayloadCount = 0;
-        bool PrepareNeedMore = false;
-        std::size_t PrepareRequired = Data.size() + 1U;
-
-        while (StructuralMask != 0U)
-        {
-            const auto Slot = static_cast<std::size_t>(std::countr_zero(StructuralMask));
-            StructuralMask &= (StructuralMask - 1U);
-            const auto Id = OrderedIds_[Slot];
-            const auto Flags = FlagsBySlot_[Slot];
-            const bool HasPrepare = (Flags & FlagHasPrepare) != 0U;
-            const bool InspectSatisfies = (Flags & FlagInspectSatisfiesPrepare) != 0U;
-            if (!HasPrepare || InspectSatisfies)
-            {
-                Accepted[AcceptedCount++] = StackAcceptedMeta{Id, PriorityBySlot_[Slot], Flags, -1};
-                continue;
-            }
-            if ((Flags & FlagHasSyncPrepare) == 0U)
-            {
-                Verdict.Decision = FastDecision::FallbackToAsync;
-                return Verdict;
-            }
-            const bool IsOpaque = (Flags & FlagOpaque) != 0U;
-            if (IsOpaque)
-            {
-                if (Verdict.CryptoTrials >= MaxCrypto)
-                {
-                    Verdict.Decision = FastDecision::BudgetExceeded;
-                    return Verdict;
-                }
-                ++Verdict.CryptoTrials;
-            }
-            PrepareContext Context;
-            Context.Candidate = Id;
-            Context.Snapshot = Snapshot;
-            Context.Budget = ProfileRef.Budget();
-            auto Prepared = Specs[Slot].SyncPrepare(Context);
-            if (Prepared.NeedMore && !Prepared.Polluted)
-            {
-                if (IsOpaque && Verdict.CryptoTrials > 0U)
-                {
-                    --Verdict.CryptoTrials;
-                }
-                PrepareNeedMore = true;
-                if (Prepared.RequiredBytes && *Prepared.RequiredBytes > PrepareRequired)
-                {
-                    PrepareRequired = *Prepared.RequiredBytes;
-                }
-                break;
-            }
-            if (Prepared.Polluted)
-            {
-                Verdict.Decision = FastDecision::FallbackToAsync;
-                return Verdict;
-            }
-            if (Prepared.Status == RecognitionStatus::Accepted)
-            {
-                std::int8_t StateIndex = -1;
-                if ((Prepared.PreparedState || Prepared.PreparedIngress) && PayloadCount < 4U)
-                {
-                    StateIndex = static_cast<std::int8_t>(PayloadCount);
-                    Payloads[PayloadCount].PreparedState = std::move(Prepared.PreparedState);
-                    Payloads[PayloadCount].PreparedIngress = std::move(Prepared.PreparedIngress);
-                    ++PayloadCount;
-                }
-                Accepted[AcceptedCount++] = StackAcceptedMeta{Id, PriorityBySlot_[Slot], Flags, StateIndex};
-            }
-        }
-
-        if (PrepareNeedMore)
-        {
-            if (Data.size() >= MaxProbe)
-            {
-                Verdict.Decision = FastDecision::BudgetExceeded;
-                return Verdict;
-            }
-            Verdict.Decision = FastDecision::NeedMore;
-            Verdict.RequiredBytes = (std::min)(MaxProbe, PrepareRequired);
-            return Verdict;
-        }
-
-        if (AcceptedCount == 0U)
-        {
-            if (NeedMoreCount > 0U)
-            {
-                if (Data.size() >= MaxProbe)
-                {
-                    Verdict.Decision = FastDecision::BudgetExceeded;
-                    return Verdict;
-                }
-                Verdict.Decision = FastDecision::NeedMore;
-                Verdict.RequiredBytes = (std::min)(MaxProbe, (std::max)(Data.size() + 1U, MinNeedBytes));
-                return Verdict;
-            }
-            Verdict.Decision = FastDecision::NoMatch;
-            return Verdict;
-        }
-
-        bool Ambiguous = false;
-        const auto* Winner = SelectWinnerStack(Accepted, AcceptedCount, Ambiguous);
-        if (Ambiguous)
-        {
-            Verdict.Decision = FastDecision::Ambiguous;
-            return Verdict;
-        }
-        if (Winner != nullptr)
-        {
-            Verdict.Decision = FastDecision::Accepted;
-            Verdict.Winner = Winner->Id;
-            if (Winner->StateIndex >= 0)
-            {
-                auto& Slot = Payloads[static_cast<std::size_t>(Winner->StateIndex)];
-                Verdict.PreparedState = std::move(Slot.PreparedState);
-                Verdict.PreparedIngress = std::move(Slot.PreparedIngress);
-            }
-            return Verdict;
-        }
-        Verdict.Decision = FastDecision::NoMatch;
+        PrepareAndSelectWinner(Stage, Snapshot);
         return Verdict;
     }
 

@@ -113,12 +113,12 @@ namespace Prism::Memory
         /** @brief 不拥有的上游资源。 */
         ResourcePointer Upstream_;
         /** @brief 当前未释放的请求字节数。 */
-        std::atomic<std::uint64_t> CurrentBytes_{0};
+        alignas(64) std::atomic<std::uint64_t> CurrentBytes_{0};
         /** @brief 已记录的请求字节峰值。 */
         std::atomic<std::uint64_t> PeakBytes_{0};
         /** @brief 成功分配次数。 */
         std::atomic<std::uint64_t> AllocationCount_{0};
         /** @brief 释放次数。 */
-        std::atomic<std::uint64_t> DeallocationCount_{0};
+        alignas(64) std::atomic<std::uint64_t> DeallocationCount_{0};
     };
 } // namespace Prism::Memory

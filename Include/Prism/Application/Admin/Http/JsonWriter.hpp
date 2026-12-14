@@ -1,6 +1,7 @@
 /** @file JsonWriter.hpp @brief 只负责预算内 JSON 文本和精确转义的拥有型 writer。 */
 #pragma once
 #include <Prism/Application/Admin/Http/Limits.hpp>
+#include <Prism/Infra/Memory/Container.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -96,8 +97,8 @@ namespace Prism::Operations::HttpDetail
             -> std::string;
 
     private:
-        /** @brief 已写入的自有文本。 */
-        std::string Value_;
+        /** @brief 已写入的自有 PMR 文本。 */
+        Prism::Memory::String Value_;
         /** @brief 输出字节预算。 */
         std::size_t Limit_;
         /** @brief 是否发生过预算或数字转换失败。 */

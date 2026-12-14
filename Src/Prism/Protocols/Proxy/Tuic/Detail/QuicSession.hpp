@@ -32,9 +32,12 @@ namespace Prism::Tuic
             (void)Retirement_->Enter();
         }
 
-        /** @brief 装配单连接准入、TLS exporter 与流和包回调。 */
-        auto Build()
-            -> void
+        /**
+         * @brief 装配单连接准入、TLS exporter 与流和包回调。
+         * @return 成功无值；准入创建失败时归还本连接退休预约并返回提供者失败，不关闭所属协议绑定。
+         */
+        [[nodiscard]] auto Build()
+            -> std::expected<void, Prism::Contract::ProviderFailure>
         {
             using Exporter = Prism::Quic::ServerOptions::KeyingMaterialExporter;
             using HandlerResult = std::expected<void, Prism::Fault::Failure>;
@@ -59,6 +62,7 @@ namespace Prism::Tuic
             Admission.AuthenticatorOwner = Prepared_->Services.Authentication.Authenticator;
             Admission.MaxPendingBidiStreams = Config.MaxStreams;
             Admission.Metadata = Metadata();
+            Admission.OnAuthentication = TakeAuthenticationObserver();
             if (Prepared_->Input.Generation)
                 Admission.Metadata.TaskIdentity.Generation = Prepared_->Input.Generation->Id();
             Admission.CloseOwner = [WeakOwner]() -> std::expected<void, Prism::Fault::Failure>
@@ -76,12 +80,14 @@ namespace Prism::Tuic
                 BindServices(Prepared_->Services.Network, SourceIp()));
             if (!AdmissionResult)
             {
+                const auto Instance = Prepared_->Input.Instance;
                 AdmissionFailure_ = AdmissionResult.error();
-                RecordProtocolFailure(*AdmissionFailure_);
-                (void)RequestClose();
+                Retirement_->Leave();
+                Prepared_.reset();
+                return std::unexpected(Prism::Contract::ProviderFailure{
+                    Prism::Contract::ProviderError::DispatchUnavailable, Instance, "Quic.Accept"});
             }
-            else
-                Admission_ = std::move(*AdmissionResult);
+            Admission_ = std::move(*AdmissionResult);
             const auto Weak = std::weak_ptr<ConnAdmit>(Admission_);
             const auto AdmissionFailure = AdmissionFailure_;
             Value.OnClosed = [WeakOwner, Weak] { CompleteNativeClosed(Weak, WeakOwner); };
@@ -123,6 +129,7 @@ namespace Prism::Tuic
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             };
             Install(std::move(Value));
+            return {};
         }
 
     private:

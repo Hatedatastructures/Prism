@@ -1,9 +1,8 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
 const MobileNames: Readonly<Record<string, string>> = {
-    协议类型运行明细表: '协议记录',
     'Worker 受追踪分配表': 'Worker 分配记录',
-    代理入口运行明细表: '代理入口记录',
+    端口运行明细表: '端口记录',
 };
 
 /**
@@ -14,6 +13,9 @@ const MobileNames: Readonly<Record<string, string>> = {
  * @note 视觉断言还需检查元素是否可见。
  */
 export function Records(PageValue: Page | Locator, Name: string): Locator {
+    if (Name === '协议记录' || Name === 'Worker 列表') {
+        return PageValue.getByRole('list', { name: Name, exact: true });
+    }
     const Owner = 'viewportSize' in PageValue ? PageValue : PageValue.page();
     return (Owner.viewportSize()?.width ?? 0) < 768
         ? PageValue.getByRole('list', { name: MobileNames[Name] ?? Name, exact: true, includeHidden: true })

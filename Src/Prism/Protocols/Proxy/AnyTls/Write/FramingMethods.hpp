@@ -4,6 +4,29 @@
 
 namespace Prism::Anytls::Detail
 {
+    inline auto AppendFrameToBatch(std::vector<std::byte>& Batch, const FrameView Value)
+        -> std::size_t
+    {
+        const auto PayloadBytes = Value.Payload.size();
+        const std::array<std::byte, 7> Header{
+            static_cast<std::byte>(Value.Kind),
+            static_cast<std::byte>((Value.StreamId >> 24U) & 0xFFU),
+            static_cast<std::byte>((Value.StreamId >> 16U) & 0xFFU),
+            static_cast<std::byte>((Value.StreamId >> 8U) & 0xFFU),
+            static_cast<std::byte>(Value.StreamId & 0xFFU),
+            static_cast<std::byte>((PayloadBytes >> 8U) & 0xFFU),
+            static_cast<std::byte>(PayloadBytes & 0xFFU),
+        };
+        const auto FrameSize = Header.size() + PayloadBytes;
+        Batch.reserve(Batch.size() + FrameSize);
+        Batch.insert(Batch.end(), Header.begin(), Header.end());
+        if (PayloadBytes != 0U)
+        {
+            Batch.insert(Batch.end(), Value.Payload.begin(), Value.Payload.end());
+        }
+        return FrameSize;
+    }
+
     inline auto FrameWrite::Send(Frame Value)
         -> Net::awaitable<WriteResult>
     {
@@ -19,10 +42,10 @@ namespace Prism::Anytls::Detail
         try
         {
             {
-                const auto Wire = Encode(std::move(Value));
-                Batch_.insert(Batch_.end(), Wire.begin(), Wire.end());
+                const auto FrameSize = AppendFrameToBatch(Batch_,
+                    FrameView{Value.Kind, Value.StreamId, std::span<const std::byte>(Value.Payload)});
                 Reserved = false;
-                AcceptedBytes_ += Wire.size();
+                AcceptedBytes_ += FrameSize;
             }
             const auto Failure = co_await AwaitDelivery(AcceptedBytes_);
             if (Failure.Failed())
@@ -61,10 +84,9 @@ namespace Prism::Anytls::Detail
         bool Reserved = true;
         try
         {
-            const auto Wire = EncodeView(Value);
-            Batch_.insert(Batch_.end(), Wire.begin(), Wire.end());
+            const auto FrameSize = AppendFrameToBatch(Batch_, Value);
             Reserved = false;
-            AcceptedBytes_ += Wire.size();
+            AcceptedBytes_ += FrameSize;
             if (FlushNow || Batch_.size() >= BatchThreshold)
             {
                 const auto Failure = StartFlush();

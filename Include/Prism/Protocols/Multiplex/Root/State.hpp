@@ -290,6 +290,8 @@ namespace Prism::Mux::Detail
         Prism::Lifecycle::DrainFence Lifetime;
         /** @brief 根运行和退休过程中记录的首个失败。 */
         Prism::Fault::FailState TerminalFailure;
+        /** @brief 只交付本次会话的对端读取终态，不写入跨连接的排空历史。 */
+        Prism::Fault::FailState PeerReadFailure;
         /** @brief 控制根协议引擎关闭和排空的共享所有者。 */
         std::shared_ptr<RootEngineControl> EngineControl;
         /** @brief 根会话持有的账户连接租约。 */

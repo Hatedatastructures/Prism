@@ -6,6 +6,7 @@
 @import './Overview.css';
 @import './Traffic.css';
 @import './Service.css';
+@import './Protocols.css';
 @import './Accounts.css';
 @import './Events.css';
 @import './Resources.css';
@@ -63,21 +64,23 @@
     --radius-sm: var(--radius-small);
     --radius-md: var(--radius-control);
     --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-xl: var(--radius-dialog);
     --radius-2xl: calc(var(--radius) * 1.8);
     --radius-3xl: calc(var(--radius) * 2.2);
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 :root {
-    --prism-topbar-height: 48px;
+    --prism-topbar-height: 54px;
     --prism-frame-inset: 0px;
-    --workspace-gap: 10px;
-    --workspace-inset: 14px;
-    --workspace-control: 30px;
-    --workspace-heading: 0.875rem;
+    --workspace-gap: clamp(18px, 1.8vw, 26px);
+    --sheet-inset: clamp(14px, 1.85vw, 26px);
+    --sheet-gap: clamp(14px, 1.5vw, 20px);
+    --workspace-inset: clamp(14px, 1.25vw, 20px);
+    --workspace-control: 36px;
+    --workspace-heading: 1.0625rem;
     --workspace-meta: 0.75rem;
-    --workspace-reading: clamp(1.25rem, 1.8vw, 1.5rem);
+    --workspace-reading: clamp(1.375rem, 2.1vw, 2rem);
     --workspace-chart-rail: minmax(12.5rem, 22%);
     --motion-quick: 140ms;
     --motion-disclosure: 180ms;
@@ -120,7 +123,7 @@
 
     body {
         @apply text-foreground;
-        background-color: var(--canvas);
+        background-color: var(--frame-surface);
         margin: 0;
         min-width: 320px;
         font-size: 16px;
@@ -132,6 +135,10 @@
         @apply font-sans;
         min-width: 320px;
         scrollbar-color: var(--line-strong) transparent;
+    }
+
+    button:enabled, [role='button']:not([aria-disabled='true']) {
+        cursor: pointer;
     }
 }
 

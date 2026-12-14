@@ -1,7 +1,6 @@
 /** @file Stream.cpp @brief H2Mux 子流状态与 I/O 实现。 */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
-#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Multiplex/H2Mux/Stream.hpp>
 
 #include <boost/asio/co_spawn.hpp>

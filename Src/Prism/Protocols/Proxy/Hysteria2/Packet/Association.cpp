@@ -287,12 +287,32 @@ namespace Prism::Hysteria2
                 State->QueueAssociationFailure({AssociationFailureAction::Record, Target.error()});
                 continue;
             }
+            std::optional<Prism::Contract::PayPermit> UpPermit;
+            if (Prism::Contract::RequiresPermit(State->Owner->Budget_))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(State->Owner->Budget_,
+                    Prism::Contract::PayloadDirection::Upload, PacketValue.Payload.size());
+                if (!Grant)
+                {
+                    State->QueueAssociationFailure({AssociationFailureAction::Record, Grant.error()});
+                    continue;
+                }
+                if (Value->Closing.load(std::memory_order_acquire))
+                {
+                    co_return;
+                }
+                UpPermit.emplace(std::move(*Grant));
+            }
             const auto Sent = co_await Value->Socket->Send(*Target, PacketValue.Payload);
             if (Sent.Bytes > PacketValue.Payload.size())
             {
                 State->QueueAssociationFailure(
                     {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
                 co_return;
+            }
+            if (UpPermit)
+            {
+                UpPermit->Finish(Sent.Bytes);
             }
             State->Owner->RecordAsyncUploaded(Sent.Bytes);
             Pending.Delivered = Sent.Failure.Succeeded() && Sent.Bytes == PacketValue.Payload.size();
@@ -335,6 +355,50 @@ namespace Prism::Hysteria2
         }
     }
 
+    namespace
+    {
+        /** @brief 为同一对端重用回复地址的编码和分片载荷上限。 */
+        struct ReplyDestination final
+        {
+            std::optional<Net::ip::udp::endpoint> Endpoint;
+            boost::container::small_vector<char, 80> Text;
+            std::optional<std::size_t> Maximum;
+
+            /** @brief 解析并缓存本次回复目标，格式化失败时不交付载荷。 */
+            [[nodiscard]] auto Prepare(const Net::ip::udp::endpoint& Source)
+                -> bool
+            {
+                if (Endpoint == Source)
+                {
+                    return true;
+                }
+                const auto Type = ReplyAddressType(Source.address().is_v4());
+                const Address ReplyAddress{Type, Source.address().to_string(), Source.port()};
+                Text.clear();
+                if (!FormatEndpointText(ReplyAddress, Text))
+                {
+                    return false;
+                }
+                Maximum = Detail::MaxReferenceUdpFragmentPayload(Text.size());
+                if (!Maximum)
+                {
+                    return false;
+                }
+                Endpoint = Source;
+                return true;
+            }
+        };
+        [[nodiscard]] auto IsRecoverableDatagramSend(const Prism::Fault::Failure& Failure) noexcept
+            -> bool
+        {
+            return Failure.Code == Prism::Fault::Code::ResourceUnavailable ||
+                Failure.Code == Prism::Fault::Code::WouldBlock ||
+                Failure.Code == Prism::Fault::Code::OversizedMsg ||
+                Failure.Code == Prism::Fault::Code::Timeout ||
+                Failure.Code == Prism::Fault::Code::IoError;
+        }
+    } // namespace
+
     auto DatagramSession::PumpState::ReceiveReplies(std::shared_ptr<PumpState> State,
         std::shared_ptr<PumpAssoc> Value, Prism::Contract::DatagramAddressFamily Family)
         -> Net::awaitable<void>
@@ -342,14 +406,10 @@ namespace Prism::Hysteria2
         co_await Net::this_coro::throw_if_cancelled(false);
         auto* Ready = &Value->V4Ready;
         if (Family == Prism::Contract::DatagramAddressFamily::Ipv6)
-        {
             Ready = &Value->V6Ready;
-        }
         boost::system::error_code Error;
         co_await Ready->async_receive(Net::redirect_error(Net::use_awaitable, Error));
-        if (Error)
-            co_return;
-        if (Value->Closing.load(std::memory_order_acquire))
+        if (Error || Value->Closing.load(std::memory_order_acquire))
             co_return;
         const auto Provider = State->Adapter->Provider();
         if (!Provider)
@@ -357,11 +417,14 @@ namespace Prism::Hysteria2
             State->QueueAssociationFailure({AssociationFailureAction::Fail, {Prism::Fault::Code::IoError}});
             co_return;
         }
+        const auto FailAndStop = [&](const Prism::Fault::Failure& Failure)
+        {
+            State->QueueAssociationFailure({AssociationFailureAction::Fail, Failure});
+            (void)Value->Stop(State);
+        };
         std::vector<std::uint8_t> Buffer(Prism::Contract::DatagramAssoc::ReceiveBufferBytes);
-        std::optional<Net::ip::udp::endpoint> CachedReplyEndpoint;
-        boost::container::small_vector<char, 80> CachedReplyDestination;
-        const auto WireIndex = ReplyWireIndex(Family);
-        auto& Wire = Value->TxWire[WireIndex];
+        ReplyDestination Destination;
+        auto& Wire = Value->TxWire[ReplyWireIndex(Family)];
         while (!Value->Closing.load(std::memory_order_acquire))
         {
             const auto Received = co_await Value->Socket->Receive(Family, Buffer);
@@ -374,58 +437,44 @@ namespace Prism::Hysteria2
             if (Received.Failure.Failed())
             {
                 State->Owner->RecordAsyncDrop();
+                if (Received.Failure.Code == Prism::Fault::Code::OversizedMsg)
+                    continue;
                 State->QueueAssociationFailure({AssociationFailureAction::Record, Received.Failure});
                 (void)Value->Stop(State);
                 co_return;
             }
-            if (Received.Bytes > Buffer.size())
+            if (Received.Bytes > Buffer.size() || !Destination.Prepare(Received.Source))
             {
-                State->QueueAssociationFailure(
-                    {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
-                (void)Value->Stop(State);
+                FailAndStop({Prism::Fault::Code::InvalidArgument});
                 co_return;
             }
             Value->LastActivity = std::chrono::steady_clock::now();
-            std::string_view DestinationView;
-            if (CachedReplyEndpoint == Received.Source)
-            {
-                DestinationView = {CachedReplyDestination.data(), CachedReplyDestination.size()};
-            }
-            else
-            {
-                const auto Type = ReplyAddressType(Received.Source.address().is_v4());
-                const Address ReplyAddress{Type, Received.Source.address().to_string(),
-                    Received.Source.port()};
-                boost::container::small_vector<char, 80> DestinationText;
-                if (!FormatEndpointText(ReplyAddress, DestinationText))
-                {
-                    State->QueueAssociationFailure(
-                        {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
-                    (void)Value->Stop(State);
-                    co_return;
-                }
-                CachedReplyEndpoint = Received.Source;
-                CachedReplyDestination = std::move(DestinationText);
-                DestinationView = {CachedReplyDestination.data(), CachedReplyDestination.size()};
-            }
-            const auto Maximum = Detail::MaxReferenceUdpFragmentPayload(DestinationView.size());
-            if (!Maximum)
-            {
-                State->QueueAssociationFailure(
-                    {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
-                (void)Value->Stop(State);
-                co_return;
-            }
+            const std::string_view DestinationView{Destination.Text.data(), Destination.Text.size()};
+            const auto Maximum = Destination.Maximum;
             const auto Payload = std::span<const std::uint8_t>(Buffer.data(), Received.Bytes);
             const auto FragmentCount = ReplyFragmentCount(Payload, Maximum);
             if (FragmentCount == 0U || FragmentCount > 255U)
             {
-                State->QueueAssociationFailure(
-                    {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
-                (void)Value->Stop(State);
+                FailAndStop({Prism::Fault::Code::InvalidArgument});
                 co_return;
             }
+            std::optional<Prism::Contract::PayPermit> DownPermit;
+            if (Prism::Contract::RequiresPermit(State->Owner->Budget_))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(State->Owner->Budget_,
+                    Prism::Contract::PayloadDirection::Download, Received.Bytes);
+                if (!Grant)
+                {
+                    State->Owner->RecordAsyncDrop();
+                    State->QueueAssociationFailure({AssociationFailureAction::Record, Grant.error()});
+                    continue;
+                }
+                if (Value->Closing.load(std::memory_order_acquire))
+                    co_return;
+                DownPermit.emplace(std::move(*Grant));
+            }
             const auto PacketId = Value->NextPacketId++;
+            bool AllSent = true;
             for (std::size_t Index = 0; Index < FragmentCount; ++Index)
             {
                 const auto Offset = Index * *Maximum;
@@ -435,9 +484,7 @@ namespace Prism::Hysteria2
                     DestinationView, Payload.subspan(Offset, Count)};
                 if (!Detail::BuildReferenceUdpFragment(Input, Wire))
                 {
-                    State->QueueAssociationFailure(
-                        {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
-                    (void)Value->Stop(State);
+                    FailAndStop({Prism::Fault::Code::InvalidArgument});
                     co_return;
                 }
                 std::error_code SendError;
@@ -446,12 +493,23 @@ namespace Prism::Hysteria2
                 if (SendError || Sent != Wire.size())
                 {
                     State->Owner->RecordAsyncDrop();
-                    State->QueueAssociationFailure(
-                        {AssociationFailureAction::Publish, DatagramSendFailure(SendError)});
+                    const auto SendFailure = DatagramSendFailure(SendError);
+                    if (IsRecoverableDatagramSend(SendFailure) && !Value->Closing.load(std::memory_order_acquire))
+                    {
+                        AllSent = false;
+                        break;
+                    }
+                    State->QueueAssociationFailure({AssociationFailureAction::Publish, SendFailure});
                     (void)Value->Stop(State);
                     co_return;
                 }
             }
+            if (!AllSent)
+            {
+                continue;
+            }
+            if (DownPermit)
+                DownPermit->Finish(Received.Bytes);
             State->Owner->RecordAsyncDownloaded(Received.Bytes);
         }
     }

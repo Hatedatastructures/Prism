@@ -35,6 +35,19 @@ namespace Prism::Xhttp::Detail
                 FirstFailure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
             }
         }
+        if (State->Session)
+        {
+            try
+            {
+                State->Session->CloseWrites();
+            }
+            catch (...)
+            {
+                if (FirstFailure.Succeeded())
+                    FirstFailure =
+                        Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+            }
+        }
         if (State->Wire)
             State->Wire->Close();
         if (State->Encrypted)

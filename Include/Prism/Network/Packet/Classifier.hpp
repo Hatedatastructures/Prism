@@ -301,6 +301,8 @@ namespace Prism::Boundary
         Registry RegisteredCids_;
         /** @brief 第 n 项是长度为 n+1 的已登记 CID 数。 */
         std::array<std::size_t, QuicCid::Capacity> LengthCounts_{};
+        /** @brief 非零长度槽位的位图（bit n 表示长度为 n+1 存在已登记 CID）。 */
+        std::uint32_t ActiveLengthMask_{0};
     };
 
     struct BoundaryPacketView;
@@ -352,7 +354,7 @@ namespace Prism::Boundary
     };
 
     /** @brief 每次监听读就绪最多一起移交的包数量。 */
-    inline constexpr std::size_t DatagramReceiveBatchLimit{16U};
+    inline constexpr std::size_t DatagramReceiveBatchLimit{64U};
 
     /**
      * @brief 将拥有型包转换为只借用载荷的视图。

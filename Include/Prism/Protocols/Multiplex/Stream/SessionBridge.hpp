@@ -39,12 +39,12 @@ namespace Prism::Mux
             -> Net::awaitable<ProtocolEc> = 0;
 
         /**
-         * @brief 尽力发送流的 FIN。
+         * @brief 发送流的 FIN。
          * @param StreamId 目标流 ID。
-         * @return 等待发送尝试结束，不保证对端收到。
+         * @return 等待发送结束后交付协议错误码；成功时无错误。
          */
         virtual auto SendFin(std::uint32_t StreamId)
-            -> Net::awaitable<void> = 0;
+            -> Net::awaitable<ProtocolEc> = 0;
 
         /**
          * @brief 尽力发送流的 RST。

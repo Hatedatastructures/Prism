@@ -1,4 +1,5 @@
 /** @file Mode.cpp @brief 串行混合试探识别协调器实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Prism/Runtime/Recognition/Trial/Mode.hpp>
 #include <Prism/Runtime/Recognition/Trial/Picker.hpp>
@@ -272,12 +273,21 @@ namespace Prism::Recognition
 
     TrialMode::TrialState::TrialState(TrialInput Input)
         : Result(std::move(Input.Result)), Inbound(std::move(Input.Inbound)), Buffer(Input.Buffer),
-          Control(std::move(Input.Control)), Plan(Input.Profile), Decision(Input.Profile),
+          Control(std::move(Input.Control)),
+          AsyncFallbackInitialized(!Input.Profile || !Input.Profile->Classifier().IsCompiled()),
+          Plan(Input.Profile), Decision(Input.Profile),
           Cleanup(std::move(Input.Profile), std::move(Input.Trace))
     {
         Deadline = Cleanup.EffectiveDeadline(Control);
-        Active = Plan.AllCandidates();
-        Required = Plan.MinimumBoundary(Active);
+        if (AsyncFallbackInitialized)
+        {
+            Active = Plan.AllCandidates();
+            Required = Plan.MinimumBoundary(Active);
+        }
+        else
+        {
+            Required = 1U;
+        }
     }
 
     auto TrialMode::Recognize(SharedIoTransport Inbound, ProbeBuf& Buffer, RecognitionControl Control)
@@ -296,7 +306,10 @@ namespace Prism::Recognition
             co_return Result;
         }
 
-        co_await Net::dispatch(Inbound->Executor(), Net::use_awaitable);
+        if (!Prism::Executor::RunningInThisThread(Inbound->Executor()))
+        {
+            co_await Net::dispatch(Inbound->Executor(), Net::use_awaitable);
+        }
 
         co_return co_await RunTrial(TrialState{TrialInput{Profile_, std::move(Result), std::move(Inbound),
             &Buffer, std::move(Control), Trace_}});
@@ -521,17 +534,18 @@ namespace Prism::Recognition
                 std::make_error_code(std::errc::operation_not_supported)});
             co_return std::move(State.Result);
         }
-
+        const auto FinishStatus = [&State](const RecognitionStatus Status) -> RecognizeResult
+        {
+            detail::SetResultStatus(ResultStatusRequest{&State.Result, Status, {}});
+            return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
+        };
         while (true)
         {
             if (!co_await EnsureProbe(State))
-            {
                 co_return std::move(State.Result);
-            }
-
-            if (Profile_->Classifier().IsCompiled())
+            if (!State.AsyncFallbackInitialized && Profile_->Classifier().IsCompiled())
             {
-                auto Verdict = Profile_->ClassifySync(State.Buffer->Data());
+                auto Verdict = Profile_->ClassifySync(State.Buffer->Data(), State.ClassifyState);
                 State.Result.CryptoTrials += Verdict.CryptoTrials;
                 if (Verdict.Decision == FastDecision::Accepted)
                 {
@@ -555,54 +569,30 @@ namespace Prism::Recognition
                     continue;
                 }
                 if (Verdict.Decision == FastDecision::NoMatch)
-                {
-                    detail::SetResultStatus(ResultStatusRequest{&State.Result, RecognitionStatus::NoMatch, {}});
-                    co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                        State.Inbound);
-                }
+                    co_return FinishStatus(RecognitionStatus::NoMatch);
                 if (Verdict.Decision == FastDecision::Ambiguous)
-                {
-                    detail::SetResultStatus(
-                        ResultStatusRequest{&State.Result, RecognitionStatus::Ambiguous, {}});
-                    co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                        State.Inbound);
-                }
+                    co_return FinishStatus(RecognitionStatus::Ambiguous);
                 if (Verdict.Decision == FastDecision::BudgetExceeded)
-                {
-                    detail::SetResultStatus(
-                        ResultStatusRequest{&State.Result, RecognitionStatus::BudgetExceeded, {}});
-                    co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                        State.Inbound);
-                }
+                    co_return FinishStatus(RecognitionStatus::BudgetExceeded);
+                State.Active = State.Plan.AllCandidates();
+                State.Indexed = false;
+                State.AsyncFallbackInitialized = true;
             }
-
             const auto Progress = InspectProbe(State);
             if (Progress == ProbeProgress::Complete)
-            {
                 co_return std::move(State.Result);
-            }
             if (Progress == ProbeProgress::NeedMore)
-            {
                 continue;
-            }
-
             auto Trial = co_await PrepareTrial(State);
             if (!Trial)
-            {
                 co_return std::move(State.Result);
-            }
             auto TrialResult = std::move(*Trial);
             State.Active = TrialPick::RemoveRejected(std::move(State.Active), TrialResult.Rejected);
             if (TrialResult.NeedMore)
             {
                 State.PreparedNeedMore = true;
                 if (State.Buffer->Size() >= Profile_->Budget().MaxProbeBytes)
-                {
-                    detail::SetResultStatus(
-                        ResultStatusRequest{&State.Result, RecognitionStatus::BudgetExceeded, {}});
-                    co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                        State.Inbound);
-                }
+                    co_return FinishStatus(RecognitionStatus::BudgetExceeded);
                 State.Required = (std::min)(Profile_->Budget().MaxProbeBytes,
                     (std::max)(State.Buffer->Size() + 1, TrialResult.Required));
                 continue;
@@ -610,9 +600,7 @@ namespace Prism::Recognition
             if (TrialResult.Terminal)
             {
                 if (TrialResult.Candidate != InvalidCandidate)
-                {
                     TrialPick::InitializeResult(State.Result, Profile_->FindCandidate(TrialResult.Candidate));
-                }
                 State.Result.Candidate = TrialResult.Candidate;
                 detail::SetResultStatus(ResultStatusRequest{&State.Result, TrialResult.Status,
                     TrialResult.Error, TrialResult.Polluted});
@@ -624,20 +612,14 @@ namespace Prism::Recognition
                 {
                     const auto TlsRequired = detail::TlsProbeRequired(State.Snapshot);
                     State.Required = (std::min)(Profile_->Budget().MaxProbeBytes,
-                        (std::max)(State.Buffer->Size() + 1,
-                            (std::max)(State.CandidateRequired, TlsRequired)));
+                        (std::max)(State.Buffer->Size() + 1, (std::max)(State.CandidateRequired, TlsRequired)));
                     continue;
                 }
-                detail::SetResultStatus(ResultStatusRequest{&State.Result, RecognitionStatus::NoMatch, {}});
-                co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
+                co_return FinishStatus(RecognitionStatus::NoMatch);
             }
-
             const auto Winner = TrialPick::SelectWinner(TrialResult.Prepared);
             if (Winner.Ambiguous)
-            {
-                detail::SetResultStatus(ResultStatusRequest{&State.Result, RecognitionStatus::Ambiguous, {}});
-                co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
-            }
+                co_return FinishStatus(RecognitionStatus::Ambiguous);
             const auto WinnerIt = std::find_if(TrialResult.Prepared.begin(), TrialResult.Prepared.end(),
                 [&Winner](const auto& Candidate) { return Candidate.Id() == Winner.Candidate; });
             auto Prepared = std::move(*WinnerIt);

@@ -19,6 +19,7 @@
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <expected>
@@ -167,9 +168,12 @@ namespace Prism::Tuic
           Inputs_(Prism::Executor::ExecutorReaper::Create(Executor_)),
           Children_(Prism::Executor::ExecutorReaper::Create(Executor_))
     {
-        FailedInputCapacity_ = Options_.MaxPendingBidiStreams + MaxPendingInputs + 3U;
+        constexpr std::size_t MaxPreallocatedPendingStreams{64U};
+        constexpr std::size_t MaxPreallocatedFailedInputs{256U};
+        FailedInputCapacity_ =
+            (std::min)(Options_.MaxPendingBidiStreams, MaxPreallocatedFailedInputs) + MaxPendingInputs + 3U;
         FailedInputs_ = std::make_unique<InputEvent[]>(FailedInputCapacity_);
-        PendingStreams_.reserve(Options_.MaxPendingBidiStreams);
+        PendingStreams_.reserve((std::min)(Options_.MaxPendingBidiStreams, MaxPreallocatedPendingStreams));
     }
 
     ConnAdmit::~ConnAdmit() noexcept
@@ -252,6 +256,8 @@ namespace Prism::Tuic
         }
         if (Status != Error::None)
         {
+            if (Status == Error::BadAuth && Authentication.CredentialRejected && Options_.OnAuthentication)
+                (void)Options_.OnAuthentication(Prism::Fault::Code::AuthFailed);
             const auto Drained = co_await CloseAndDrainAuthenticationConnection(AuthenticationConnection);
             if (!Drained && !IsRetryableLifecycleFailure(Drained.error()))
                 RecordFailure(Drained.error());
@@ -283,6 +289,8 @@ namespace Prism::Tuic
         }
 
         Authenticated_ = true;
+        if (Options_.OnAuthentication)
+            (void)Options_.OnAuthentication(Prism::Fault::Code::Success);
         for (auto& Stream : PendingStreams_)
         {
             if (Failure_.Load().Failed())
@@ -510,6 +518,7 @@ namespace Prism::Tuic
                 .Associations = Services_.Associations,
                 .Report = Services_.ReportDatagramSession,
                 .AccountId = AccountId_,
+                .Budget = Prism::Account::TransferFor(AccountLease_.Binding()),
                 .Metadata = Options_.Metadata,
                 .AssociationExecutors = Services_.AssociationExecutors,
                 .AssociationExecutorOffset = [&]() -> std::size_t

@@ -148,7 +148,16 @@ namespace Prism::Application::Startup::ProcessServices
             Shutdown::ArmStatisticsDrain(Runtime);
         }
         Runtime->DnsResolver = std::make_shared<Prism::Network::Dns::Resolver>(Runtime->Io.get_executor(),
-            Assembly::MakeDnsConfig(Runtime->Generation->Configuration().Dns));
+            Assembly::MakeDnsConfig(Runtime->Generation->Configuration().Dns,
+                Runtime->Generation->Configuration().Runtime.AllowPrivateOutbound,
+                Runtime->Generation->Configuration().Runtime.EnableIpv6));
+        const auto& RuntimeConfig = Runtime->Generation->Configuration().Runtime;
+        Runtime->IngressGuard = Prism::Foundation::IngressGuard::Create(
+            Prism::Foundation::IngressGuardConfig{.MaxConcurrentPerIp = RuntimeConfig.MaxConnectionsPerIp,
+                .RatePerSecondPerIp = RuntimeConfig.MaxAdmissionsPerIpPerSecond,
+                .BurstPerIp = RuntimeConfig.IngressBurstPerIp,
+                .AuthFailureThreshold = RuntimeConfig.AuthFailureThreshold,
+                .AuthBanDuration = std::chrono::seconds{RuntimeConfig.AuthBanSeconds}});
         return {};
     }
 } // namespace Prism::Application::Startup::ProcessServices

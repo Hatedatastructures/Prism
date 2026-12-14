@@ -186,6 +186,14 @@ namespace Prism::Operations::RequestParserDetail
         {
             TransferEncodingSeen = true;
         }
+        else if (RequestParserDetail::EqualsInsensitive(Name, "idempotency-key"))
+        {
+            if (!Request.IdempotencyKey.empty() || Value.empty())
+            {
+                return ParseStatus::Malformed;
+            }
+            Request.IdempotencyKey = Value;
+        }
         else if (RequestParserDetail::EqualsInsensitive(Name, "x-correlation-id") ||
             RequestParserDetail::EqualsInsensitive(Name, "correlation-id"))
         {
@@ -297,8 +305,8 @@ namespace Prism::Operations::RequestParserDetail
             const auto QueryStart = Request.Target.find('?');
             const auto Path = Request.Target.substr(0, QueryStart);
 
-            if (Request.Method != "POST" || Path != "/Operations/Reload" ||
-                Request.ContentType != "application/json")
+            const bool Supported = Path == "/Operations/Reload" || Path == "/Operations/UsageAdjustments";
+            if (Request.Method != "POST" || !Supported || Request.ContentType != "application/json")
             {
                 return ParseStatus::Malformed;
             }

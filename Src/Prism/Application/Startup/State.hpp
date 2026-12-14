@@ -19,7 +19,9 @@
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Lifecycle/TaskRegistry.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 #include <Prism/Infra/Support/WorkCount.hpp>
+#include <Prism/Network/AddressPolicy.hpp>
 #include <Prism/Network/Boundary/PacketDispatch.hpp>
 #include <Prism/Network/Boundary/QuicGateway.hpp>
 #include <Prism/Network/Boundary/QuicRegistry.hpp>
@@ -126,6 +128,10 @@ namespace Prism::Application
             Prism::Network::Dns::Config Dns{};
             /** @brief 创建进程时使用的字节池选项。 */
             Prism::Memory::BytePoolOptions BytePool{};
+            /** @brief 出站目标 IP 地址访问策略。 */
+            Prism::Network::OutboundPolicy Outbound{Prism::Network::OutboundPolicy::AllowAll};
+            /** @brief 是否允许使用 IPv6 拨号与解析候选。 */
+            bool EnableIpv6{true};
         };
 
         /** @brief 失败关闭时保留完整状态；分离后等待其他非支撑类关闭实物退休。 */
@@ -155,7 +161,7 @@ namespace Prism::Application
              * @brief 从匹配的状态分离进程并保留各执行域。
              * @param Value 须与当前保留状态相同的非空应用状态。
              * @param CanRetire 是否允许其他非支撑类实物退休后释放执行域。
-             * @details 进程和状态在锁外释放。
+             * @details 锁外释放进程后尝试退休，仍有依赖时重试。
              */
             auto Detach(std::shared_ptr<AppState> Value, const bool CanRetire) noexcept
                 -> void;
@@ -168,15 +174,13 @@ namespace Prism::Application
             }
 
             /**
-             * @brief 尝试释放保留资源后查询自身是否退休。
+             * @brief 只读取退休标记，允许关闭存储在持有分片锁时查询。
              * @return 已标记退休时为 true，否则为 false。
              */
             [[nodiscard]] auto IsRetired() const noexcept
                 -> bool override
             {
-                const_cast<FailedShutdownOwner*>(this)->ReleaseIfClear();
-                std::lock_guard Lock(Mutex);
-                return Retired;
+                return Retired.load(std::memory_order_acquire);
             }
 
             /**
@@ -223,7 +227,7 @@ namespace Prism::Application
             /** @brief 是否允许在其他非支撑类实物退休后释放保留资源。 */
             bool RetireWhenClear{false};
             /** @brief 是否已转移保留资源并标记自身退休。 */
-            bool Retired{false};
+            std::atomic<bool> Retired{false};
         };
 
         /**
@@ -241,8 +245,9 @@ namespace Prism::Application
             GenerationReaperSignal.expires_at(Net::steady_timer::time_point::max());
             Process = std::make_unique<Prism::Runtime::Process>(
                 Prism::Runtime::Process::Options{Prism::ProcessId{1}, Value.Generation,
-                    Prism::Foundation::ResolveWorkerCount(Value.WorkerCount), 64, std::move(Value.Dns),
-                    GenerationPublisher, Value.BytePool, ClosingResources});
+                    Prism::Foundation::ResolveWorkerCount(Value.WorkerCount), 1024, std::move(Value.Dns),
+                    GenerationPublisher, Value.BytePool, ClosingResources, Value.Outbound,
+                    Value.EnableIpv6});
             Events = std::make_shared<Prism::Statistics::EventRing>();
         }
 
@@ -258,6 +263,10 @@ namespace Prism::Application
          * @details 数量不一致或找不到 worker 时抛异常。
          */
         auto StartWorkers(const std::size_t WorkerCount)
+            -> void;
+
+        /** @brief 管理服务已启用时由控制线程读取各驱动线程的累计 CPU 时间。 */
+        auto SampleWorkerCpu() noexcept
             -> void;
 
         /**
@@ -336,20 +345,7 @@ namespace Prism::Application
 
         /** @brief 请求进程停止并等待所有可 join 的 worker 线程退出。 */
         auto StopWorkers() noexcept
-            -> void
-        {
-            if (Process)
-            {
-                Process->Stop();
-            }
-            for (auto& WorkerThread : WorkerThreads)
-            {
-                if (WorkerThread.joinable())
-                {
-                    WorkerThread.join();
-                }
-            }
-        }
+            -> void;
 
         /**
          * @brief 读取发布器当前的运行时代次快照。
@@ -375,12 +371,7 @@ namespace Prism::Application
          * @return 集合非空且每个 listener 均存在并就绪时为 true，否则为 false。
          */
         [[nodiscard]] auto IsTcpReady() const noexcept
-            -> bool
-        {
-            return !Listeners.empty() &&
-                std::all_of(Listeners.begin(), Listeners.end(),
-                    [](const auto& Listener) { return Listener && Listener->IsReady(); });
-        }
+            -> bool;
 
         /**
          * @brief 收集当前非空 TCP listener 的本地端点。
@@ -462,7 +453,7 @@ namespace Prism::Application
         /** @brief 统计采样定时器使用的默认间隔。 */
         std::chrono::milliseconds StatisticsFlushInterval{1000};
         /** @brief 统计队列排空重试的当前间隔。 */
-        std::chrono::milliseconds StatisticsDrainInterval{25};
+        std::chrono::milliseconds StatisticsDrainInterval{5};
         /** @brief 串行发布关闭结果及相关操作的控制执行域。 */
         Net::strand<Net::any_io_executor> ShutdownCoordinator;
         /** @brief 关闭结果的原子发布进度。 */
@@ -529,6 +520,8 @@ namespace Prism::Application
         std::unique_ptr<Prism::Runtime::Process> Process;
         /** @brief TCP listener 与连接使用的资源 owner。 */
         std::shared_ptr<Prism::Runtime::TcpRes> TcpResources;
+        /** @brief 进程级入站源 IP 限流与防暴力破解守卫。 */
+        std::shared_ptr<Prism::Foundation::IngressGuard> IngressGuard;
         /** @brief 当前拥有的 TCP listener 集合。 */
         std::vector<std::unique_ptr<Prism::Runtime::TcpListen>> Listeners;
         /** @brief 当前拥有的包入口 listener。 */
@@ -543,6 +536,23 @@ namespace Prism::Application
         bool QuicConfigured{false};
         /** @brief 管理接口的运行控制器。 */
         std::shared_ptr<Prism::Operations::Controller> ManagementController;
+        /** @brief 单个工作线程的两次采样差。 */
+        struct ThreadSample final
+        {
+            /** @brief 上次采样的内核态与用户态累计纳秒。 */
+            std::optional<std::uint64_t> Nanoseconds;
+            /** @brief 上次采样的线程累计 CPU 周期计数。 */
+            std::optional<std::uint64_t> Cycles;
+            /** @brief 占单个逻辑核的万分比，首次采样和不可读时为空。 */
+            std::optional<std::uint64_t> BasisPoints;
+        };
+
+        /** @brief 由控制线程维护，按工作线程槽位索引。 */
+        std::vector<ThreadSample> WorkerCpu;
+        /** @brief 两次 CPU 读数之间的单调时钟基线。 */
+        std::chrono::steady_clock::time_point LastCpuSample{};
+        /** @brief 两次 CPU 读数之间的 TSC 周期基线。 */
+        std::optional<std::uint64_t> LastCpuTsc{};
         /** @brief 驱动各 worker 执行域的线程。 */
         std::vector<std::thread> WorkerThreads;
         /** @brief 整组 worker 线程是否已建立；部分启动时保持 false。 */

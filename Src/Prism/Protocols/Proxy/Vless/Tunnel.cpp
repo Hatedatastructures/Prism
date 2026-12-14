@@ -1,5 +1,6 @@
 /** @file Tunnel.cpp @brief VLESS 普通 UDP 帧读写、目标解析与空闲超时实现。 */
 #include <Prism/Infra/Executor/Strand.hpp>
+#include <optional>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
@@ -593,6 +594,23 @@ namespace Prism::Vless
                 co_return std::unexpected(Cause);
             }
             ErrorCode.clear();
+            std::optional<Prism::Contract::PayPermit> UpPermit;
+            if (Prism::Contract::RequiresPermit(Options_.Budget))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(Options_.Budget,
+                    Prism::Contract::PayloadDirection::Upload, Payload.size());
+                if (!Grant)
+                {
+                    RecordFailure(Grant.error());
+                    State->ReplyCancellation.emit(Net::cancellation_type::all);
+                    co_return std::unexpected(Grant.error());
+                }
+                if (!Egress_.is_open())
+                {
+                    co_return TunnelResult{};
+                }
+                UpPermit.emplace(std::move(*Grant));
+            }
             const auto Sent = co_await Egress_.async_send_to(Net::buffer(Payload.data(), Payload.size()),
                 Target, Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
@@ -603,6 +621,10 @@ namespace Prism::Vless
                 co_return std::unexpected(Cause);
             }
 
+            if (UpPermit)
+            {
+                UpPermit->Finish(Sent);
+            }
             ++DatagramCount_;
             SentBytes_ += Sent;
             Observation_.Transfer(Sent, Prism::Foundation::TrafficObservation::Direction::Upload);
@@ -706,6 +728,23 @@ namespace Prism::Vless
                 co_return std::unexpected(Encoded.error().Cause);
             }
 
+            std::optional<Prism::Contract::PayPermit> DownPermit;
+            if (Prism::Contract::RequiresPermit(Options_.Budget))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(Options_.Budget,
+                    Prism::Contract::PayloadDirection::Download, Size);
+                if (!Grant)
+                {
+                    RecordFailure(Grant.error());
+                    State->ReaderCancellation.emit(Net::cancellation_type::all);
+                    co_return std::unexpected(Grant.error());
+                }
+                if (!Egress_.is_open())
+                {
+                    co_return TunnelResult{};
+                }
+                DownPermit.emplace(std::move(*Grant));
+            }
             const auto Written = co_await Frames_.Write(TxFrame_);
             if (!Written)
             {
@@ -714,6 +753,10 @@ namespace Prism::Vless
                 RecordFailure(Written.error());
                 State->ReaderCancellation.emit(Net::cancellation_type::all);
                 co_return std::unexpected(Written.error());
+            }
+            if (DownPermit)
+            {
+                DownPermit->Finish(Size);
             }
             RecvBytes_ += Size;
             Observation_.Transfer(Size, Prism::Foundation::TrafficObservation::Direction::Download);

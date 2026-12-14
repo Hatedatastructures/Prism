@@ -328,6 +328,8 @@ namespace Prism::Transport::Detail
     {
         CloseDelivered.store(true, std::memory_order_release);
         NotifyDrainState();
+        if (Storage)
+            Storage->Unretain(this);
     }
 
     auto IoActivity::State::RecordCloseAccepted() noexcept

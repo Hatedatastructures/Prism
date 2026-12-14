@@ -269,7 +269,8 @@ namespace Prism::Runtime
             .NativeBufferSize = Run.Services->NativeRelayBufferSize,
             .SetupFailure = DialFailure,
             .ReadLimit = Stream->RelayReadLimit,
-            .DecorateOutbound = std::move(Stream->OutboundDecorator)};
+            .DecorateOutbound = std::move(Stream->OutboundDecorator),
+            .Budget = std::move(Run.Budget)};
         Request.Register =
             [Active = Run.Active, Inbound = Run.InboundRetirement, OutboundSlot = Run.OutboundRetirement](
                 Prism::Network::Relay::Registration& Item) -> std::expected<void, Prism::Fault::Failure>

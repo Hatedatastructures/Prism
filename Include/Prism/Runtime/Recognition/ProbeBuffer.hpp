@@ -15,6 +15,7 @@
 
 #include <boost/asio/awaitable.hpp>
 
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -36,6 +37,8 @@ namespace Prism::Recognition
     public:
         /** @brief 单连接预读预算上限，单位为字节。 */
         static constexpr std::size_t MaxSupportedBytes = 64 * 1024;
+        /** @brief 栈内联探测缓冲容量，覆盖绝大多数首包且免去堆分配与清零。 */
+        static constexpr std::size_t InlineCapacity = 2048U;
 
         /**
          * @brief 构造预读缓冲。
@@ -51,7 +54,11 @@ namespace Prism::Recognition
         [[nodiscard]] auto Size() const noexcept
             -> std::size_t
         {
-            return Storage_->size();
+            if (UsingHeap_)
+            {
+                return Storage_->size();
+            }
+            return InlineSize_;
         }
 
         /**
@@ -61,7 +68,11 @@ namespace Prism::Recognition
         [[nodiscard]] auto Data() const noexcept
             -> std::span<const std::byte>
         {
-            return std::span<const std::byte>(*Storage_);
+            if (UsingHeap_)
+            {
+                return std::span<const std::byte>(*Storage_);
+            }
+            return std::span<const std::byte>(Inline_.data(), InlineSize_);
         }
 
         /**
@@ -71,7 +82,7 @@ namespace Prism::Recognition
         [[nodiscard]] auto Empty() const noexcept
             -> bool
         {
-            return Storage_->empty();
+            return Size() == 0U;
         }
 
         /**
@@ -143,10 +154,7 @@ namespace Prism::Recognition
          * @return 共享持有当前字节存储的只读快照。
          */
         [[nodiscard]] auto Snapshot() const
-            -> ProbeSnapshot
-        {
-            return ProbeSnapshot{Storage_};
-        }
+            -> ProbeSnapshot;
 
         /**
          * @brief 回放缓冲字节，并在末段字节的同一次读取中交付原始终止失败。
@@ -160,18 +168,28 @@ namespace Prism::Recognition
             -> std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>;
 
     private:
+        /** @brief 将内联缓冲提升到堆存储，供超大首包继续追加。 */
+        auto PromoteToHeap(std::size_t ReserveHint)
+            -> void;
+
         /** @brief 快照共享存储时复制字节数组，再执行写入。 */
         auto EnsureWritable()
             -> void;
 
         /** @brief 本连接可保存的最大字节数。 */
         std::size_t MaxBytes_{0};
-        /** @brief 当前预读字节和快照共享的存储。 */
+        /** @brief 内联缓冲当前有效字节数。 */
+        std::size_t InlineSize_{0};
+        /** @brief 是否已提升至堆存储。 */
+        bool UsingHeap_{false};
+        /** @brief 超出内联容量后使用的共享堆存储。 */
         std::shared_ptr<std::vector<std::byte>> Storage_;
         /** @brief 回放层使用的共享字节池。 */
         std::shared_ptr<Prism::Memory::BytePool> Bytes_;
         /** @brief 最近保存的读取终态。 */
         Prism::Fault::Failure Terminal_{};
+        /** @brief 2 KiB 内联探测缓冲，未初始化以消除每次构造清零开销。 */
+        alignas(16) std::array<std::byte, InlineCapacity> Inline_;
     };
 
 } // namespace Prism::Recognition

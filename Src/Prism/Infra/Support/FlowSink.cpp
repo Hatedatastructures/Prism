@@ -47,6 +47,23 @@ namespace Prism::Foundation
         Sink->Report(Event);
     }
 
+    auto TrafficObservation::PublishProgress(std::array<std::size_t, 2>& Pending) const noexcept
+        -> void
+    {
+        if (!Sink || (Pending[0] | Pending[1]) == 0U)
+        {
+            return;
+        }
+        auto Event = Owner;
+        Event.Kind = TrafficEventKind::Bytes;
+        Event.Up = Pending[0];
+        Event.Down = Pending[1];
+        if (Sink->TryProgress(Event))
+        {
+            Pending = {};
+        }
+    }
+
     auto TrafficObservation::Complete(const Prism::Fault::Failure Failure) const noexcept
         -> void
     {

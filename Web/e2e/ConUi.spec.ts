@@ -8,7 +8,7 @@ const Pages = [
     ['/user-groups', '用户组'],
     ['/sessions', '连接'],
     ['/events', '事件流'],
-    ['/ingresses', '代理入口'],
+    ['/ingresses', '端口'],
     ['/protocols', '协议'],
     ['/resources', '资源分析'],
     ['/configuration', '配置'],
@@ -53,6 +53,17 @@ test('所有工作区可渲染，字号与滚动范围符合合同', async ({ pa
             }));
         expect(Body.Font).toContain('Noto Sans SC');
         expect(Body.Size).toBeGreaterThanOrEqual(16);
+        if (Path === '/ingresses' && (page.viewportSize()?.width ?? 0) >= 768) {
+            const Cards = page.getByRole('list', { name: '端口记录' }).getByRole('listitem');
+            await expect(Cards).toHaveCount(3);
+            for (const Card of await Cards.all()) {
+                await expect(Card.getByText('实际绑定地址', { exact: true })).toBeVisible();
+                await expect(Card.getByText('配置监听地址', { exact: true })).toBeVisible();
+                await expect(Card.getByText('代理协议', { exact: true })).toBeVisible();
+                await expect(Card.getByText('承载方式', { exact: true })).toBeVisible();
+            }
+            await page.getByRole('button', { name: '端口对照表' }).click();
+        }
         const CellSizes = await page
             .getByRole('table')
             .locator('tbody td')
@@ -70,28 +81,33 @@ test('所有工作区可渲染，字号与滚动范围符合合同', async ({ pa
             if ((page.viewportSize()?.width ?? 0) >= 768) {
                 expect(
                     CellSizes,
-                    'Ingress fixture must expose all 21 body cells to verify the shared table size.',
-                ).toHaveLength(21);
+                    'Ingress fixture must expose the original 21 cells and the 9 new rate and latency cells.',
+                ).toHaveLength(30);
+                expect(CellSizes.filter((_, Index) => Index % 10 < 7)).toHaveLength(21);
+                for (const Name of ['上行速率', '下行速率', '准入 P95'])
+                    await expect(page.getByRole('columnheader', { name: Name, exact: true })).toBeVisible();
                 expect(
                     CellSizes.map(Cell => Cell.Size),
                     'Ingress table body cells must use the shared 15px text size.',
-                ).toEqual(Array(21).fill(15));
+                ).toEqual(Array(30).fill(15));
             } else {
                 const Entries = page
-                    .getByRole('list', { name: '代理入口记录', exact: true })
+                    .getByRole('list', { name: '端口记录', exact: true })
                     .getByRole('listitem');
                 await expect(Entries).toHaveCount(3);
                 for (const Entry of await Entries.all()) {
                     await expect(Entry).toContainText('配置监听地址');
                     await expect(Entry).toContainText('实际绑定地址');
-                    await Entry.locator('summary').click();
+                    await expect(Entry.locator('summary')).toHaveCount(0);
+                    await expect(Entry.getByText('代理协议', { exact: true })).toBeVisible();
+                    await expect(Entry.getByText('承载方式', { exact: true })).toBeVisible();
                     await expect(Entry).toContainText('代理协议');
                     await expect(Entry).toContainText('承载方式');
                 }
                 const Values = await Entries.locator('dd').evaluateAll(Elements =>
                     Elements.map(Element => parseFloat(getComputedStyle(Element).fontSize)),
                 );
-                expect(Values.length).toBeGreaterThanOrEqual(9);
+                expect(Values.length).toBeGreaterThanOrEqual(15);
                 expect(Values.every(Size => Size >= 15)).toBe(true);
             }
         }
@@ -131,11 +147,11 @@ test('概览呈现运行读数、连接活动和代理资源，并按宽度排�
     await expect(page.getByRole('heading', { name: 'Worker 调度', exact: true })).toBeVisible();
     const Width = await page.evaluate(() => innerWidth);
     await page.screenshot({ path: `../build/WebQa/overview-${Width}.png`, fullPage: true });
-    const IngressAndDispatch = page.getByRole('region', { name: '入口和调度', exact: true });
-    const Columns = await IngressAndDispatch.evaluate(
+    const Directory = page.getByRole('region', { name: '端口、账户与协议', exact: true });
+    const Columns = await Directory.evaluate(
         Element => getComputedStyle(Element).gridTemplateColumns.split(' ').length,
     );
-    expect(Columns).toBe(Width >= 1280 ? 2 : 1);
+    expect(Columns).toBe(Width >= 1280 ? 3 : 1);
     await expect(page.getByRole('heading', { name: '账户使用', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: '协议使用', exact: true })).toBeVisible();
 });
@@ -173,13 +189,20 @@ test('默认真实模式无法连接时不会显示演示数值', async ({ page 
 test('概览资源跳转保留时间并在刷新后保持演示与原目标', async ({ page }) => {
     await page.goto('/?source=demo&range=1h');
     await OpenOverviewDetails(page);
-    await page.getByRole('link', { name: 'worker-01', exact: true }).click();
+    const Dispatch = page.getByRole('region', { name: '线程分流', exact: true });
+    const Worker = Dispatch.getByRole('link', { name: /^worker-01\s/ });
+    await expect(Worker.locator('strong')).toHaveText('worker-01');
+    await expect(Worker).toHaveAttribute('href', /worker=worker-01&process=PRISM-DEMO-01&generation=42/);
+    await Worker.click();
     await expect(page.getByRole('button', { name: '查看 Worker 实例身份', exact: true })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('range')).toBe('1h');
     expect(new URL(page.url()).searchParams.get('worker')).toBe('worker-01');
     await page.reload();
-    await expect(page.getByRole('button', { name: '数据源：演示模式', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '查看 Worker 实例身份', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: '线程诊断' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '数据源：演示模式', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /worker-01/ })).toBeFocused();
     await page.goto('/?source=demo&range=1h');
     await OpenOverviewDetails(page);
     await page.getByRole('link', { name: 'northstar', exact: true }).click();

@@ -1,5 +1,6 @@
 /** @file Assoc.cpp @brief VLESS XUDP UDP 关联、收发循环与排空实现。 */
 #include <Prism/Protocols/Proxy/Vless/Packet/Xudp.hpp>
+#include <optional>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/Assoc.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/FrameRead.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/RootSession.hpp>
@@ -247,31 +248,26 @@ namespace Prism::Vless::Xudp
         boost::system::error_code Error;
         if (Value->Socket.is_open())
         {
-            const auto Local = Value->Socket.local_endpoint(Error);
+            if (Value->SocketProtocol && *Value->SocketProtocol == Target.protocol())
+            {
+                return true;
+            }
+            ++Value->SocketEpoch;
+            Value->Socket.close(Error);
+            Value->SocketProtocol.reset();
             if (Error)
             {
                 Root->RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
                 return false;
             }
-            if (Local.protocol() != Target.protocol())
-            {
-                ++Value->SocketEpoch;
-                Value->Socket.close(Error);
-                if (Error)
-                {
-                    Root->RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
-                    return false;
-                }
-            }
         }
-        if (Value->Socket.is_open())
-            return true;
         Value->Socket.open(Target.protocol(), Error);
         if (Error)
         {
             Root->RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
             return false;
         }
+        Value->SocketProtocol = Target.protocol();
         Value->Socket.bind(Net::ip::udp::endpoint(Target.protocol(), 0), Error);
         if (Error)
         {
@@ -316,6 +312,22 @@ namespace Prism::Vless::Xudp
             co_return Prism::Fault::Code::Canceled;
         if (!OpenSocket(Root, Value, Target))
             co_return Prism::Fault::Code::IoError;
+        std::optional<Prism::Contract::PayPermit> UpPermit;
+        if (Prism::Contract::RequiresPermit(Root->Observation.Budget))
+        {
+            auto Grant = co_await Prism::Contract::ReservePacket(Root->Observation.Budget,
+                Prism::Contract::PayloadDirection::Upload, Packet.Payload.size());
+            if (!Grant)
+            {
+                Root->RecordFailure(Grant.error());
+                co_return Grant.error().Code;
+            }
+            if (Value->Closed.load())
+            {
+                co_return Prism::Fault::Code::Canceled;
+            }
+            UpPermit.emplace(std::move(*Grant));
+        }
         Value->ExpectedSource = Target;
         boost::system::error_code IoError;
         std::size_t Sent = 0U;
@@ -336,6 +348,10 @@ namespace Prism::Vless::Xudp
         {
             if (Sent != Packet.Payload.size())
                 IoError = Net::error::message_size;
+        }
+        if (UpPermit)
+        {
+            UpPermit->Finish(Sent);
         }
         Value->Up += Sent;
         ++Value->Datagrams;
@@ -395,6 +411,7 @@ namespace Prism::Vless::Xudp
     auto Receive(std::shared_ptr<State> Root, std::shared_ptr<Association> Value)
         -> Net::awaitable<void>
     {
+        auto Response = std::make_unique_for_overwrite<std::uint8_t[]>(MaxDatagram);
         while (!Value->Closed.load() && !Root->Stopping.load())
         {
             if (!Value->Socket.is_open())
@@ -410,10 +427,10 @@ namespace Prism::Vless::Xudp
                 }
             }
             const auto Epoch = Value->SocketEpoch;
-            std::array<std::uint8_t, MaxDatagram> Response;
             Net::ip::udp::endpoint Source;
             boost::system::error_code Error;
-            const auto Count = co_await Value->Socket.async_receive_from(Net::buffer(Response), Source,
+            const auto Count = co_await Value->Socket.async_receive_from(
+                Net::buffer(Response.get(), MaxDatagram), Source,
                 Net::redirect_error(Net::use_awaitable, Error));
             if (Epoch != Value->SocketEpoch)
                 continue;
@@ -428,7 +445,23 @@ namespace Prism::Vless::Xudp
                 continue;
             }
             Touch(Root, Value);
-            const std::span<const std::uint8_t> Payload(Response.data(), Count);
+            const std::span<const std::uint8_t> Payload(Response.get(), Count);
+            std::optional<Prism::Contract::PayPermit> DownPermit;
+            if (Prism::Contract::RequiresPermit(Root->Observation.Budget))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(Root->Observation.Budget,
+                    Prism::Contract::PayloadDirection::Download, Count);
+                if (!Grant)
+                {
+                    Root->RecordFailure(Grant.error());
+                    break;
+                }
+                if (Value->Closed.load())
+                {
+                    break;
+                }
+                DownPermit.emplace(std::move(*Grant));
+            }
             auto Wire = EncodeReply({Value->Id, Source, Payload});
             const auto Result = co_await Root->Output->Send({std::move(Wire), Count});
             if (Result.Failure.Failed())
@@ -440,6 +473,10 @@ namespace Prism::Vless::Xudp
             {
                 Root->RecordFailure({Prism::Fault::Code::InvalidArgument});
                 break;
+            }
+            if (DownPermit)
+            {
+                DownPermit->Finish(Result.PayloadBytes);
             }
             Value->Down += Result.PayloadBytes;
             MakeTrafficObservation(Root, Value)

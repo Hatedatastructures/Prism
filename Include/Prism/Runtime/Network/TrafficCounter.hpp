@@ -22,6 +22,7 @@
 #include <expected>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Prism::Runtime
@@ -50,7 +51,7 @@ namespace Prism::Runtime
             /** @brief 真实工作线程数量；另为索引零建立一个队列。 */
             std::size_t Workers{1};
             /** @brief 稀疏计数器允许的条目数上限。 */
-            std::size_t MaxCounterEntries{65536};
+            std::size_t MaxCounterEntries{262144};
         };
 
         /**
@@ -67,6 +68,14 @@ namespace Prism::Runtime
          */
         auto Report(Prism::Foundation::TrafficEvent Event) noexcept
             -> void override;
+
+        /**
+         * @brief 提交可延期的中继进度。
+         * @param Event 由工作线程合并的字节增量。
+         * @return 队列暂满且调用方应保留进度时返回 false，其余情况返回 true。
+         */
+        [[nodiscard]] auto TryProgress(Prism::Foundation::TrafficEvent Event) noexcept
+            -> bool override;
 
         /**
          * @brief 提交真实 admission 时长和数值身份。
@@ -296,7 +305,37 @@ namespace Prism::Runtime
         [[nodiscard]] auto History() const
             -> std::vector<Prism::Statistics::TrafficSample>;
 
+        /**
+         * @brief 控制执行域发布新代次的资源索引。
+         * @param Catalog 以值转移配置目录。
+         * @param Now 启用统计的 Unix 毫秒时间。
+         */
+        auto ConfigureHistory(Prism::Statistics::HistogramCatalog Catalog, const std::uint64_t Now)
+            -> void
+        {
+            Analysis_.Configure(std::move(Catalog), Now);
+        }
+
+        /**
+         * @brief 借用控制执行域中的资源历史。
+         * @return 引用有效期不超过本对象，禁止跨执行域访问。
+         */
+        [[nodiscard]] auto Analysis() const noexcept
+            -> const Detail::HistGather&
+        {
+            return Analysis_;
+        }
+
     private:
+        /**
+         * @brief 校验代次并使用有界队列交付事件。
+         * @param Event 本次入队的观察值。
+         * @param CanDefer 队列暂满时是否由中继暂存。
+         * @return 只在需要调用方继续持有增量时返回 false。
+         */
+        [[nodiscard]] auto Enqueue(const Prism::Foundation::TrafficEvent& Event, bool CanDefer) noexcept
+            -> bool;
+
         /** @brief 动态统计项的范围与身份。 */
         using CounterScope = Prism::Statistics::CounterScope;
 
@@ -385,12 +424,12 @@ namespace Prism::Runtime
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         /** @brief 保存单个工作线程的流量事件队列及计数。 */
-        struct WorkerQueue final
+        struct alignas(64) WorkerQueue final
         {
             /** @brief 普通观察可同时占用的预约数。 */
-            static constexpr std::size_t EventCapacity = 768;
+            static constexpr std::size_t EventCapacity = 4096;
             /** @brief 终态观察可同时占用的预约数。 */
-            static constexpr std::size_t TerminalCapacity = 256;
+            static constexpr std::size_t TerminalCapacity = 1024;
             /** @brief 按两类预约共享的有界事件队列。 */
             boost::lockfree::queue<Prism::Foundation::TrafficEvent,
                 boost::lockfree::capacity<EventCapacity + TerminalCapacity>>
@@ -419,17 +458,17 @@ namespace Prism::Runtime
 
         /**
          * @brief 将单个已出队观察分发到计数器或延迟聚合器。
-         * @param Event 待聚合的观察。
+         * @param Event 按值接收，补全身份后供累计量和历史共用。
          * @return 聚合成功时为 true，无法处理时为 false。
          */
-        [[nodiscard]] auto Accumulate(const Prism::Foundation::TrafficEvent& Event) noexcept
+        [[nodiscard]] auto Accumulate(Prism::Foundation::TrafficEvent Event) noexcept
             -> bool;
 
         /**
-         * @brief 用会话关联补全身份后提交历史聚合。
-         * @param Event 按值接收的观察。
+         * @brief 仅补全缺失的会话归属，保留事件携带的显式身份。
+         * @param[in,out] Event 控制线程当前正在消费的观察。
          */
-        auto ObserveHistory(Prism::Foundation::TrafficEvent Event) noexcept
+        auto ResolveOwner(Prism::Foundation::TrafficEvent& Event) const noexcept
             -> void;
 
         /** @brief 保存统计对象关联的协议、入口、传输和账户标识。 */
@@ -472,11 +511,11 @@ namespace Prism::Runtime
         /** @brief 上次历史采样记录的累计聚合失败数。 */
         std::uint64_t PreviousHistoryFailures_{0};
         /** @brief 入口是否已封止。 */
-        std::atomic<bool> Sealed_{false};
+        alignas(64) std::atomic<bool> Sealed_{false};
         /** @brief 成功入队的观察总数。 */
-        std::atomic<std::uint64_t> Accepted_{0};
+        alignas(64) std::atomic<std::uint64_t> Accepted_{0};
         /** @brief 已从队列取出的观察总数。 */
-        std::atomic<std::uint64_t> ConsumedObservations_{0};
+        alignas(64) std::atomic<std::uint64_t> ConsumedObservations_{0};
         /** @brief 未能分配到有效工作线程队列的观察丢弃数。 */
         std::atomic<std::uint64_t> UnassignedDrops_{0};
         /** @brief 入队被拒的识别延迟观察数。 */

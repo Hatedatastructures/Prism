@@ -133,10 +133,15 @@ jobs:
           Get-FileHash -Algorithm SHA256 -LiteralPath build/src/Prism.exe,build/src/Prism.json
 
       - name: Create Archive
+        shell: pwsh
         run: |
-          mkdir -p release
-          cp build/src/Prism.exe release/
-          cd release && 7z a -tzip prism-windows-x64.zip Prism.exe
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item -LiteralPath build/src/Prism.exe -Destination release/Prism.exe
+          Copy-Item -LiteralPath build/src/Prism.json -Destination release/Prism.example.json
+          Push-Location release
+          7z a -tzip prism-windows-x64.zip Prism.exe Prism.example.json
+          Get-FileHash -Algorithm SHA256 -LiteralPath Prism.exe,Prism.example.json,prism-windows-x64.zip
+          Pop-Location
 
       - name: Upload Archive
         uses: actions/upload-artifact@v6
@@ -200,8 +205,10 @@ jobs:
       - name: Create Archive
         run: |
           mkdir -p release
-          cp build/src/Prism release/
-          cd release && tar -czvf prism-linux-x64.tar.gz Prism
+          cp build/src/Prism release/Prism
+          cp build/src/Prism.json release/Prism.example.json
+          cd release && tar -czvf prism-linux-x64.tar.gz Prism Prism.example.json
+          sha256sum Prism Prism.example.json prism-linux-x64.tar.gz
 
       - name: Upload Archive
         uses: actions/upload-artifact@v6
@@ -237,8 +244,9 @@ jobs:
         run: >-
           cmake --build build --parallel 4 --target
           CryptoPropertyTest ProtocolCodecPropertyTest TransportPropertyTest
-          LifecyclePropertyTest ConcurrencyPropertyTest RecognitionPropertyTest
-          CompositePropertyTest
+          LifecyclePropertyTest RecoveryPropertyTest ConcurrencyPropertyTest
+          RecognitionPropertyTest CompositePropertyTest SecurityPropertyTest
+          PublicNetPropertyTest QuicNetPropertyTest AuditPropertyTest GovernPropertyTest
 
       - name: Run Tests
         run: >-

@@ -115,6 +115,8 @@ namespace Prism::Runtime::Detail
                 CloseSocket(*DirectSocket);
                 return {};
             }
+            boost::system::error_code KeepAliveError;
+            DirectSocket->set_option(Net::socket_base::keep_alive(true), KeepAliveError);
 
             Transport = Prism::Transport::MakeReliable(std::move(*DirectSocket));
             if (!Transport)
@@ -128,7 +130,7 @@ namespace Prism::Runtime::Detail
 
             return PreparedListenerAdmission{std::move(Transport), std::move(ConnectionSlot),
                 std::move(RejectionDrain), std::move(Selection->Peer), Selection->Worker,
-                std::move(Selection->GenerationPin)};
+                std::move(Selection->GenerationPin), std::move(Selection->PeerAddress)};
         }
         catch (...)
         {
@@ -157,32 +159,28 @@ namespace Prism::Runtime::Detail
     {
         WorkerSelection Selection;
         Selection.Peer = "unknown";
-        boost::system::error_code EndpointError;
-        const auto Remote = Socket.remote_endpoint(EndpointError);
-        if (!EndpointError)
-            Selection.Peer = FormatAddressFast(Remote.address());
-        if (Input.PreselectedWorker && Input.Workers && Input.Workers->Find(Input.PreselectedWorker))
+        if (Input.PeerAddress)
+        {
+            Selection.PeerAddress = *Input.PeerAddress;
+            Selection.Peer = FormatAddressFast(*Input.PeerAddress);
+        }
+        else
+        {
+            boost::system::error_code EndpointError;
+            const auto Remote = Socket.remote_endpoint(EndpointError);
+            if (!EndpointError)
+            {
+                Selection.PeerAddress = Remote.address();
+                Selection.Peer = FormatAddressFast(Remote.address());
+            }
+        }
+        if (Input.Workers)
         {
             Selection.Worker = Input.PreselectedWorker;
         }
         else
         {
-            auto Index = Input.Balancer.Select();
-            if (Input.Workers && Input.Workers->Size() > 1U)
-            {
-                const auto Count = Input.Workers->Size();
-                const auto AltIndex = (Index + 1U + (Count / 2U)) % Count;
-                const auto* First =
-                    Input.Workers->Find(Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)});
-                const auto* Second =
-                    Input.Workers->Find(Prism::WorkerId{static_cast<std::uint64_t>(AltIndex + 1U)});
-                if (First && Second && Second->IsAccepting() &&
-                    (!First->IsAccepting() || Second->ActiveLoad() < First->ActiveLoad()))
-                {
-                    Index = AltIndex;
-                }
-            }
-            Selection.Worker = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
+            Selection.Worker = Prism::WorkerId{1U};
         }
         Selection.Executor = Input.ListenerExecutor;
         if (!Input.Publication)

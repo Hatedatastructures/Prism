@@ -6,8 +6,10 @@
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
@@ -18,6 +20,7 @@
 #include <atomic>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <utility>
 
@@ -73,6 +76,10 @@ namespace Prism::Operations::HttpConnection
         std::atomic<bool> ResponseOutstanding{false};
         /** @brief 是否已请求关闭连接。 */
         std::atomic<bool> CloseRequested{false};
+        /** @brief 接受连接时记录的对端源地址。 */
+        std::optional<Net::ip::address> RemoteAddress;
+        /** @brief 归属本连接的源 IP 并发准入租约。 */
+        Prism::Foundation::IngressLease IpLease;
     };
 
     /**

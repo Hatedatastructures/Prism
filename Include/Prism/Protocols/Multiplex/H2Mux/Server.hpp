@@ -27,10 +27,21 @@ namespace Prism::Mux::H2Mux
 
         /**
          * @brief 驱动帧循环，结束时请求关闭并尝试排空。
+         * @details 零字节读复位单独保留在连接终态中。
          * @return 等待运行和关闭尝试；失败返回原因，无其他失败但尚未退休时返回 Blocked。
          */
         [[nodiscard]] auto Run()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+
+        /**
+         * @brief 读取传给子流的首个连接终态，独立于资源排空回执。
+         * @return 原始终态及其系统错误，尚未观察到终态时返回成功值。
+         */
+        [[nodiscard]] auto ConnectionTerminal() const noexcept
+            -> Prism::Fault::Failure
+        {
+            return State_->ConnectionTerminal.Load();
+        }
 
         /**
          * @brief 排空同一连接及其活动流。

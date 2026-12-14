@@ -6,6 +6,7 @@
 
 #include <Prism/Application/Admin/Metrics.hpp>
 #include <Prism/Application/Admin/Model/QueryPage.hpp>
+#include <Prism/Application/Admin/Model/Readings.hpp>
 #include <Prism/Infra/Support/EntityId.hpp>
 #include <Prism/Telemetry/Statistics/Analysis/Snapshots.hpp>
 #include <Prism/Telemetry/Statistics/FlowHistogram.hpp>
@@ -401,7 +402,7 @@ namespace Prism::Operations
 
     /** @brief 管理接口支持的查询类型。 */
     using ManagementQueryValue = std::variant<OverviewRead, IngressesRead, GroupsRead, ProtocolsRead,
-        OperationsRead, SessionTraceRead, EventsRead>;
+        OperationsRead, SessionTraceRead, EventsRead, HistoryRead, UsageRead, SearchRead>;
 
     /** @brief 管理查询及其关联请求标识。 */
     struct ManagementQuery final
@@ -414,6 +415,6 @@ namespace Prism::Operations
 
     /** @brief 管理查询可能返回的快照或分页结果。 */
     using ManagementPayload = std::variant<OverviewSnapshot, Page<IngressSnapshot>, Page<GroupSnapshot>,
-        Page<ProtocolSnapshot>, Page<OperationSnapshot>, TracePageSnapshot>;
+        Page<ProtocolSnapshot>, Page<OperationSnapshot>, TracePageSnapshot, HistoryWindows, UsageView, SearchResults>;
 
 } // namespace Prism::Operations

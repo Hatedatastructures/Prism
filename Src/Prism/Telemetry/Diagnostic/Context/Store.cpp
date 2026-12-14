@@ -4,6 +4,7 @@
 #include <Prism/Telemetry/Diagnostic/Context/Storage.hpp>
 
 #include <bit>
+#include <new>
 #include <utility>
 
 namespace Prism::Diagnose::Detail
@@ -73,10 +74,14 @@ namespace Prism::Diagnose::Detail
     auto ContextPool::TryAcquire() noexcept
         -> Slot*
     {
-        const auto Start = Hint_.fetch_add(1U, std::memory_order_relaxed) % WordCount;
+        const auto Start = Hint_.fetch_add(1U, std::memory_order_relaxed);
         for (std::size_t Offset = 0U; Offset < WordCount; ++Offset)
         {
-            const auto WordIndex = (Start + Offset) % WordCount;
+            auto WordIndex = (Start + Offset) % InlineWords;
+            if (Offset >= InlineWords)
+            {
+                WordIndex = InlineWords + (Start + Offset - InlineWords) % (WordCount - InlineWords);
+            }
             auto Used = Used_[WordIndex].load(std::memory_order_relaxed);
             for (unsigned Attempt = 0U; Attempt < 4U && Used != UINT64_MAX; ++Attempt)
             {
@@ -85,9 +90,24 @@ namespace Prism::Diagnose::Detail
                 if (Used_[WordIndex].compare_exchange_strong(Used, Used | Mask, std::memory_order_acquire,
                         std::memory_order_relaxed))
                 {
-                    auto* Result = &Slots_[WordIndex * 64U + Bit];
+                    const auto Index = WordIndex * 64U + static_cast<std::size_t>(Bit);
+                    Slot* Result = nullptr;
+                    if (Index < Slots_.size())
+                    {
+                        Result = &Slots_[Index];
+                        Result->Value = {};
+                    }
+                    else
+                    {
+                        Result = new (std::nothrow) Slot{};
+                        if (!Result)
+                        {
+                            Used_[WordIndex].fetch_and(~Mask, std::memory_order_release);
+                            return nullptr;
+                        }
+                    }
+                    Result->Index = static_cast<std::uint32_t>(Index);
                     Result->References.store(1U, std::memory_order_relaxed);
-                    Result->Value = {};
                     return Result;
                 }
             }
@@ -100,7 +120,11 @@ namespace Prism::Diagnose::Detail
     {
         if (Value && Value->References.fetch_sub(1U, std::memory_order_acq_rel) == 1U)
         {
-            const auto Index = static_cast<std::size_t>(Value - Slots_.data());
+            const auto Index = Value->Index;
+            if (Index >= Slots_.size())
+            {
+                delete Value;
+            }
             Used_[Index / 64U].fetch_and(~(std::uint64_t{1U} << (Index % 64U)), std::memory_order_release);
         }
     }

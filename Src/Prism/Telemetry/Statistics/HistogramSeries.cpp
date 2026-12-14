@@ -55,6 +55,7 @@ namespace Prism::Statistics
         constexpr auto Limit = (std::numeric_limits<std::uint64_t>::max)();
         if (Value.UpBytes > Limit - Target.UpBytes || Value.DownBytes > Limit - Target.DownBytes ||
             Value.Events > Limit - Target.Events || Value.Errors > Limit - Target.Errors ||
+            Value.ObservedMilliseconds > Limit - Target.ObservedMilliseconds ||
             Value.Quality.Dropped > Limit - Target.Quality.Dropped ||
             Value.Quality.AggregationFailures > Limit - Target.Quality.AggregationFailures ||
             !Target.Latency.Merge(Value.Latency))
@@ -66,6 +67,7 @@ namespace Prism::Statistics
         Target.DownBytes += Value.DownBytes;
         Target.Events += Value.Events;
         Target.Errors += Value.Errors;
+        Target.ObservedMilliseconds += Value.ObservedMilliseconds;
         Target.Active = Value.Active;
         Target.Quality.Dropped += Value.Quality.Dropped;
         Target.Quality.AggregationFailures += Value.Quality.AggregationFailures;

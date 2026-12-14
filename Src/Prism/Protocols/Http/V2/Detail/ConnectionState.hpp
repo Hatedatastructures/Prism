@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -152,32 +153,53 @@ namespace Prism::Http2::Detail
         [[nodiscard]] auto Feed(std::span<const std::byte> Data, std::error_code& ErrorCode, FrameSink& Sink)
             -> bool
         {
+            if (RxOffset_ != 0U && (RxOffset_ >= RxBuffer_.size() || RxOffset_ >= 32768U))
+            {
+                CompactRxBuffer();
+            }
             RxBuffer_.insert(RxBuffer_.end(), Data.begin(), Data.end());
             std::size_t Consumed = 0U;
 
-            /** @brief 离开作用域时从接收缓冲移除已消费前缀。 */
+            /** @brief 离开作用域时推进接收偏移，全消费或超过阈值时再压实，消除每次 Feed 的 O(N) memmove。 */
             struct PrefixCleanup final
             {
-                /** @brief 要原地删除已消费前缀的接收缓冲。 */
-                std::vector<std::byte>& Buffer;
-                /** @brief 已识别为完整并处理的前缀字节数。 */
+                /** @brief 接收缓冲与游标所属的连接状态。 */
+                ConnState& Owner;
+                /** @brief 本次已识别并处理的字节数。 */
                 const std::size_t& Count;
 
-                /** @brief 删除记录的全部已消费前缀。 */
+                /** @brief 推进游标并在适当时机压实。 */
                 ~PrefixCleanup() noexcept
                 {
                     if (Count != 0U)
-                        Buffer.erase(Buffer.begin(), Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
+                    {
+                        Owner.RxOffset_ += Count;
+                        if (Owner.RxOffset_ >= Owner.RxBuffer_.size())
+                        {
+                            Owner.RxBuffer_.clear();
+                            Owner.RxOffset_ = 0U;
+                        }
+                        else if (Owner.RxOffset_ >= 32768U)
+                        {
+                            Owner.CompactRxBuffer();
+                        }
+                    }
                 }
-            } Cleanup{RxBuffer_, Consumed};
+            } Cleanup{*this, Consumed};
+
+            const auto ActiveRx = [&]() noexcept -> std::span<const std::byte>
+            {
+                return std::span<const std::byte>(RxBuffer_).subspan(RxOffset_);
+            };
 
             if (IsServer_ && !PrefaceChecked_)
             {
                 constexpr std::string_view Preface{"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"};
-                const auto Count = (std::min)(RxBuffer_.size(), Preface.size());
+                const auto Window = ActiveRx();
+                const auto Count = (std::min)(Window.size(), Preface.size());
                 for (std::size_t Index = 0; Index < Count; ++Index)
                 {
-                    if (std::to_integer<char>(RxBuffer_[Index]) != Preface[Index])
+                    if (std::to_integer<char>(Window[Index]) != Preface[Index])
                     {
                         ErrorCode = make_error_code(Error::ProtocolError);
                         return false;
@@ -185,7 +207,7 @@ namespace Prism::Http2::Detail
                 }
                 if (!PrefaceChecked_)
                 {
-                    if (RxBuffer_.size() < Preface.size())
+                    if (Window.size() < Preface.size())
                     {
                         ErrorCode.clear();
                         return true;
@@ -194,9 +216,9 @@ namespace Prism::Http2::Detail
                     PrefaceChecked_ = true;
                 }
             }
-            while (RxBuffer_.size() - Consumed >= FrameHeaderSize)
+            while (ActiveRx().size() - Consumed >= FrameHeaderSize)
             {
-                const auto Remaining = std::span<const std::byte>(RxBuffer_).subspan(Consumed);
+                const auto Remaining = ActiveRx().subspan(Consumed);
                 const auto Header = ParseFrameHeader(Remaining);
                 if (!Header)
                 {
@@ -270,8 +292,31 @@ namespace Prism::Http2::Detail
         bool PrefaceChecked_{false};
         /** @brief 客户端是否已产出连接前导码。 */
         bool PrefaceSent_{false};
+        /** @brief 压实已消费的接收缓冲前缀并归零游标。 */
+        auto CompactRxBuffer() noexcept
+            -> void
+        {
+            if (RxOffset_ == 0U)
+            {
+                return;
+            }
+            if (RxOffset_ >= RxBuffer_.size())
+            {
+                RxBuffer_.clear();
+            }
+            else
+            {
+                const auto Remaining = RxBuffer_.size() - RxOffset_;
+                std::memmove(RxBuffer_.data(), RxBuffer_.data() + RxOffset_, Remaining);
+                RxBuffer_.resize(Remaining);
+            }
+            RxOffset_ = 0U;
+        }
+
         /** @brief 保存跨读取的未完整帧或连接前导码。 */
         std::vector<std::byte> RxBuffer_;
+        /** @brief RxBuffer_ 中尚未消费字节的起始偏移。 */
+        std::size_t RxOffset_{0U};
         /** @brief 保存尚未移交给调用方的出站帧。 */
         std::vector<std::byte> TxBuffer_;
         /** @brief 是否已请求收集，包含构建失败后的收集标志。 */

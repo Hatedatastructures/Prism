@@ -18,6 +18,17 @@ export function NearestTimeIndex(Times: readonly number[], Target: number): numb
     return Target - (Times[Before] ?? 0) > (Times[Low] ?? 0) - Target ? Low : Before;
 }
 
+/** @brief 请求的时间戳可略有偏移。只匹配半个采样窗口内的点，明确缺测的时段不借相邻读数。 */
+export function SampleIndex(
+    Times: readonly number[], Target: number, ResolutionMs: number,
+    Gaps: readonly Readonly<{ From: string; To: string }>[],
+): number | null {
+    if (Gaps.some(Gap => Target >= Date.parse(Gap.From) && Target < Date.parse(Gap.To))) return null;
+    const Index = NearestTimeIndex(Times, Target);
+    const Time = Times[Index];
+    return Time !== undefined && (Time === Target || Math.abs(Time - Target) < ResolutionMs / 2) ? Index : null;
+}
+
 /** @brief 按时间顺序切分有限值，缺测不连接、不补零。 */
 export function FiniteTimeSegments<Point extends TimeSeriesPoint>(
     Points: readonly Point[],
@@ -58,6 +69,31 @@ export function IntegerTicks(Max: number): readonly number[] {
     const SafeMax = Number.isFinite(Max) && Max > 0 ? Math.ceil(Max) : 1;
     const Step = Math.max(1, Math.ceil(LinearTicks(SafeMax)[1] ?? 1));
     return Array.from({ length: Math.ceil(SafeMax / Step) + 1 }, (_, Index) => Index * Step);
+}
+
+const Calendar = { month: '2-digit', day: '2-digit' } as const;
+const Clock = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const;
+const Minutes = new Intl.DateTimeFormat('zh-CN', Clock);
+const Seconds = new Intl.DateTimeFormat('zh-CN', { ...Clock, second: '2-digit' });
+const Days = new Intl.DateTimeFormat('zh-CN', Calendar);
+const DayMinutes = new Intl.DateTimeFormat('zh-CN', { ...Calendar, ...Clock });
+const Timestamp = new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric', ...Calendar, ...Clock, second: '2-digit',
+});
+
+/** @brief 按实际采样跨度选择历史刻度。跨日读数带日期，短区间保留秒。 */
+export function HistoryTimeLabels(Points: readonly TimeSeriesPoint[]) {
+    const Start = Points[0]?.Time ?? 0;
+    const End = Points.at(-1)?.Time ?? Start;
+    const Span = End - Start;
+    const CrossesDay = new Date(Start).toDateString() !== new Date(End).toDateString();
+    // 一张图最多五个时间刻度。长窗口用月日给窄屏留出刻度间距。
+    const Day = 86_400_000;
+    const Axis = Span >= 5 * Day ? Days : Span >= Day ? DayMinutes : Span >= 300_000 ? Minutes : Seconds;
+    return {
+        FormatAxisTime: Axis.format,
+        FormatTime: CrossesDay ? Timestamp.format : Seconds.format,
+    };
 }
 
 /** @brief 为实际采样选择轴标签，按绘图宽度换算的时间间距避开重叠。 */

@@ -1,12 +1,14 @@
 /** @file Admin.cpp @brief Operations 管理面查询快照构造实现。 */
 #include <Prism/Application/Commands/Query/Admin.hpp>
 #include <Prism/Application/Commands/Query/SnapshotBuilder.hpp>
+#include <Prism/Application/Composition/ProtocolCatalog.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 #include <Prism/Runtime/WorkGroup.hpp>
 
 #include <boost/unordered/unordered_flat_map.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -25,11 +27,25 @@ namespace Prism::Application::OperationsManagementQueries
 {
     namespace
     {
-        [[nodiscard]] auto OperationCommand(Prism::Statistics::Scope Scope) noexcept
+        [[nodiscard]] auto OperationCommand(const Prism::Statistics::DetailedEvent& Event) noexcept
             -> const char*
         {
             using enum Prism::Statistics::Scope;
-            switch (Scope)
+            using Action = Prism::Statistics::ProcessAction;
+            switch (Event.Action)
+            {
+            case Action::Validate:
+                return "configuration_validate";
+            case Action::Apply:
+                return "configuration_apply";
+            case Action::Persist:
+                return "configuration_persist";
+            case Action::Drain:
+                return "process_drain";
+            case Action::None:
+                break;
+            }
+            switch (Event.ScopeValue)
             {
             case Worker:
                 return "worker_drain";
@@ -66,7 +82,7 @@ namespace Prism::Application::OperationsManagementQueries
             Item.Session = Event.Session;
             Item.Stream = Event.Stream;
             Item.Task = Event.Task;
-            Item.Command = OperationCommand(Event.ScopeValue);
+            Item.Command = OperationCommand(Event);
             Item.UpdatedAt = Event.Timestamp;
             if (Hit.Accepted_)
             {
@@ -379,6 +395,95 @@ namespace Prism::Application::OperationsManagementQueries
             Prism::Operations::ManagementPayload{std::move(Page)}, {}};
     }
 
+    namespace
+    {
+        [[nodiscard]] auto RawAssociations(const RunGenSnap& Generation)
+            -> std::optional<std::uint64_t>
+        {
+            const auto& Selection = Generation.Services.DatagramSelection;
+            if (!Selection || !Selection->Raw())
+            {
+                return std::nullopt;
+            }
+            const auto& Raw = *Selection->Raw();
+            std::uint64_t Count{0};
+            for (const auto& Bindings : {Raw.Bindings(), Raw.RetiredBindings()})
+            {
+                for (const auto& Binding : Bindings)
+                {
+                    if (!Binding.Owner)
+                    {
+                        continue;
+                    }
+                    const auto Current = Binding.Owner->ActiveAssociationCount();
+                    if (!Current)
+                    {
+                        return std::nullopt;
+                    }
+                    Count += *Current;
+                }
+            }
+            return Count;
+        }
+    } // namespace
+
+    auto ConfigureHistory(RuntimeState& State)
+        -> void
+    {
+        const auto Generation = State.ActiveGenerationSnapshot();
+        const bool Enabled = State.Traffic && Generation && State.StorageOwner &&
+            Generation->Accounts.Directory && State.Process;
+        if (!Enabled)
+        {
+            return;
+        }
+        const auto& Configuration = Generation->Generation->Configuration();
+        if (!Configuration.Operations.Enabled)
+        {
+            return;
+        }
+        Prism::Statistics::HistogramCatalog Catalog;
+        Catalog.InstanceKey = State.StorageOwner->InstanceKey();
+        Catalog.Incarnation = State.StorageOwner->Incarnation();
+        Catalog.Generation = Generation->Id().Value();
+        Catalog.Workers = State.Process->Workers().Size();
+        Catalog.Interval = Configuration.Statistics.Interval;
+        Catalog.MemoryBudgetBytes = Configuration.Storage.HistoryMaxBytes;
+        const auto& Mappings = *Generation->Accounts.Directory;
+        Catalog.Accounts.reserve(Mappings.Active.size());
+        for (const auto& [Name, Id] : Mappings.Active)
+        {
+            const auto& Entry = Configuration.Accounts.at(Mappings.Accounts.at(Name));
+            Catalog.Accounts.push_back({Id.Value(), Name, Entry.GroupId.value_or("")});
+        }
+        for (const auto& Listener : Configuration.Listeners.Tcp)
+        {
+            Catalog.Ingresses.push_back({Catalog.Ingresses.size() + 1U, Listener.Id,
+                static_cast<std::uint8_t>(Prism::Foundation::TrafficTransport::Tcp)});
+        }
+        using Transport = Prism::Foundation::TrafficTransport;
+        if (!Configuration.Listeners.Udp.empty())
+        {
+            Catalog.Ingresses.push_back({1U, Configuration.Listeners.Udp.front().Id,
+                static_cast<std::uint8_t>(Transport::Udp)});
+        }
+        if (!Configuration.Listeners.Quic.empty())
+        {
+            Catalog.Ingresses.push_back({1U, Configuration.Listeners.Quic.front().Id,
+                static_cast<std::uint8_t>(Transport::Quic)});
+        }
+        for (const auto& Protocol : Configuration.Protocols)
+        {
+            const auto Type = ProtocolTypeForBuiltin(Protocol.Builtin);
+            if (!Type)
+            {
+                continue;
+            }
+            Catalog.Protocols.push_back({Catalog.Protocols.size() + 1U, Protocol.Id, *Type});
+        }
+        State.Traffic->ConfigureHistory(std::move(Catalog), UnixMilliseconds());
+    }
+
     [[nodiscard]] auto MakeIngresses(const std::shared_ptr<RuntimeState>& State,
         const IngressesQueryRequest& Request)
         -> QueryRes
@@ -394,13 +499,25 @@ namespace Prism::Application::OperationsManagementQueries
         std::vector<Prism::Operations::IngressSnapshot> Values;
         const IngressSnapshotBuilder Builder{Configuration, Values};
         Builder.AppendTcp(Configuration.Listeners.Tcp, State->Listeners);
+        if (!State->Listeners.empty())
+        {
+            std::vector<std::uint64_t> Counts(Values.size());
+            State->Listeners.front()->Registry().CountActive(Counts, {});
+            for (std::size_t Index = 0; Index < Counts.size() && Index < State->Listeners.size(); ++Index)
+            {
+                if (State->Listeners[Index])
+                {
+                    Values[Index].ActiveConnections = Counts[Index];
+                }
+            }
+        }
         std::optional<std::string> UdpBound;
         if (State->DatagramListener)
         {
             UdpBound = EndpointText(State->DatagramListener->LocalEndpoint());
         }
         Builder.Append(Configuration.Listeners.Udp,
-            IngressTransportSnapshot{"udp", Request.Health.UdpReady, UdpBound, std::nullopt});
+            IngressTransportSnapshot{"udp", Request.Health.UdpReady, UdpBound, RawAssociations(*Generation)});
         std::optional<std::uint64_t> QuicCount;
         if (State->QuicConnectionRegistry)
         {
@@ -426,54 +543,56 @@ namespace Prism::Application::OperationsManagementQueries
             return QueryRes::Unavailable(Correlation);
         const auto& Configuration = Generation->Generation->Configuration();
         std::vector<Prism::Operations::GroupSnapshot> Values;
+        const auto& Directory = Generation->Accounts.Directory;
+        if (!Directory || !Generation->Accounts.Store)
+        {
+            return QueryRes::Unavailable(Correlation);
+        }
         Values.reserve(Configuration.AccountGroups.size());
         for (const auto& Group : Configuration.AccountGroups)
         {
-            std::uint64_t ConfiguredCount = 0;
-            for (const auto& Account : Configuration.Accounts)
-                if (Account.GroupId && *Account.GroupId == Group.Id)
-                    ++ConfiguredCount;
-            std::optional<Prism::Statistics::TrafficValue> Traffic;
+            auto& Item = Values.emplace_back();
+            Item.Id = Group.Id;
+            Item.Name = Group.Name;
+            Item.ActiveSessions = 0U;
             if (State->Traffic)
             {
-                Traffic.emplace();
+                Item.Traffic.emplace();
             }
-            Values.push_back({Group.Id, Group.Name, ConfiguredCount, 0U, 0U, Traffic});
         }
-        for (const auto& Account : MakeAccountValues(State))
+        for (const auto& Account : Configuration.Accounts)
         {
             if (!Account.GroupId)
+            {
                 continue;
-            const auto Group = std::find_if(Values.begin(), Values.end(),
-                [&Account](const auto& Value) { return Value.Id == *Account.GroupId; });
-            if (Group == Values.end())
+            }
+            auto& Group = Values.at(Directory->Groups.at(*Account.GroupId));
+            ++Group.ConfiguredAccounts;
+            const auto Found = Directory->Active.find(Account.Id);
+            if (Found == Directory->Active.end())
+            {
                 continue;
-            if (Account.ActiveSessions != 0U)
-                ++Group->ActiveAccounts;
-            if (Group->ActiveSessions)
-                *Group->ActiveSessions += Account.ActiveSessions;
-            if (Group->Traffic && Account.Traffic)
-                *Group->Traffic += *Account.Traffic;
+            }
+            const auto Binding = Generation->Accounts.Store->FindById(Found->second);
+            if (!Binding)
+            {
+                continue;
+            }
+            const auto Sessions = Binding->Runtime()->ActiveConnections();
+            if (Sessions > 0U)
+            {
+                ++Group.ActiveAccounts;
+            }
+            *Group.ActiveSessions += Sessions;
+            if (Group.Traffic)
+            {
+                *Group.Traffic += State->Traffic->Value(Prism::Statistics::Scope::Account,
+                    Found->second.Value());
+            }
         }
         const auto Page = PageByOffset(Values, QueryValue.Page);
         return QueryRes{Correlation, Prism::Operations::QueryStatus::Ok,
             Prism::Operations::ManagementPayload{Page}, {}};
-    }
-
-    [[nodiscard]] auto MakeAccountValues(const std::shared_ptr<RuntimeState>& State)
-        -> std::vector<Prism::Operations::AccountSnapshot>
-    {
-        std::vector<Prism::Operations::AccountSnapshot> Result;
-        if (!State || !State->GenerationPublisher)
-            return Result;
-        const auto Publication = State->GenerationPublisher->Read();
-        const auto Generation =
-            std::dynamic_pointer_cast<const Prism::Application::RunGenSnap>(Publication.Active);
-        if (!Generation || !Generation->Accounts.Store || !Publication.Accounts)
-            return Result;
-        const ManagementAccountSnapshotContext Snapshot{State, Generation, Publication.Accounts};
-        Generation->Accounts.Store->ForEach(AccountSnapshotCollector{Result, Snapshot});
-        return Result;
     }
 
     [[nodiscard]] auto MakeOverview(const std::shared_ptr<RuntimeState>& State,
@@ -516,7 +635,7 @@ namespace Prism::Application::OperationsManagementQueries
             Result.QuicConnections = State->QuicConnectionRegistry->ActiveConnectionCount();
         else if (!State->QuicConfigured)
             Result.QuicConnections = 0U;
-        Result.UdpConnections.reset();
+        Result.UdpConnections = RawAssociations(*Generation);
         if (State->Traffic)
         {
             Result.Traffic = State->Traffic->Value(Prism::Statistics::Scope::Process, Result.Process.Value());
@@ -563,9 +682,17 @@ namespace Prism::Application::OperationsManagementQueries
         }
         PopulateMemorySnapshot(*State, Result.Memory);
         Result.Protocols = MakeProtocolSnapshots(*State, *Generation);
-        for (const auto& Account : MakeAccountValues(State))
-            if (Account.ActiveSessions != 0U)
-                ++Result.ActiveAccounts;
+        if (Generation->Accounts.Store)
+        {
+            Generation->Accounts.Store->ForEach(
+                [&Result](const auto& Binding)
+                {
+                    if (Binding->Runtime()->ActiveConnections() != 0U)
+                    {
+                        ++Result.ActiveAccounts;
+                    }
+                });
+        }
         return QueryRes{Correlation, Prism::Operations::QueryStatus::Ok,
             Prism::Operations::ManagementPayload{std::move(Result)}, {}};
     }
@@ -609,12 +736,52 @@ namespace Prism::Application::OperationsManagementQueries
         }
     }
 
+    namespace
+    {
+        [[nodiscard]] auto LatencyFor(const Prism::Statistics::LatencyHistogram& Histogram)
+            -> Prism::Operations::LatencySummary
+        {
+            Prism::Operations::LatencySummary Result;
+            Result.Name = "recognition_admission";
+            Result.SampleCount = Histogram.Count();
+            Result.Available = Result.SampleCount != 0U;
+            if (const auto P50 = Histogram.Percentile(50))
+            {
+                Result.P50Milliseconds = *P50 / 1'000U;
+            }
+            if (const auto P95 = Histogram.Percentile(95))
+            {
+                Result.P95Milliseconds = *P95 / 1'000U;
+            }
+            if (const auto P99 = Histogram.Percentile(99))
+            {
+                Result.P99Milliseconds = *P99 / 1'000U;
+            }
+            Result.MaximumMilliseconds = Histogram.Maximum / 1'000U;
+            return Result;
+        }
+    } // namespace
+
     [[nodiscard]] auto MakeProtocolSnapshots(const RuntimeState& State,
         const Prism::Application::RunGenSnap& Generation)
         -> std::vector<Prism::Operations::ProtocolSnapshot>
     {
         const auto& Configuration = Generation.Generation->Configuration();
         std::vector<Prism::Operations::ProtocolSnapshot> Result;
+        std::array<std::uint64_t, 256> Counts{};
+        if (!State.Listeners.empty())
+        {
+            State.Listeners.front()->Registry().CountActive({}, Counts);
+        }
+        std::unordered_map<std::string_view, std::uint64_t> BindingCounts;
+        BindingCounts.reserve(Configuration.Protocols.size());
+        for (const auto& Binding : Configuration.ProtocolBindings)
+        {
+            if (Binding.TcpEnabled || Binding.UdpEnabled)
+            {
+                ++BindingCounts[Binding.ProtocolId];
+            }
+        }
         Result.reserve(Configuration.Protocols.size());
         for (const auto& Protocol : Configuration.Protocols)
         {
@@ -623,49 +790,58 @@ namespace Prism::Application::OperationsManagementQueries
             Item.Name = Protocol.Name;
             if (Protocol.Quic)
             {
-                Item.ActiveSessions = std::nullopt;
-                Item.Coverage = "QUIC admission 尚未发布协议关联统计，活动 Session 与流量显示为不可用";
+                if (State.QuicConnectionRegistry)
+                {
+                    Item.ActiveSessions =
+                        State.QuicConnectionRegistry->ActiveConnectionCountByBinding(Protocol.Id);
+                }
+                else
+                {
+                    Item.ActiveSessions = 0U;
+                }
+                Item.Coverage = "按协议绑定统计 QUIC 活跃连接与有效载荷";
             }
             else
             {
                 Item.ActiveSessions = 0U;
                 Item.Coverage = "活动数仅统计 TCP Session；流量按已接受 Session 的协议身份聚合";
             }
-            for (const auto& Binding : Configuration.ProtocolBindings)
-                if (Binding.ProtocolId == Protocol.Id && (Binding.TcpEnabled || Binding.UdpEnabled))
-                    ++Item.ConfiguredBindings;
-            const auto Type = ProtocolTypeForName(Protocol.Name);
-            if (Type && State.Traffic && !Protocol.Quic)
-                Item.Traffic = State.Traffic->Value(Prism::Statistics::Scope::Protocol, *Type);
-            Result.push_back(std::move(Item));
-        }
-        if (!State.Listeners.empty())
-        {
-            for (const auto& [Id, Session] : *State.Listeners.front()->Registry().Snapshot())
+            if (const auto CountIt = BindingCounts.find(Protocol.Id); CountIt != BindingCounts.end())
             {
-                (void)Id;
-                for (auto& Protocol : Result)
+                Item.ConfiguredBindings = CountIt->second;
+            }
+            const auto Type = ProtocolTypeForBuiltin(Protocol.Builtin);
+            if (Type)
+            {
+                Item.Name = Prism::Contract::ToStringView(static_cast<Prism::Contract::ProtocolType>(*Type));
+                if (!Protocol.Quic)
                 {
-                    const auto Type = ProtocolTypeForName(Protocol.Name);
-                    if (Type && *Type == Session.Protocol && Protocol.ActiveSessions)
-                        ++*Protocol.ActiveSessions;
+                    Item.ActiveSessions = Counts.at(*Type);
+                }
+                if (State.Traffic)
+                {
+                    Item.Traffic = State.Traffic->Value(Prism::Statistics::Scope::Protocol, *Type);
+                    if (const auto* Histogram = State.Traffic->Analysis().ProtocolLatency(*Type))
+                    {
+                        Item.Latency = LatencyFor(*Histogram);
+                    }
                 }
             }
+            Result.push_back(std::move(Item));
         }
         return Result;
     }
 
-    [[nodiscard]] auto ProtocolTypeForName(const std::string_view Name)
+    [[nodiscard]] auto ProtocolTypeForBuiltin(const std::string_view Builtin)
         -> std::optional<std::uint64_t>
     {
-        using Type = Prism::Contract::ProtocolType;
-        for (const auto Value : {Type::Http, Type::Socks5, Type::Trojan, Type::Vless, Type::Shadowsocks,
-                 Type::Vmess, Type::Hysteria2, Type::Tuic, Type::Tls, Type::AnyTls, Type::TrustTunnel})
+        namespace Catalog = Prism::Composition::Protocol;
+        const auto Descriptor = Catalog::ProtocolCatalog::Find(Builtin);
+        if (!Descriptor || Descriptor->Kind != Catalog::DescriptorKind::Protocol)
         {
-            if (Prism::Contract::ToStringView(Value) == Name)
-                return static_cast<std::uint64_t>(Value);
+            return std::nullopt;
         }
-        return std::nullopt;
+        return static_cast<std::uint64_t>(Descriptor->Id);
     }
 
     [[nodiscard]] auto UnixMilliseconds()

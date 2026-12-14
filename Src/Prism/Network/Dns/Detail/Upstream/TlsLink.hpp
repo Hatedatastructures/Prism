@@ -197,6 +197,9 @@ namespace Prism::Network::Dns
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (!ErrorCode)
             {
+                boost::system::error_code Ignore;
+                Connection->Stream->lowest_layer().set_option(Net::ip::tcp::no_delay(true), Ignore);
+                Connection->Stream->lowest_layer().set_option(Net::socket_base::keep_alive(true), Ignore);
                 co_await Connection->Stream->async_handshake(Ssl::stream_base::client,
                     Net::redirect_error(Net::use_awaitable, ErrorCode));
             }

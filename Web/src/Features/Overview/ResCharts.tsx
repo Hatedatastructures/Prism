@@ -1,50 +1,48 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowRight, ChevronDown, Gauge, MemoryStick, ScanLine } from 'lucide-react';
+import { ArrowRight, ChevronDown } from 'lucide-react';
 import { NavLink } from 'react-router';
-import { TimeChart } from '../../Components/TimeChart';
+import { LatencyLines, TimeChart } from '../../Components/TimeChart';
 import { FormatBytes, FormatCount, FormatTime, MeasureValue } from '../../Components/Ui';
-import { ReadResourceSample, AppendResourceSample } from '../Resources/ResHistory';
+import { AppendResourceSample, SumTrackedPmr } from '../Resources/ResHistory';
+import { DecideBytePoolUsage } from '../Resources/ResAvail';
 import type { ResourceHistory, ResourcePoint } from '../Resources/ResHistory';
 import { WithTime } from '../TimeRange';
-import { useAdminQuery, useAdminServices } from '../UseOps';
+import type { MonitorSample } from './Monitor';
 
 /** @brief 仅连接已核验实例的概览快照；页面离开后丢弃本地采样。 */
 export function ResCharts(
-    Input: Readonly<{ Params: URLSearchParams; Process: Readonly<{ Id: string; GenerationId: string }> }>,
+    Input: Readonly<{
+        Params: URLSearchParams;
+        Process: Readonly<{ Id: string; GenerationId: string }>;
+        Sample: MonitorSample | undefined;
+        Error: Error | null;
+        Pending: boolean;
+    }>,
 ): ReactNode {
-    const Services = useAdminServices();
-    const Query = useAdminQuery('overview-resource-sample', ReadResourceSample, { Scope: [Services.Mode] });
     const [History, SetHistory] = useState<ResourceHistory | null>(null);
     const Last = useRef<{ Scope: string; Time: number } | null>(null);
     const Gap = useRef(false);
-    const Data = Query.data;
+    const Data = Input.Sample?.Resource.Data;
     const MatchesOverview =
         !!Data &&
-        Data.Snapshot.Process.Id === Input.Process.Id &&
-        Data.Snapshot.Process.GenerationId === Input.Process.GenerationId;
+        Data.Process.Id === Input.Process.Id &&
+        Data.Process.GenerationId === Input.Process.GenerationId;
     const Scope =
-        Data && MatchesOverview
+        Data && MatchesOverview && Input.Sample
             ? JSON.stringify([
-                  Data.Identity.InstanceKey,
-                  Data.Identity.Incarnation,
-                  Data.Snapshot.Process.Id,
-                  Data.Snapshot.Process.GenerationId,
+                  Input.Sample.Identity.InstanceKey,
+                  Input.Sample.Identity.Incarnation,
+                  Data.Process.Id,
+                  Data.Process.GenerationId,
               ])
             : null;
     useEffect(() => {
-        if (Services.Mode !== 'demo') return;
-        const Timer = window.setInterval(() => {
-            void Query.refetch();
-        }, 5000);
-        return () => window.clearInterval(Timer);
-    }, [Services.Mode, Query.refetch]);
-    useEffect(() => {
-        if (Query.error || !Data || !Scope) {
+        if (Input.Error || !Data || !Scope) {
             Gap.current = true;
             return;
         }
-        const Time = Date.parse(Data.Snapshot.SampledAt);
+        const Time = Date.parse(Data.SampledAt);
         if (!Number.isFinite(Time)) {
             Gap.current = true;
             return;
@@ -52,13 +50,17 @@ export function ResCharts(
         if (Last.current?.Scope === Scope && Last.current.Time === Time) return;
         Last.current = { Scope, Time };
         const HadGap = Gap.current;
-        SetHistory(Previous => AppendResourceSample(Previous, Scope, Data.Snapshot, HadGap));
+        SetHistory(Previous => AppendResourceSample(Previous, Scope, Data, HadGap));
         Gap.current = false;
-    }, [Data, Query.error, Scope]);
+    }, [Data, Input.Error, Scope]);
     const Current = History?.Scope === Scope ? History : null;
-    const Snapshot = MatchesOverview ? Data?.Snapshot : undefined;
+    const Snapshot = MatchesOverview ? Data : undefined;
     const Latency = Snapshot?.Latency.RecognitionAdmission;
-    const P95 = Latency?.Available && Latency.P95Ms !== null ? `${FormatCount(Latency.P95Ms)} ms` : '未采集';
+    const P99 = Latency?.Available && BigInt(Latency.SampleCount) > 0n && Latency.P99Ms !== null
+        ? `${FormatCount(Latency.P99Ms)} ms` : '未采集';
+    const Pool = Snapshot?.Memory.BytePool;
+    const Usage = Pool ? DecideBytePoolUsage(Pool.Available, Pool.UsedBytes, Pool.CapacityBytes) : null;
+    const TotalPmr = Snapshot ? SumTrackedPmr(Snapshot.Memory) : null;
     const Rss =
         Snapshot?.Memory.ProcessAvailable && Snapshot.Memory.ProcessRssBytes !== null
             ? FormatBytes(Snapshot.Memory.ProcessRssBytes)
@@ -67,20 +69,17 @@ export function ResCharts(
     const State =
         !MatchesOverview && Data
             ? '指标与资源快照的进程或代次不同，已隐藏这些指标'
-            : Query.error
+            : Input.Error
               ? Data
                   ? `读取失败，显示上次成功采样 · ${SampleTime}`
                   : '采样读取失败'
-              : Query.isPending
+              : Input.Pending
                 ? '正在读取采样'
                 : `${SampleTime} · 本页采样 ${Current?.Samples.length ?? 0} 次`;
     return (
-        <section className="overview-resource-rail" aria-label="资源趋势">
-            <header className="overview-card-heading">
-                <h2>
-                    <ScanLine aria-hidden="true" />
-                    资源采样
-                </h2>
+        <section className="overview-resource-rail prism-panel" aria-label="资源趋势">
+            <header className="overview-heading">
+                <h2>资源采样</h2>
                 <NavLink className="overview-link" to={WithTime('/resources', Input.Params)}>
                     资源分析
                     <ArrowRight aria-hidden="true" />
@@ -88,11 +87,11 @@ export function ResCharts(
             </header>
             <TrendSection
                 Title="延迟趋势"
-                Value={P95}
+                Value={P99}
                 Detail={
-                    Latency?.Available
-                        ? `识别准入 P95 桶下界 · ${FormatCount(Latency.SampleCount)} 个累计样本`
-                        : '识别准入暂无可用样本'
+                    Latency?.Available && BigInt(Latency.SampleCount) > 0n
+                        ? `识别准入 P99 桶下界 · ${FormatCount(Latency.SampleCount)} 样本`
+                        : '暂无样本'
                 }
                 Points={Current?.Points ?? []}
                 Samples={Current?.Samples.length ?? 0}
@@ -101,15 +100,51 @@ export function ResCharts(
             <TrendSection
                 Title="进程 RSS"
                 Value={Rss}
-                Detail="当前进程驻留内存"
+                Detail={Snapshot?.Memory.ProcessAvailable && Snapshot.Memory.ProcessPeakRssBytes !== null
+                    ? `峰值 ${FormatBytes(Snapshot.Memory.ProcessPeakRssBytes)}` : '当前驻留内存'}
                 Points={Current?.Points ?? []}
                 Samples={Current?.Samples.length ?? 0}
                 Kind="memory"
             />
+            {TotalPmr && (
+                <div className="overview-resource-section">
+                    <dl className="overview-resource-title">
+                        <dt>PMR 分配</dt>
+                        <dd className="overview-resource-value">
+                            <MeasureValue Value={FormatBytes(TotalPmr.CurrentBytes.toString())} />
+                        </dd>
+                    </dl>
+                    <p className="overview-resource-detail">
+                        累计 {FormatCount(TotalPmr.AllocationCount.toString())} 次 · 峰值 {FormatBytes(TotalPmr.PeakBytes.toString())}
+                    </p>
+                </div>
+            )}
+            {Pool?.Available && Usage && (
+                <div className="overview-resource-section">
+                    <dl className="overview-resource-title">
+                        <dt>字节池占用</dt>
+                        <dd className="overview-resource-value">
+                            {Usage.Value !== null ? `${Usage.Value.toFixed(1)}%` : '—'}
+                        </dd>
+                    </dl>
+                    {Usage.Value !== null && <div className="overview-pool-meter" aria-hidden="true">
+                        <span style={{ width: `${Math.min(100, Usage.Value)}%` }} />
+                    </div>}
+                    <p className="overview-resource-detail">
+                        {Usage.State === 'zero-capacity' ? '容量为 0，无法计算占用率'
+                            : Usage.Value === null ? '用量或容量无法核对'
+                            : `${FormatBytes(Pool.UsedBytes)} / ${FormatBytes(Pool.CapacityBytes)}`}
+                        {Pool.AvailableBlocks !== null && ` · 可用 ${FormatCount(Pool.AvailableBlocks)} 块`}
+                    </p>
+                </div>
+            )}
             <p
-                className="overview-card-footer"
-                role={Query.error || (!MatchesOverview && Data) ? 'status' : undefined}>
+                className="overview-footnote"
+                role={Input.Error || (!MatchesOverview && Data) ? 'status' : undefined}>
                 {State}
+                {Snapshot && Snapshot.Latency.Stages.length === 0 && (
+                    <span className="block">本次快照 · Worker 延迟：未采集 · 内存分配延迟：未采集</span>
+                )}
             </p>
         </section>
     );
@@ -132,31 +167,12 @@ function TrendSection(
             ? `${Value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })} ms`
             : FormatBytes(Math.round(Value));
     const Series = IsLatency
-        ? [
-              {
-                  Key: 'p50',
-                  Label: '识别 P50',
-                  Color: 'var(--plot-line-soft)',
-                  Dash: '5 3',
-                  Value: (Point: ResourcePoint) => Point.P50Ms,
-                  Format,
-              },
-              {
-                  Key: 'p95',
-                  Label: '识别 P95',
-                  Color: 'var(--plot-line)',
-                  Value: (Point: ResourcePoint) => Point.P95Ms,
-                  Format,
-              },
-              {
-                  Key: 'p99',
-                  Label: '识别 P99',
-                  Color: 'var(--chart-down)',
-                  Dash: '2 3',
-                  Value: (Point: ResourcePoint) => Point.P99Ms,
-                  Format,
-              },
-          ]
+        ? LatencyLines.map(Line => ({
+              ...Line,
+              Label: `识别 ${Line.Label}`,
+              Value: (Point: ResourcePoint) => Point[`${Line.Key}Ms`],
+              Format,
+          }))
         : [
               {
                   Key: 'rss',
@@ -172,18 +188,12 @@ function TrendSection(
     return (
         <section className="overview-resource-section" aria-label={`${Input.Title}摘要`}>
             <header className="overview-resource-title">
-                <h3>
-                    {IsLatency ? <Gauge aria-hidden="true" /> : <MemoryStick aria-hidden="true" />}
-                    {Input.Title}
-                </h3>
+                <h3>{Input.Title}</h3>
                 <p className="overview-resource-value">
                     <MeasureValue Value={Input.Value} />
                 </p>
             </header>
             <p className="overview-resource-detail">{Input.Detail}</p>
-            {IsLatency && (
-                <p className="overview-resource-detail">Worker 延迟：未采集 · 内存分配延迟：未采集</p>
-            )}
             {CanPlot ? (
                 <>
                     <button

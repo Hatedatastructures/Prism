@@ -183,6 +183,11 @@ namespace Prism::Xhttp::Detail
                 if (!Canceled)
                     RecordRetirementFailure(FirstFailure, Canceled.error());
             }
+            if constexpr (requires { Value.Session->CloseWrites(); })
+            {
+                if (Value.Session)
+                    Value.Session->CloseWrites();
+            }
             if (Value.Wire)
                 Value.Wire->Close();
             if (Value.Encrypted)

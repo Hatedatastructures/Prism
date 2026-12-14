@@ -101,6 +101,34 @@ test('未采集的内存或延迟不显示为零', async () => {
     assert.equal(Point?.P95Ms, null);
 });
 
+test('PMR 进程与线程读数可独立核对，同一组线程逐个差分后再合计', async () => {
+    const Base = await Snapshot();
+    const Frame = (Second: number, Workers: readonly [string, number][]): OverviewSnapshot => {
+        const Current = WithCounters(Base, new Date(Second * 1000).toISOString(), String(100 + Second * 10), '25');
+        return { ...Current, Memory: {
+            ...Current.Memory,
+            Allocations: { ...Current.Memory.Allocations, CurrentBytes: 120 },
+            WorkerAllocations: Workers.map(([WorkerId, Count]) => ({
+                WorkerId, Allocation: { ...Current.Memory.Allocations, CurrentBytes: Count, AllocationCount: Count },
+            })),
+        } };
+    };
+    const Start = AppendResourceSample(null, 'a', Frame(0, [['1', 20], ['2', 40]]), false);
+    const Next = AppendResourceSample(Start, 'a', Frame(5, [['2', 50], ['1', 30]]), false);
+    const Point = Next!.Points.at(-1)!;
+    assert.deepEqual([Point.ProcessPmrBytes, Point.WorkerPmrBytes, Point.PmrBytes], [120, 80, 200]);
+    assert.deepEqual([Point.ProcessAllocateRate, Point.WorkerAllocateRate, Point.PmrAllocateRate], [10, 4, 14]);
+    const Changed: [string, number][][] = [
+        [['1', 100], ['2', 30]], [['2', 100]], [['2', 100], ['3', 45]], [['1', 100], ['1', 200]],
+    ];
+    for (const Workers of Changed) {
+        const Last = AppendResourceSample(Next, 'a', Frame(10, Workers), false)!.Points.at(-1)!;
+        assert.equal(Last.ProcessAllocateRate, 10);
+        assert.equal(Last.WorkerAllocateRate, null);
+        assert.equal(Last.PmrAllocateRate, null);
+    }
+});
+
 test('采样两端实例不一致时拒绝快照', async () => {
     const Source = new DemoSource();
     const Identity = await Source.GetBootstrap();

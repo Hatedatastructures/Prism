@@ -270,13 +270,18 @@ namespace Prism::Diagnose::Detail
             -> SubmitAck
         {
             AsyncQueue::Stop(State);
-            while (State.EnqueueGate_.test_and_set(std::memory_order_acquire))
+            State.EnqueueWaiters_.fetch_add(1U, std::memory_order_seq_cst);
+            while (State.EnqueueGate_.test_and_set(std::memory_order_seq_cst))
             {
                 State.EnqueueGate_.wait(true, std::memory_order_acquire);
             }
+            State.EnqueueWaiters_.fetch_sub(1U, std::memory_order_release);
             State.Stopping_.store(true, std::memory_order_release);
-            State.EnqueueGate_.clear(std::memory_order_release);
-            State.EnqueueGate_.notify_all();
+            State.EnqueueGate_.clear(std::memory_order_seq_cst);
+            if (State.EnqueueWaiters_.load(std::memory_order_seq_cst) != 0U)
+            {
+                State.EnqueueGate_.notify_all();
+            }
             BackWorker::Wake(State);
             if (State.Worker_.joinable())
             {

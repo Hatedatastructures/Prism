@@ -59,54 +59,46 @@ namespace Prism::HttpCompression
             24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23, 26, 27, 26, 26, 27, 27, 27, 27, 27,
             28, 27, 27, 27, 27, 27, 26};
 
-        /**
-         * @brief 构造最多八位码字的符号查找表。
-         * @return 按码长和码字索引的表，未使用的位置为 -1。
-         */
-        constexpr auto BuildHuffmanLookup()
-            -> std::array<std::array<std::int16_t, 256>, 9>
+        /** @brief 静态 Huffman 二叉字典树节点。 */
+        struct HuffmanTrieNode final
         {
-            std::array<std::array<std::int16_t, 256>, 9> Lookup{};
-            for (auto& Row : Lookup)
-            {
-                Row.fill(-1);
-            }
+            /** @brief 左右子节点下标，-1 表示无效路径。 */
+            std::array<std::int16_t, 2> Child{-1, -1};
+            /** @brief 叶子节点对应的符号，内部节点为 -1。 */
+            std::int16_t Symbol{-1};
+        };
+
+        /**
+         * @brief 编译期构造 RFC 7541 Huffman 二叉字典树。
+         * @return 包含全部 256 个符号路径的静态树表。
+         */
+        constexpr auto BuildHuffmanTrie()
+            -> std::array<HuffmanTrieNode, 576>
+        {
+            std::array<HuffmanTrieNode, 576> Trie{};
+            std::int16_t NextNode = 1;
             for (std::uint16_t Sym = 0; Sym < 256; ++Sym)
             {
+                const auto Code = HuffmanCodes[Sym];
                 const auto Len = HuffmanLens[Sym];
-                if (Len <= 8)
+                std::int16_t Current = 0;
+                for (std::uint8_t Shift = Len; Shift > 0; --Shift)
                 {
-                    Lookup[Len][static_cast<std::size_t>(HuffmanCodes[Sym])] = static_cast<std::int16_t>(Sym);
+                    const auto Bit = static_cast<std::size_t>((Code >> (Shift - 1U)) & 1U);
+                    if (Trie[static_cast<std::size_t>(Current)].Child[Bit] < 0)
+                    {
+                        Trie[static_cast<std::size_t>(Current)].Child[Bit] = NextNode;
+                        ++NextNode;
+                    }
+                    Current = Trie[static_cast<std::size_t>(Current)].Child[Bit];
                 }
+                Trie[static_cast<std::size_t>(Current)].Symbol = static_cast<std::int16_t>(Sym);
             }
-            return Lookup;
+            return Trie;
         }
 
-        /** @brief 最多八位码字的符号查找表。 */
-        constexpr auto HuffmanLookup = BuildHuffmanLookup();
-
-        /**
-         * @brief 按码字和码长查找 Huffman 符号。
-         * @param Code 待查找的码字。
-         * @param Len 码字长度，以位计。
-         * @return 匹配的符号编号；没有匹配时返回 -1。
-         */
-        [[nodiscard]] auto HuffmanFindSym(const std::uint32_t Code, const std::uint16_t Len)
-            -> std::int16_t
-        {
-            if (Len <= 8)
-            {
-                return HuffmanLookup[Len][Code & 0xFF];
-            }
-            for (std::uint16_t Sym = 0; Sym < 256; ++Sym)
-            {
-                if (HuffmanLens[Sym] == Len && HuffmanCodes[Sym] == Code)
-                {
-                    return static_cast<std::int16_t>(Sym);
-                }
-            }
-            return -1;
-        }
+        /** @brief 编译期静态 Huffman 二叉字典树。 */
+        constexpr auto HuffmanTrie = BuildHuffmanTrie();
 
     } // namespace
 
@@ -119,59 +111,37 @@ namespace Prism::HttpCompression
             Output.resize(InitialSize);
             return false;
         };
-        std::uint64_t Acc = 0;
-        std::uint32_t AccBits = 0;
+        std::int16_t Node = 0;
+        std::uint32_t PendingBits = 0;
+        bool PendingAllOnes = true;
         for (const auto Byte : Input)
         {
-            Acc = (Acc << 8) | Byte;
-            AccBits += 8;
-            // 每读入一字节即尝试从高位匹配最短符号
-            while (AccBits > 0)
+            for (int BitIndex = 7; BitIndex >= 0; --BitIndex)
             {
-                bool Matched = false;
-                for (std::uint16_t Length = 1; Length <= AccBits && Length <= 30; ++Length)
+                const auto Bit = static_cast<std::size_t>((Byte >> BitIndex) & 1U);
+                ++PendingBits;
+                if (Bit == 0U)
                 {
-                    const std::uint64_t Mask = (1ULL << Length) - 1;
-                    const auto Code = static_cast<std::uint32_t>((Acc >> (AccBits - Length)) & Mask);
-                    const auto Symbol = HuffmanFindSym(Code, Length);
-                    if (Symbol >= 0)
-                    {
-                        Output.push_back(static_cast<std::uint8_t>(Symbol));
-                        AccBits -= Length;
-                        Matched = true;
-                        break;
-                    }
+                    PendingAllOnes = false;
                 }
-                if (!Matched)
+                Node = HuffmanTrie[static_cast<std::size_t>(Node)].Child[Bit];
+                if (Node < 0)
                 {
-                    if (AccBits > 30)
-                    {
-                        return Fail();
-                    }
-                    break; // 数据不足，等待更多字节
+                    return Fail();
+                }
+                const auto Symbol = HuffmanTrie[static_cast<std::size_t>(Node)].Symbol;
+                if (Symbol >= 0)
+                {
+                    Output.push_back(static_cast<std::uint8_t>(Symbol));
+                    Node = 0;
+                    PendingBits = 0;
+                    PendingAllOnes = true;
                 }
             }
         }
-        // 剩余位数：RFC 7541 5.2 要求以 1 填充（EOS 前缀），0 位时无需校验
-        if (AccBits > 0)
+        if (PendingBits > 0U && (PendingBits > 7U || !PendingAllOnes))
         {
-            if (AccBits > 7)
-            {
-                return Fail();
-            }
-            std::uint64_t Mask = 0;
-            if (AccBits >= 64)
-            {
-                Mask = ~0ULL;
-            }
-            else
-            {
-                Mask = ((1ULL << AccBits) - 1);
-            }
-            if ((Acc & Mask) != Mask)
-            {
-                return Fail();
-            }
+            return Fail();
         }
         return true;
     }
@@ -185,62 +155,42 @@ namespace Prism::HttpCompression
             OutN = 0;
             return false;
         };
-        std::uint64_t Acc = 0;
-        std::uint32_t AccBits = 0;
         OutN = 0;
+        std::int16_t Node = 0;
+        std::uint32_t PendingBits = 0;
+        bool PendingAllOnes = true;
         for (const auto Byte : Input)
         {
-            Acc = (Acc << 8) | Byte;
-            AccBits += 8;
-            while (AccBits > 0)
+            for (int BitIndex = 7; BitIndex >= 0; --BitIndex)
             {
-                bool Matched = false;
-                for (std::uint16_t Length = 1; Length <= AccBits && Length <= 30; ++Length)
+                const auto Bit = static_cast<std::size_t>((Byte >> BitIndex) & 1U);
+                ++PendingBits;
+                if (Bit == 0U)
                 {
-                    const std::uint64_t Mask = (1ULL << Length) - 1;
-                    const auto Code = static_cast<std::uint32_t>((Acc >> (AccBits - Length)) & Mask);
-                    const auto Symbol = HuffmanFindSym(Code, Length);
-                    if (Symbol >= 0)
-                    {
-                        if (OutN >= Output.size())
-                        {
-                            return Fail();
-                        }
-                        Output[OutN++] = static_cast<std::uint8_t>(Symbol);
-                        AccBits -= Length;
-                        Matched = true;
-                        break;
-                    }
+                    PendingAllOnes = false;
                 }
-                if (!Matched)
+                Node = HuffmanTrie[static_cast<std::size_t>(Node)].Child[Bit];
+                if (Node < 0)
                 {
-                    if (AccBits > 30)
+                    return Fail();
+                }
+                const auto Symbol = HuffmanTrie[static_cast<std::size_t>(Node)].Symbol;
+                if (Symbol >= 0)
+                {
+                    if (OutN >= Output.size())
                     {
                         return Fail();
                     }
-                    break;
+                    Output[OutN++] = static_cast<std::uint8_t>(Symbol);
+                    Node = 0;
+                    PendingBits = 0;
+                    PendingAllOnes = true;
                 }
             }
         }
-        if (AccBits > 0)
+        if (PendingBits > 0U && (PendingBits > 7U || !PendingAllOnes))
         {
-            if (AccBits > 7)
-            {
-                return Fail();
-            }
-            std::uint64_t Mask = 0;
-            if (AccBits >= 64)
-            {
-                Mask = ~0ULL;
-            }
-            else
-            {
-                Mask = ((1ULL << AccBits) - 1);
-            }
-            if ((Acc & Mask) != Mask)
-            {
-                return Fail();
-            }
+            return Fail();
         }
         return true;
     }

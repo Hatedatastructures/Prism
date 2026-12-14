@@ -16,6 +16,19 @@ export default defineConfig({
         emptyOutDir: false,
         sourcemap: false,
         manifest: true,
+        // 共享依赖集中加载，路由入口继续按需下载。
+        rolldownOptions: {
+            output: {
+                codeSplitting: {
+                    includeDependenciesRecursively: false,
+                    groups: [
+                        { name: 'runtime', test: /[/\\]node_modules[/\\](react|react-dom|react-router|scheduler|@tanstack)[/\\]/, priority: 3 },
+                        { name: 'controls', test: /[/\\]node_modules[/\\]/, priority: 2 },
+                        { name: 'shared', test: /[/\\]src[/\\]/, minShareCount: 2 },
+                    ],
+                },
+            },
+        },
     },
     server: {
         host: '127.0.0.1',

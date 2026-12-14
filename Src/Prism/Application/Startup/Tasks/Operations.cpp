@@ -2,6 +2,7 @@
 
 #include <Prism/Application/Admin/Controller.hpp>
 #include <Prism/Application/Admin/Web/Loader.hpp>
+#include <Prism/Application/Commands/Query/Admin.hpp>
 #include <Prism/Application/Commands/Startup.hpp>
 #include <Prism/Application/Startup/Plan/Generation.hpp>
 #include <Prism/Application/Startup/State.hpp>
@@ -57,7 +58,7 @@ namespace Prism::Application::Startup::OperationsPhase
     } // namespace
 
     [[nodiscard]] auto CreateIdentity(const Prism::ProcessId Process,
-        const Prism::Application::Storage::StoreRun& Storage)
+        const Prism::Application::Storage::StoreRun& Storage, const Prism::Runtime::TrafficCnt* Traffic)
         -> std::expected<std::shared_ptr<const Prism::Operations::BootstrapIdentity>, Prism::Fault::Failure>
     {
         const auto& InstanceKey = Storage.InstanceKey();
@@ -76,6 +77,7 @@ namespace Prism::Application::Startup::OperationsPhase
         Prism::Operations::BootstrapIdentity::Options Options;
         Options.Process = Process;
         Options.InstanceKey = InstanceKey;
+        Options.HistoryEnabled = Traffic != nullptr;
         Options.ProcessIncarnation = *Incarnation;
         Options.Token = std::move(Token);
         return std::make_shared<const Prism::Operations::BootstrapIdentity>(std::move(Options));
@@ -93,7 +95,8 @@ namespace Prism::Application::Startup::OperationsPhase
                 return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime,
                     "Operations.Bootstrap", "Operations process or storage identity is unavailable"));
             }
-            const auto Bootstrap = CreateIdentity(Runtime->Process->Id(), *Runtime->StorageOwner);
+            const auto Bootstrap = CreateIdentity(Runtime->Process->Id(), *Runtime->StorageOwner,
+                Runtime->Traffic.get());
             if (!Bootstrap)
             {
                 auto Message = "Operations identity or command credential generation failed with code " +
@@ -105,6 +108,7 @@ namespace Prism::Application::Startup::OperationsPhase
                 return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime,
                     "Operations.Bootstrap", std::move(Message)));
             }
+            OperationsManagementQueries::ConfigureHistory(*Runtime);
             Prism::Operations::Controller::Options Options;
             Options.BindEndpoint = *Phase.OperationsEndpoint;
             Options.Handlers = OperationsStartup::MakeOperationsHandlers(Runtime);
@@ -122,10 +126,18 @@ namespace Prism::Application::Startup::OperationsPhase
                 }
                 Options.WebResources = *Resources;
             }
-            Options.ReadDeadline =
-                std::chrono::milliseconds(Runtime->Generation->Configuration().Operations.Timeout);
+            const auto& OperationsConfig = Runtime->Generation->Configuration().Operations;
+            Options.ReadDeadline = std::chrono::milliseconds(OperationsConfig.Timeout);
             Options.DrainTimeout =
                 std::chrono::milliseconds(Runtime->Generation->Configuration().Shutdown.Timeout);
+            Options.MaxConnections = OperationsConfig.MaxConnections;
+            Options.ExposeBootstrapToken = OperationsConfig.ExposeBootstrapToken;
+            Options.Ingress = Prism::Foundation::IngressGuard::Create(Prism::Foundation::IngressGuardConfig{
+                .MaxConcurrentPerIp = OperationsConfig.MaxConnections,
+                .RatePerSecondPerIp = 20U,
+                .BurstPerIp = 40U,
+                .AuthFailureThreshold = 5U,
+                .AuthBanDuration = std::chrono::seconds{60}});
             auto ControllerOwner = std::make_shared<Prism::Operations::Controller>(std::move(Options));
             if (const auto Started = OperationsStartup::StartOperations(*ControllerOwner); !Started)
             {

@@ -66,6 +66,11 @@ namespace Prism::Http2::Detail
             Ranges.insert(std::move(Node));
             return;
         }
+        constexpr std::size_t MaxClosedStreamRanges = 4096U;
+        if (Ranges.size() >= MaxClosedStreamRanges)
+        {
+            Ranges.erase(Ranges.begin());
+        }
         Ranges.emplace(Index, Index);
     }
 
@@ -634,6 +639,16 @@ namespace Prism::Http2::Detail
             {
                 const auto Delta =
                     static_cast<std::int64_t>(Entry.Value) - static_cast<std::int64_t>(PeerInitialWindow_);
+                constexpr std::int64_t MaxHttp2Window = 0x7FFFFFFFLL;
+                for (const auto& [StreamId, State] : Streams_)
+                {
+                    (void)StreamId;
+                    if (Delta > 0 && State.SendWindow > MaxHttp2Window - Delta)
+                    {
+                        ErrorCode = make_error_code(Error::ProtocolError);
+                        return false;
+                    }
+                }
                 for (auto& [StreamId, State] : Streams_)
                 {
                     (void)StreamId;

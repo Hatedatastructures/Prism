@@ -56,6 +56,15 @@ namespace Prism::Protocols
             -> bool;
 
         /**
+         * @brief 判断未使用的数据报通道能否跳过流量终态。
+         * @param Failure 通道关闭时的原始结果。
+         * @return 正常结束、取消或对端关闭时返回 true。
+         * @details 调用者须先确认未收发或丢弃数据报。
+         */
+        [[nodiscard]] static auto IsIdleClose(Prism::Fault::Failure Failure) noexcept
+            -> bool;
+
+        /**
          * @brief 将包操作中的异常转换为失败结果。
          * @param Exception 待转换的异常，可以为空。
          * @return 系统异常返回对应错误；内存不足返回 ResourceUnavailable；其余返回 IoError。

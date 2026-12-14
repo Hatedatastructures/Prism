@@ -229,14 +229,19 @@ namespace Prism::Transport
             return;
         BulkBuffersTuned_ = true;
 #ifdef _WIN32
-        // Windows 回环/高并发下保持系统默认 64 KiB 缓冲，使 32-64 并发流总工作集完全驻留 L3 缓存（~8 MiB），
-        // 避免扩大 SO_RCVBUF/SO_SNDBUF 冲刷 L3 跌落 DRAM 带宽，同时省去每连接 2 次 setsockopt 系统调用。
-        return;
-#else
+        boost::system::error_code PeerError;
+        const auto Remote = Socket_.remote_endpoint(PeerError);
+        // Windows 回环高并发保持默认 64 KiB 驻留 L3 缓存；公网/非回环高 RTT 链路扩大至 512 KiB 解除 BDP 瓶颈。
+        if (PeerError || Remote.address().is_loopback())
+        {
+            return;
+        }
         boost::system::error_code Error;
-        constexpr int BulkSocketBufferBytes = 1024 * 1024;
-        Socket_.set_option(Net::socket_base::receive_buffer_size(BulkSocketBufferBytes), Error);
-        Socket_.set_option(Net::socket_base::send_buffer_size(BulkSocketBufferBytes), Error);
+        constexpr int WanBulkSocketBufferBytes = 512 * 1024;
+        Socket_.set_option(Net::socket_base::receive_buffer_size(WanBulkSocketBufferBytes), Error);
+        Socket_.set_option(Net::socket_base::send_buffer_size(WanBulkSocketBufferBytes), Error);
+#else
+        // Linux 保持内核 TCP 缓冲自动调优（tcp_rmem/tcp_wmem），避免连接后手设 SO_RCVBUF/SO_SNDBUF 关闭动态扩窗。
 #endif
     }
 

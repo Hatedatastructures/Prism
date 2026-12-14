@@ -192,12 +192,17 @@ namespace Prism::Boundary
             UpdatePhysicalRetirement();
             return true;
         }
-        const auto HasOtherAlias = std::any_of(Entries_.begin(), Entries_.end(),
-            [It, Identity](const auto& Pair)
+        auto HasOtherAlias = false;
+        for (const auto& CandidateCid : Owner->ConnectionIds)
+        {
+            const auto OtherIt = Entries_.find(CandidateCid);
+            if (OtherIt != Entries_.end() && OtherIt->second.Owner->LeaseValue->Identity() == Identity &&
+                std::addressof(OtherIt->second) != std::addressof(It->second))
             {
-                return Pair.second.Owner->LeaseValue->Identity() == Identity &&
-                    std::addressof(Pair.second) != std::addressof(It->second);
-            });
+                HasOtherAlias = true;
+                break;
+            }
+        }
         if (HasOtherAlias)
         {
             EraseEntry(It);
@@ -268,6 +273,33 @@ namespace Prism::Boundary
         return State_->MigratePeer(Lease, OldPeer, NewPeer);
     }
 
+    namespace
+    {
+        struct PeerConflictQuery final
+        {
+            QuicConnectionRegistryCloseOwner::OwnerIdentity Identity;
+            const Net::ip::udp::endpoint& Peer;
+        };
+
+        [[nodiscard]] auto HasPeerMigrationConflict(const auto& PeerIndex, const auto& Entries,
+            const PeerConflictQuery& Query)
+            -> bool
+        {
+            const auto [First, Last] = PeerIndex.equal_range(Query.Peer);
+            for (auto Indexed = First; Indexed != Last; ++Indexed)
+            {
+                const auto EntryIt = Entries.find(*Indexed->second);
+                if (EntryIt == Entries.end())
+                    continue;
+                const auto EntryIdentity = EntryIt->second.Owner->LeaseValue->Identity();
+                if (EntryIdentity == Query.Identity || EntryIt->second.Owner->LeaseValue->State().Closed)
+                    continue;
+                return true;
+            }
+            return false;
+        }
+    } // namespace
+
     auto QuicRegistry::State::MigratePeer(const Prism::Contract::QuicConnectionLease& Lease,
         const Udp::endpoint& OldPeer, const Udp::endpoint& NewPeer)
         -> QuicPeerMigrationDisposition
@@ -277,51 +309,31 @@ namespace Prism::Boundary
         const auto StableNewPeer = NewPeer;
         if (Closed_.load(std::memory_order_acquire) || Draining_.load(std::memory_order_acquire) ||
             Lease.State().Closed)
-        {
             return QuicPeerMigrationDisposition::NotHandled;
-        }
         const auto Identity = Lease.Identity();
         if (!Identity)
-        {
             return QuicPeerMigrationDisposition::NotHandled;
-        }
         const auto Owner = CloseOwner_.Find(Identity);
         if (!Owner || Owner->LeaseValue.get() != &Lease)
-        {
             return QuicPeerMigrationDisposition::NotHandled;
-        }
 
         auto AliasCount = std::size_t{0};
-        for (const auto& [ConnectionId, Entry] : Entries_)
+        for (const auto& CandidateCid : Owner->ConnectionIds)
         {
-            (void)ConnectionId;
-            const auto EntryIdentity = Entry.Owner->LeaseValue->Identity();
-            if (EntryIdentity == Identity)
-            {
-                if (Entry.Peer != StableOldPeer)
-                {
-                    return QuicPeerMigrationDisposition::NotHandled;
-                }
-                ++AliasCount;
+            const auto EntryIt = Entries_.find(CandidateCid);
+            if (EntryIt == Entries_.end() || EntryIt->second.Owner->LeaseValue->Identity() != Identity)
                 continue;
-            }
-            if (Entry.Owner->LeaseValue->State().Closed)
-            {
-                continue;
-            }
-            if (Entry.Peer == StableOldPeer || Entry.Peer == StableNewPeer)
-            {
-                return QuicPeerMigrationDisposition::Conflict;
-            }
+            if (EntryIt->second.Peer != StableOldPeer)
+                return QuicPeerMigrationDisposition::NotHandled;
+            ++AliasCount;
         }
+        if (HasPeerMigrationConflict(PeerIndex_, Entries_, PeerConflictQuery{Identity, StableOldPeer}) ||
+            HasPeerMigrationConflict(PeerIndex_, Entries_, PeerConflictQuery{Identity, StableNewPeer}))
+            return QuicPeerMigrationDisposition::Conflict;
         if (AliasCount == 0U)
-        {
             return QuicPeerMigrationDisposition::NotHandled;
-        }
         if (StableOldPeer == StableNewPeer)
-        {
             return QuicPeerMigrationDisposition::Migrated;
-        }
 
         auto Aliases = std::vector<const Cid*>{};
         auto PublishedIndex = std::vector<decltype(PeerIndex_)::iterator>{};
@@ -334,20 +346,16 @@ namespace Prism::Boundary
         {
             return QuicPeerMigrationDisposition::Failed;
         }
-        for (const auto& [ConnectionId, Entry] : Entries_)
+        for (const auto& CandidateCid : Owner->ConnectionIds)
         {
-            if (Entry.Owner->LeaseValue->Identity() == Identity)
-            {
-                Aliases.push_back(&ConnectionId);
-            }
+            const auto EntryIt = Entries_.find(CandidateCid);
+            if (EntryIt != Entries_.end() && EntryIt->second.Owner->LeaseValue->Identity() == Identity)
+                Aliases.push_back(&EntryIt->first);
         }
-
         const auto RollbackPublishedIndex = [this, &PublishedIndex]() noexcept
         {
             for (auto It = PublishedIndex.rbegin(); It != PublishedIndex.rend(); ++It)
-            {
                 PeerIndex_.erase(*It);
-            }
         };
         auto InsertIndex = std::size_t{0};
         try
@@ -355,9 +363,7 @@ namespace Prism::Boundary
             for (const auto* ConnectionId : Aliases)
             {
                 if (Options_.BeforePeerMigrationIndexInsert)
-                {
                     Options_.BeforePeerMigrationIndexInsert(InsertIndex);
-                }
                 const auto Inserted = PeerIndex_.emplace(StableNewPeer, ConnectionId);
                 try
                 {
@@ -381,7 +387,6 @@ namespace Prism::Boundary
             RollbackPublishedIndex();
             throw;
         }
-
         CommitPeerMigration(Identity, StableOldPeer, StableNewPeer);
         return QuicPeerMigrationDisposition::Migrated;
     }
@@ -390,12 +395,26 @@ namespace Prism::Boundary
         const Udp::endpoint& OldPeer, const Udp::endpoint& NewPeer)
         -> void
     {
-        for (auto& [ConnectionId, Entry] : Entries_)
+        if (const auto Owner = CloseOwner_.Find(Identity))
         {
-            (void)ConnectionId;
-            if (Entry.Owner->LeaseValue->Identity() == Identity)
+            for (const auto& CandidateCid : Owner->ConnectionIds)
             {
-                Entry.Peer = NewPeer;
+                const auto EntryIt = Entries_.find(CandidateCid);
+                if (EntryIt != Entries_.end() && EntryIt->second.Owner->LeaseValue->Identity() == Identity)
+                {
+                    EntryIt->second.Peer = NewPeer;
+                }
+            }
+        }
+        else
+        {
+            for (auto& [ConnectionId, Entry] : Entries_)
+            {
+                (void)ConnectionId;
+                if (Entry.Owner->LeaseValue->Identity() == Identity)
+                {
+                    Entry.Peer = NewPeer;
+                }
             }
         }
         const auto [First, Last] = PeerIndex_.equal_range(OldPeer);
@@ -669,6 +688,7 @@ namespace Prism::Boundary
         -> std::expected<void, Prism::Fault::Failure>
     {
         StopAdmission();
+        ClearPendingInitials();
         return RequestCloseAll();
     }
 
@@ -682,6 +702,7 @@ namespace Prism::Boundary
         -> std::expected<void, Prism::Fault::Failure>
     {
         StopAdmission();
+        ClearPendingInitials();
         Closed_.store(true, std::memory_order_release);
         const auto Result = RequestCloseAll();
         UpdatePhysicalRetirement();
@@ -710,6 +731,18 @@ namespace Prism::Boundary
         -> std::size_t
     {
         return Options_.AdmissionBudget->ActiveConnections();
+    }
+
+    auto QuicRegistry::ActiveConnectionCountByBinding(const std::string_view BindingId) const noexcept
+        -> std::size_t
+    {
+        return State_->ActiveConnectionCountByBinding(BindingId);
+    }
+
+    auto QuicRegistry::State::ActiveConnectionCountByBinding(const std::string_view BindingId) const noexcept
+        -> std::size_t
+    {
+        return CloseOwner_.ActiveCountByBinding(BindingId);
     }
 
     auto QuicRegistry::IsRetired() const noexcept
@@ -934,13 +967,38 @@ namespace Prism::Boundary
         const Udp::endpoint& Peer) const
         -> bool
     {
-        return std::any_of(Entries_.begin(), Entries_.end(), [&Peer, Identity](const auto& Value)
-            { return Value.second.Peer != Peer && Value.second.Owner->LeaseValue->Identity() == Identity; });
+        const auto Owner = CloseOwner_.Find(Identity);
+        if (!Owner)
+        {
+            return false;
+        }
+        for (const auto& CandidateCid : Owner->ConnectionIds)
+        {
+            const auto It = Entries_.find(CandidateCid);
+            if (It != Entries_.end() && It->second.Owner->LeaseValue->Identity() == Identity &&
+                It->second.Peer != Peer)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     auto QuicRegistry::State::EraseAliases(const Prism::Contract::QuicConnectionOwner* Identity)
         -> void
     {
+        if (const auto Owner = CloseOwner_.Find(Identity))
+        {
+            for (const auto& CandidateCid : Owner->ConnectionIds)
+            {
+                const auto It = Entries_.find(CandidateCid);
+                if (It != Entries_.end() && It->second.Owner->LeaseValue->Identity() == Identity)
+                {
+                    (void)EraseEntry(It);
+                }
+            }
+            return;
+        }
         for (auto It = Entries_.begin(); It != Entries_.end();)
         {
             if (It->second.Owner->LeaseValue->Identity() == Identity)
@@ -965,6 +1023,7 @@ namespace Prism::Boundary
         ForgetCloseRetry(Owner);
         const auto Identity = Owner->LeaseValue->Identity();
         EraseAliases(Identity);
+        Owner->IpLease.Release();
         CloseOwner_.Retire(Identity);
         Owner->Admission->Complete();
     }
@@ -1014,7 +1073,6 @@ namespace Prism::Boundary
 
         const auto Owner = It->second.Owner;
         const auto Lease = Owner->LeaseValue;
-        const auto Identity = Lease->Identity();
         const auto Accepted = Lease->ReceivePacket(Packet.Payload, Packet.Peer);
         if (Accepted)
         {
@@ -1023,7 +1081,7 @@ namespace Prism::Boundary
 
         if (CloseRejected && !Accepted)
         {
-            EraseAliases(Identity);
+            EraseAliases(Lease->Identity());
             (void)RequestOwnerClose(Owner);
         }
         else if (Lease->State().Closed)
@@ -1031,7 +1089,7 @@ namespace Prism::Boundary
             const auto Closed = RequestOwnerClose(Owner);
             if (Closed)
             {
-                EraseAliases(Identity);
+                EraseAliases(Lease->Identity());
             }
         }
 

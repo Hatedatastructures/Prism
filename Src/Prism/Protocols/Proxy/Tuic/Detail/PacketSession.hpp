@@ -1,5 +1,6 @@
 /** @file PacketSession.hpp @brief 单个 TUIC 连接的 UDP association 生命周期。 */
 #pragma once
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 
 #include <Prism/Protocols/Proxy/Tuic/Admission.hpp>
 
@@ -33,6 +34,8 @@ namespace Prism::Tuic
             std::function<void(DatagramSessionReport)> Report;
             /** @brief 当前连接的账户标识。 */
             Prism::AccountId AccountId{};
+            /** @brief 在已认证账户下共享的传输额度。 */
+            Prism::Contract::PayloadAccess Budget{};
             /** @brief 当前连接的请求元数据。 */
             Prism::Contract::RequestMetadata Metadata{};
             /** @brief 可用于承载 association 的执行器池。 */

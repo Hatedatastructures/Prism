@@ -2,6 +2,7 @@
  * @file Transport.cpp
  * @brief 实现原生 QUIC 传输初始化、UDP 收发和定时驱动。
  */
+#include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Protocols/Quic/Engine/Connection.hpp>
 #include <Prism/Protocols/Quic/Session/Hooks.hpp>
 #include <Prism/Protocols/Quic/Session/Reservation.hpp>
@@ -12,6 +13,14 @@
 #include <boost/asio/experimental/channel_error.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/system/system_error.hpp>
+
+#if defined(_WIN32)
+#include <Mswsock.h>
+#include <Windows.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+#endif
 
 #include <algorithm>
 #include <array>
@@ -90,7 +99,195 @@ namespace Prism::Quic::Detail
             }
             return Count * NGTCP2_MILLISECONDS;
         }
+
+        /** @brief 判断 QUIC 版本号是否为支持的长头版本（v1 或 v2）。 */
+        [[nodiscard]] auto IsSupportedQuicVersion(const std::uint32_t Version) noexcept
+            -> bool
+        {
+            return Version == NGTCP2_PROTO_VER_V1 || Version == NGTCP2_PROTO_VER_V2;
+        }
+
+        /** @brief 为原生 UDP 套接字配置非阻塞、大内核缓冲并屏蔽 Windows ICMP 重置。 */
+        auto ConfigureNativeUdpSocket(Udp::socket& Socket) noexcept
+            -> void
+        {
+            boost::system::error_code Ignored;
+            Socket.non_blocking(true, Ignored);
+#if defined(_WIN32)
+            BOOL NewBehavior = FALSE;
+            DWORD BytesReturned = 0;
+            (void)::WSAIoctl(static_cast<SOCKET>(Socket.native_handle()), SIO_UDP_CONNRESET, &NewBehavior,
+                sizeof(NewBehavior), nullptr, 0, &BytesReturned, nullptr, nullptr);
+#endif
+            constexpr std::array<int, 3> BufferSizes{4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024};
+            for (const auto Bytes : BufferSizes)
+            {
+                boost::system::error_code BufferError;
+                Socket.set_option(Net::socket_base::receive_buffer_size(Bytes), BufferError);
+                if (!BufferError)
+                {
+                    break;
+                }
+            }
+            for (const auto Bytes : BufferSizes)
+            {
+                boost::system::error_code BufferError;
+                Socket.set_option(Net::socket_base::send_buffer_size(Bytes), BufferError);
+                if (!BufferError)
+                {
+                    break;
+                }
+            }
+        }
     } // namespace
+
+    HighResPumpTimer::HighResPumpTimer(Net::any_io_executor Executor)
+        : Executor_(std::move(Executor)), Steady_(Executor_)
+    {
+    }
+
+    auto HighResPumpTimer::Initialize() noexcept
+        -> void
+    {
+#if defined(_WIN32)
+        if (HighRes_)
+        {
+            return;
+        }
+        const HANDLE Native = ::CreateWaitableTimerExW(nullptr, nullptr,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (Native == nullptr)
+        {
+            return;
+        }
+        try
+        {
+            HighRes_.emplace(Executor_, Native);
+        }
+        catch (...)
+        {
+            (void)::CloseHandle(Native);
+            HighRes_.reset();
+        }
+#endif
+    }
+
+    auto HighResPumpTimer::Wait(const std::chrono::nanoseconds Delay)
+        -> Net::awaitable<boost::system::error_code>
+    {
+        constexpr auto HighResThreshold = std::chrono::milliseconds{2};
+        const auto BoundedDelay = (std::max)(Delay, std::chrono::nanoseconds{1});
+        Expiry_ = std::chrono::steady_clock::now() + BoundedDelay;
+        boost::system::error_code Error;
+#if defined(_WIN32)
+        if (BoundedDelay < HighResThreshold && HighRes_)
+        {
+            const auto DelayTicks = (std::max)(std::int64_t{1}, (BoundedDelay.count() + 99) / 100);
+            LARGE_INTEGER Due{};
+            Due.QuadPart = -DelayTicks;
+            if (::SetWaitableTimerEx(HighRes_->native_handle(), &Due, 0, nullptr, nullptr, nullptr, 0) != 0)
+            {
+                Armed_ = true;
+                UsingHighRes_ = true;
+                co_await HighRes_->async_wait(Net::redirect_error(Net::use_awaitable, Error));
+                UsingHighRes_ = false;
+                Armed_ = false;
+                co_return Error;
+            }
+        }
+#endif
+        Steady_.expires_at(Expiry_);
+        Armed_ = true;
+        UsingHighRes_ = false;
+        co_await Steady_.async_wait(Net::redirect_error(Net::use_awaitable, Error));
+        Armed_ = false;
+        co_return Error;
+    }
+
+    auto HighResPumpTimer::Advance(const std::chrono::steady_clock::time_point Deadline) noexcept
+        -> void
+    {
+        if (!Armed_ || Deadline >= Expiry_)
+        {
+            return;
+        }
+        Expiry_ = Deadline;
+#if defined(_WIN32)
+        constexpr auto HighResThreshold = std::chrono::milliseconds{2};
+        const auto Current = std::chrono::steady_clock::now();
+        if (UsingHighRes_ && HighRes_)
+        {
+            std::int64_t DelayTicks = 1;
+            if (Deadline > Current)
+            {
+                const auto RemainingNs =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Deadline - Current).count();
+                DelayTicks = (std::max)(std::int64_t{1}, (RemainingNs + 99) / 100);
+            }
+            LARGE_INTEGER Due{};
+            Due.QuadPart = -DelayTicks;
+            (void)::SetWaitableTimerEx(HighRes_->native_handle(), &Due, 0, nullptr, nullptr, nullptr, 0);
+            return;
+        }
+        if (HighRes_ && (Deadline <= Current || (Deadline - Current) < HighResThreshold))
+        {
+            try
+            {
+                (void)Steady_.cancel();
+            }
+            catch (...)
+            {
+            }
+            return;
+        }
+#endif
+        try
+        {
+            (void)Steady_.expires_at(Deadline);
+        }
+        catch (...)
+        {
+        }
+    }
+
+    auto HighResPumpTimer::Cancel() noexcept
+        -> void
+    {
+        const bool WasHighRes = UsingHighRes_;
+        Armed_ = false;
+        UsingHighRes_ = false;
+#if defined(_WIN32)
+        if (WasHighRes && HighRes_)
+        {
+            (void)::CancelWaitableTimer(HighRes_->native_handle());
+            boost::system::error_code Ignored;
+            HighRes_->cancel(Ignored);
+        }
+#else
+        (void)WasHighRes;
+#endif
+        try
+        {
+            (void)Steady_.cancel();
+        }
+        catch (...)
+        {
+        }
+    }
+
+    auto HighResPumpTimer::Reset() noexcept
+        -> void
+    {
+        Cancel();
+#if defined(_WIN32)
+        if (HighRes_)
+        {
+            boost::system::error_code Ignored;
+            HighRes_->close(Ignored);
+            HighRes_.reset();
+        }
+#endif
+    }
 
     auto QuicCore::FillRandom(std::uint8_t* Destination, const std::size_t Length) const
         -> bool
@@ -151,11 +348,18 @@ namespace Prism::Quic::Detail
         LocalCid_.datalen = 8;
         RemoteCid_.datalen = 8;
 
+        if (Socket_ && Socket_->is_open())
+        {
+            ConfigureNativeUdpSocket(*Socket_);
+        }
         ngtcp2_settings Settings;
         ngtcp2_settings_default(&Settings);
         Settings.initial_ts = Now();
         Settings.handshake_timeout = *HandshakeTimeout;
         Settings.cc_algo = NGTCP2_CC_ALGO_BBR;
+        Settings.initial_rtt = 50U * NGTCP2_MILLISECONDS;
+        Settings.max_window = 64ULL << 20U;
+        Settings.max_stream_window = 16ULL << 20U;
         Settings.max_tx_udp_payload_size = QuicLimits::MaxTxPacketBytes;
         auto* Owner = &Self();
         Settings.rand_ctx.native_handle = Owner;
@@ -163,13 +367,14 @@ namespace Prism::Quic::Detail
         ngtcp2_transport_params Params;
         ngtcp2_transport_params_default(&Params);
         Params.max_idle_timeout = *IdleTimeout;
-        Params.initial_max_stream_data_bidi_local = 1 << 20;
-        Params.initial_max_stream_data_bidi_remote = 1 << 20;
-        Params.initial_max_stream_data_uni = 1 << 20;
-        Params.initial_max_data = 8 << 20;
+        Params.initial_max_stream_data_bidi_local = 2ULL << 20U;
+        Params.initial_max_stream_data_bidi_remote = 2ULL << 20U;
+        Params.initial_max_stream_data_uni = 1ULL << 20U;
+        Params.initial_max_data = 16ULL << 20U;
         Params.initial_max_streams_bidi = 1024;
         Params.initial_max_streams_uni = 1024;
         Params.max_datagram_frame_size = 1400;
+        Params.active_connection_id_limit = 4;
 
         ngtcp2_path_storage PathStorage{};
         auto Local = LocalEndpoint();
@@ -216,6 +421,9 @@ namespace Prism::Quic::Detail
         Settings.initial_ts = Now();
         Settings.handshake_timeout = *HandshakeTimeout;
         Settings.cc_algo = NGTCP2_CC_ALGO_BBR;
+        Settings.initial_rtt = 50U * NGTCP2_MILLISECONDS;
+        Settings.max_window = 64ULL << 20U;
+        Settings.max_stream_window = 16ULL << 20U;
         Settings.max_tx_udp_payload_size = QuicLimits::MaxTxPacketBytes;
         auto* Owner = &Self();
         Settings.rand_ctx.native_handle = Owner;
@@ -223,22 +431,22 @@ namespace Prism::Quic::Detail
         ngtcp2_transport_params Params;
         ngtcp2_transport_params_default(&Params);
         Params.max_idle_timeout = *IdleTimeout;
-        Params.initial_max_stream_data_bidi_local = 1 << 20;
-        Params.initial_max_stream_data_bidi_remote = 1 << 20;
-        Params.initial_max_stream_data_uni = 1 << 20;
-        Params.initial_max_data = 8 << 20;
+        Params.initial_max_stream_data_bidi_local = 2ULL << 20U;
+        Params.initial_max_stream_data_bidi_remote = 2ULL << 20U;
+        Params.initial_max_stream_data_uni = 1ULL << 20U;
+        Params.initial_max_data = 16ULL << 20U;
         Params.initial_max_streams_bidi = static_cast<std::uint64_t>(MaxActiveBidirectionalStreams_);
         Params.initial_max_streams_uni = 1024;
         Params.max_datagram_frame_size = 1400;
         Params.original_dcid = OriginalDcid;
         Params.original_dcid_present = 1;
-        Params.active_connection_id_limit = 2;
+        Params.active_connection_id_limit = 4;
 
         ngtcp2_path_storage PathStorage{};
         auto Local = LocalEndpoint();
         auto* Path = MakePath(PathStorage, Local, Peer_);
         const auto Callbacks = QuicHooks::MakeCallbacks(true);
-        const auto Result = ngtcp2_conn_server_new(&Conn_, &RemoteCid_, &LocalCid_, Path, NGTCP2_PROTO_VER_V1,
+        const auto Result = ngtcp2_conn_server_new(&Conn_, &RemoteCid_, &LocalCid_, Path, VersionCid.version,
             &Callbacks, &Settings, &Params, nullptr, Owner);
         if (Closed_)
             CloseOnExecutor();
@@ -273,7 +481,7 @@ namespace Prism::Quic::Detail
             }
         }
 
-        std::array<std::uint8_t, 512> TransportParams{};
+        Prism::Memory::Vector<std::uint8_t> TransportParams(512U, Prism::Memory::CurrentResource());
         const auto* LocalParams = ngtcp2_conn_get_local_transport_params2(Conn_);
         const auto TransportParamsLength =
             ngtcp2_transport_params_encode(TransportParams.data(), TransportParams.size(), LocalParams);
@@ -297,7 +505,8 @@ namespace Prism::Quic::Detail
         return true;
     }
 
-    auto QuicCore::DecodeAndRead(const Udp::endpoint& From, const std::span<const std::byte> Data)
+    auto QuicCore::DecodeAndRead(const Udp::endpoint& From, const std::span<const std::byte> Data,
+        const bool DeferFlush)
         -> DecodeResult
     {
         if (Closed_ || Data.empty())
@@ -310,7 +519,7 @@ namespace Prism::Quic::Detail
             ngtcp2_version_cid VersionCid{};
             const auto Result = ngtcp2_pkt_decode_version_cid(&VersionCid,
                 reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size(), NGTCP2_MAX_CIDLEN);
-            if (Result < 0 || VersionCid.version != NGTCP2_PROTO_VER_V1)
+            if (Result < 0 || !IsSupportedQuicVersion(VersionCid.version))
             {
                 EmitLifecycle(Prism::Quic::ServerLifecycleStage::InitialRejected, Result);
                 return DecodeResult::Ignored;
@@ -367,6 +576,12 @@ namespace Prism::Quic::Detail
                 EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketAccepted, Result);
                 return DecodeResult::Accepted;
             }
+            if (Result != NGTCP2_ERR_DRAINING && Result != NGTCP2_ERR_CLOSING &&
+                Result != NGTCP2_ERR_DROP_CONN && !ngtcp2_err_is_fatal(Result) && !RandomFailed_)
+            {
+                EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketRejected, Result);
+                return DecodeResult::Ignored;
+            }
             EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketRejected, Result);
             return DecodeResult::Fatal;
         }
@@ -378,15 +593,38 @@ namespace Prism::Quic::Detail
             if (!CommitValidatedPath(Received))
                 return DecodeResult::Fatal;
         }
-        QueueFlush();
-        if (Closed_)
-            return DecodeResult::Fatal;
-        WakeDatagramRetries();
-        WakeWriteProgressWaiters();
-        if (ngtcp2_conn_get_max_data_left2(Conn_) > ConnectionFlowCredit)
-            (void)WakeFlowWaiters();
+        if (!DeferFlush || InitializedServer || !HandshakeSignaled_)
+        {
+            QueueFlush();
+            if (Closed_)
+                return DecodeResult::Fatal;
+            WakeDatagramRetries();
+            WakeWriteProgressWaiters();
+            if (ngtcp2_conn_get_max_data_left2(Conn_) > ConnectionFlowCredit)
+                (void)WakeFlowWaiters();
+        }
         EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketAccepted, Result);
         return DecodeResult::Accepted;
+    }
+
+    auto QuicCore::FlushAfterReceiveBurst()
+        -> void
+    {
+        if (Closed_ || !Conn_)
+        {
+            return;
+        }
+        QueueFlush();
+        if (Closed_)
+        {
+            return;
+        }
+        WakeDatagramRetries();
+        WakeWriteProgressWaiters();
+        if (ngtcp2_conn_get_max_data_left2(Conn_) > 0U)
+        {
+            (void)WakeFlowWaiters();
+        }
     }
 
     auto QuicCore::AcceptsPacket(const std::span<const std::byte> Data) const
@@ -451,6 +689,10 @@ namespace Prism::Quic::Detail
     auto QuicCore::RunReceiveLoop()
         -> Net::awaitable<void>
     {
+        if (Socket_ && Socket_->is_open())
+        {
+            ConfigureNativeUdpSocket(*Socket_);
+        }
         std::array<std::byte, 65536> Buffer{};
         while (!Closed_ && Socket_ && Socket_->is_open())
         {
@@ -460,15 +702,59 @@ namespace Prism::Quic::Detail
                 Net::redirect_error(Net::use_awaitable, ReceiveError));
             if (ReceiveError)
             {
+                const bool IsTransientReceive = ReceiveError == Net::error::message_size ||
+                    ReceiveError == Net::error::no_buffer_space || ReceiveError == Net::error::no_memory ||
+                    ReceiveError == Net::error::would_block || ReceiveError == Net::error::try_again ||
+                    ReceiveError == Net::error::interrupted || ReceiveError == Net::error::connection_reset ||
+                    ReceiveError == Net::error::connection_refused ||
+                    ReceiveError == Net::error::host_unreachable ||
+                    ReceiveError == Net::error::network_unreachable;
+                if (IsTransientReceive && !Closed_)
+                {
+                    continue;
+                }
                 break;
             }
-            const auto Result = DecodeAndRead(From, std::span<const std::byte>(Buffer.data(), Length));
+            const bool BurstDefer = HandshakeSignaled_ && Socket_->non_blocking();
+            const auto Result =
+                DecodeAndRead(From, std::span<const std::byte>(Buffer.data(), Length), BurstDefer);
             if (Result == DecodeResult::Fatal)
             {
                 SignalHandshake(false);
                 CloseOnExecutor();
                 break;
             }
+            if (!BurstDefer)
+            {
+                continue;
+            }
+            constexpr std::size_t MaxSyncReceiveBurst = 31U;
+            bool Fatal = false;
+            for (std::size_t Extra = 0U; Extra < MaxSyncReceiveBurst && !Closed_ && Socket_ && Socket_->is_open();
+                 ++Extra)
+            {
+                Udp::endpoint ExtraFrom;
+                boost::system::error_code ExtraError;
+                const auto ExtraLen = Socket_->receive_from(Net::buffer(Buffer), ExtraFrom, 0, ExtraError);
+                if (ExtraError)
+                {
+                    break;
+                }
+                const auto ExtraResult =
+                    DecodeAndRead(ExtraFrom, std::span<const std::byte>(Buffer.data(), ExtraLen), true);
+                if (ExtraResult == DecodeResult::Fatal)
+                {
+                    Fatal = true;
+                    break;
+                }
+            }
+            if (Fatal)
+            {
+                SignalHandshake(false);
+                CloseOnExecutor();
+                break;
+            }
+            FlushAfterReceiveBurst();
         }
         if (!Closed_)
         {
@@ -561,6 +847,62 @@ namespace Prism::Quic::Detail
                 Owner.QueueFlush();
             }
         }
+        /** @brief 客户端 UDP 非阻塞批量直发，内核缓冲满时回退单包异步发送。 */
+        [[nodiscard]] static auto SendClientBurst(Udp::socket& Socket, const std::deque<QuicPacket>& Outbound,
+            boost::system::error_code& SendError)
+            -> Net::awaitable<std::size_t>
+        {
+            constexpr std::size_t MaxClientSyncBurst = 16U;
+            std::size_t SyncSent = 0U;
+            const bool NonBlocking = Socket.non_blocking();
+            while (NonBlocking && SyncSent < MaxClientSyncBurst && SyncSent < Outbound.size())
+            {
+                const auto& Packet = Outbound[SyncSent];
+                if (Packet.Length == 0U)
+                {
+                    break;
+                }
+                boost::system::error_code DirectError;
+                const auto Sent =
+                    Socket.send_to(Net::buffer(Packet.Data.data(), Packet.Length), Packet.Peer, 0, DirectError);
+                if (!DirectError)
+                {
+                    if (Sent != Packet.Length)
+                    {
+                        if (SyncSent == 0U)
+                        {
+                            SendError = boost::system::errc::make_error_code(boost::system::errc::message_size);
+                            co_return 1U;
+                        }
+                        break;
+                    }
+                    ++SyncSent;
+                    continue;
+                }
+                if (DirectError == Net::error::would_block || DirectError == Net::error::try_again)
+                {
+                    break;
+                }
+                if (SyncSent == 0U)
+                {
+                    SendError = DirectError;
+                    co_return 1U;
+                }
+                break;
+            }
+            if (SyncSent > 0U)
+            {
+                co_return SyncSent;
+            }
+            const auto& Packet = Outbound.front();
+            const auto Sent = co_await Socket.async_send_to(Net::buffer(Packet.Data.data(), Packet.Length),
+                Packet.Peer, Net::redirect_error(Net::use_awaitable, SendError));
+            if (!SendError && Sent != Packet.Length)
+            {
+                SendError = boost::system::errc::make_error_code(boost::system::errc::message_size);
+            }
+            co_return 1U;
+        }
     };
 
     auto QuicCore::RunSendLoop()
@@ -572,16 +914,12 @@ namespace Prism::Quic::Detail
             std::error_code NativeError;
             SendInFlight_ = true;
             std::size_t BatchCount = 1;
-            std::vector<boost::system::error_code> BatchResults;
-            if (Role_ == EndpointRole::Server)
+            try
             {
-                // 批量发送最多 64 个连续同 peer 包，按返回结果处理队列。
-                try
+                if (Role_ == EndpointRole::Server)
                 {
                     const auto Peer = Outbound_.front().Peer;
-                    // 批深上限与出站数据包槽位数相同：批越大跨线程往返摊得越薄，
-                    // 但批内首包等待批量装配的时间窗也越大。
-                    std::array<std::span<const std::byte>, 64> BatchSpans{};
+                    std::array<std::span<const std::byte>, 128> BatchSpans{};
                     std::size_t Count = 0;
                     for (const auto& Pending : Outbound_)
                     {
@@ -593,69 +931,39 @@ namespace Prism::Quic::Detail
                         ++Count;
                     }
                     BatchCount = Count;
-                    BatchResults = co_await Sender_->SendBatch(
+                    const auto BatchResults = co_await Sender_->SendBatch(
                         std::span<const std::span<const std::byte>>{BatchSpans.data(), Count}, Peer);
-                    // 记录首个错误；返回结果未覆盖的尾部留在队列中。
-                    std::size_t Succeeded = 0;
                     for (const auto& Result : BatchResults)
                     {
                         if (Result)
                         {
-                            if (!SendError)
-                            {
-                                SendError = Result;
-                            }
+                            SendError = Result;
                             break;
                         }
-                        ++Succeeded;
                     }
                     if (BatchResults.size() < BatchCount)
                     {
                         BatchCount = BatchResults.size();
                     }
                 }
-                catch (const boost::system::system_error& Error)
+                else
                 {
-                    SendError = Error.code();
-                }
-                catch (const std::system_error& Error)
-                {
-                    NativeError = Error.code();
-                }
-                catch (...)
-                {
-                    Fatal_->Publish(std::current_exception());
-                    RecordBoundedFailure({Prism::Fault::Code::Blocked});
-                    NativeError = ToStdError(Prism::Error::IoError);
+                    BatchCount = co_await SendLoopOperation::SendClientBurst(*Socket_, Outbound_, SendError);
                 }
             }
-            else
+            catch (const boost::system::system_error& Error)
             {
-                auto& Packet = Outbound_.front();
-                const auto Length = Packet.Length;
-                try
-                {
-                    const auto Sent = co_await Socket_->async_send_to(Net::buffer(Packet.Data.data(), Length),
-                        Packet.Peer, Net::redirect_error(Net::use_awaitable, SendError));
-                    if (!SendError && Sent != Length)
-                    {
-                        SendError = boost::system::errc::make_error_code(boost::system::errc::message_size);
-                    }
-                }
-                catch (const boost::system::system_error& Error)
-                {
-                    SendError = Error.code();
-                }
-                catch (const std::system_error& Error)
-                {
-                    NativeError = Error.code();
-                }
-                catch (...)
-                {
-                    Fatal_->Publish(std::current_exception());
-                    RecordBoundedFailure({Prism::Fault::Code::Blocked});
-                    NativeError = ToStdError(Prism::Error::IoError);
-                }
+                SendError = Error.code();
+            }
+            catch (const std::system_error& Error)
+            {
+                NativeError = Error.code();
+            }
+            catch (...)
+            {
+                Fatal_->Publish(std::current_exception());
+                RecordBoundedFailure({Prism::Fault::Code::Blocked});
+                NativeError = ToStdError(Prism::Error::IoError);
             }
             if (!SendLoopOperation::FinishSend(Self(), SendError, NativeError))
                 break;
@@ -671,6 +979,18 @@ namespace Prism::Quic::Detail
             }
             if (NativeError)
             {
+                const bool IsTransientSend = SendError == Net::error::message_size ||
+                    SendError == Net::error::no_buffer_space || SendError == Net::error::no_memory ||
+                    SendError == Net::error::would_block || SendError == Net::error::try_again ||
+                    SendError == Net::error::interrupted || SendError == Net::error::host_unreachable ||
+                    SendError == Net::error::network_unreachable ||
+                    NativeError == std::make_error_code(std::errc::message_size) ||
+                    NativeError == std::make_error_code(std::errc::no_buffer_space);
+                if (IsTransientSend && !Closed_)
+                {
+                    SendLoopOperation::WakeAfterSend(Self());
+                    continue;
+                }
                 if (!SendFailure_.Failed())
                 {
                     SendFailure_ = Prism::Fault::FromNative(NativeError);
@@ -679,7 +999,13 @@ namespace Prism::Quic::Detail
                 break;
             }
             if (!Closed_)
+            {
                 SendLoopOperation::WakeAfterSend(Self());
+                if (Role_ != EndpointRole::Server && BatchCount >= 16U && !Outbound_.empty())
+                {
+                    co_await Net::post(Executor_, Net::use_awaitable);
+                }
+            }
         }
     }
 
@@ -952,8 +1278,8 @@ namespace Prism::Quic::Detail
             }
             // pacing/ expiry 必须保留亚毫秒精度：BBR/拥塞控制的 pacing 间隔典型为几十到几百微秒，
             // 旧实现向上取整到整毫秒并加 1ms 地板，把每个 pacing tick 放大到毫秒级，
-            // 吞吐被硬性封顶且空转 CPU。steady_timer 本身支持纳秒 duration。
-            auto Delay = std::chrono::nanoseconds(100 * 1000 * 1000);
+            // 吞吐被硬性封顶且空转 CPU。空闲连接无近期 expiry 时采用 5s 上限，消除 10 次/秒空唤醒。
+            auto Delay = std::chrono::nanoseconds(5LL * 1000LL * 1000LL * 1000LL);
             if (Conn_)
             {
                 const auto Current = Now();
@@ -987,9 +1313,7 @@ namespace Prism::Quic::Detail
                     }
                 }
             }
-            PumpTimer_.expires_after(Delay);
-            boost::system::error_code TimerError;
-            co_await PumpTimer_.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
+            const auto TimerError = co_await PumpTimer_.Wait(Delay);
             if (Closed_)
             {
                 co_return;
@@ -1029,17 +1353,14 @@ namespace Prism::Quic::Detail
     auto QuicCore::AdvancePumpTimer(const ngtcp2_tstamp Deadline)
         -> void
     {
-        const auto Armed =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(PumpTimer_.expiry().time_since_epoch())
-                .count();
-        if (Armed <= 0 || Deadline >= static_cast<ngtcp2_tstamp>(Armed))
+        if (Deadline == std::numeric_limits<ngtcp2_tstamp>::max())
         {
             return;
         }
-        const auto Next =
-            Net::steady_timer::time_point{std::chrono::duration_cast<Net::steady_timer::duration>(
+        const auto Next = std::chrono::steady_clock::time_point{
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::nanoseconds(static_cast<std::chrono::nanoseconds::rep>(Deadline)))};
-        (void)PumpTimer_.expires_at(Next);
+        PumpTimer_.Advance(Next);
     }
 
     auto QuicCore::QueueFlush()

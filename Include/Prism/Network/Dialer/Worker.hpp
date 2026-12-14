@@ -6,6 +6,7 @@
 #pragma once
 
 #include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Network/AddressPolicy.hpp>
 #include <Prism/Network/Dialer/Dialer.hpp>
 #include <Prism/Network/Dns/Resolver.hpp>
 #include <Prism/Network/Target.hpp>
@@ -38,6 +39,8 @@ namespace Prism::Network::Services
         bool EnableIpv6{true};
         /** @brief 接收拨号阶段观测的所有者。 */
         Prism::Network::Dialer::ObservationOwner Observation{};
+        /** @brief 出站目标 IP 地址访问策略。 */
+        OutboundPolicy Outbound{OutboundPolicy::AllowAll};
     };
 
     /**

@@ -5,6 +5,7 @@
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Sqlite.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -69,6 +70,16 @@ namespace Prism::Application::Storage
          */
         [[nodiscard]] auto Adjust(const Account::UsageAdjustmentRequest& Request)
             -> std::expected<Account::UsageSnapshot, Fault::Failure>;
+
+        /**
+         * @brief 按周期结束边界有界清理已终结的历史预约记录。
+         * @param BeforeCycleEnd 仅清理 cycle_end 严格早于该 Unix 毫秒时刻的已终结记录。
+         * @param Limit 单次事务最多删除的行数；零表示不执行删除。
+         * @return 实际删除的历史预约行数。
+         * @note 绝不删除活动预约（state=0）或永久周期记录（cycle_end 为空）。
+         */
+        [[nodiscard]] auto PruneClosedReservations(std::int64_t BeforeCycleEnd, std::size_t Limit)
+            -> std::uint64_t;
 
     private:
         /**

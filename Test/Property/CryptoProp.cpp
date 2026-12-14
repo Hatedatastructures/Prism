@@ -220,7 +220,7 @@ namespace
         Config.PrivateKey = ServerPriv;
         Config.ServerNames = {"example.com"};
         Config.ShortIds = {ShortId};
-        Config.MaxTimeDiffSeconds = 120U;
+        EXPECT_EQ(Config.MaxTimeDiffSeconds, 120U);
 
         const auto NowSeconds = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::seconds>(

@@ -9,6 +9,7 @@
 #include <Prism/Contracts/Packet/Association.hpp>
 #include <Prism/Contracts/Plane/RequestMetadata.hpp>
 #include <Prism/Contracts/Services/Quic.hpp>
+#include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Executor/FatalState.hpp>
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -173,6 +174,8 @@ namespace Prism::Hysteria2
         std::function<std::expected<void, Prism::Fault::Failure>()> CloseOwner;
         /** @brief 连接请求的跟踪元数据。 */
         Prism::Contract::RequestMetadata Metadata{};
+        /** @brief 向入口反馈有效的认证结果，可为空。 */
+        Prism::Contract::QuicAuthenticationObserver OnAuthentication;
     };
 
     /**

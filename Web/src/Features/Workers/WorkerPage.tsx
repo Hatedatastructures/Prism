@@ -1,7 +1,8 @@
-/** @file 以 Worker 清单、实时趋势和关联会话构成的运维工作台。 */
-import { useMemo, useState } from 'react';
+/** @file 逐线程对照运行状态、CPU 占用、命令队列及累计流量。 */
+import { useMemo, useRef, useState } from 'react';
+import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { ArrowRight, CircleAlert, Info, RefreshCw, Search as SearchIcon, ShieldCheck } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUp, ChevronRight, CircleAlert, Cpu, Grid2X2, Info, RefreshCw, Search as SearchIcon, ShieldCheck, TableProperties } from 'lucide-react';
 import { NavLink, useSearchParams } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
@@ -24,16 +25,16 @@ import {
     FormatBytes,
     FormatCount,
     LoadMoreButton,
-    MobileMasterBack,
-    PageHeader,
+    WorkspacePage,
     QueryState,
     StatusBadge,
     ToneForState,
-    useMobileMasterFocus,
 } from '../../Components/Ui';
 import type { HistoryMetric, SessionRecord, WorkerRecord } from '../../Services/DataSource';
 import { HistPanel } from '../HistPanel';
-import { TimeRangeControl, WithTime } from '../TimeRange';
+import { Inspector } from '../Inspector';
+import { useSortMotion } from '../UseSortMotion';
+import { WithTime } from '../TimeRange';
 import {
     useAdminInfiniteQuery,
     useAdminMutation,
@@ -41,26 +42,38 @@ import {
     useAdminServices,
     useBootstrapIdentity,
 } from '../UseOps';
+import { WorkerCpu, WorkerGauge, WorkerStatus, ThreadInfo, type WorkerFilter } from './WorkerGauge';
+import { Proportion } from '../Overview/Activity';
 import { CheckWorkerIdentity } from './WorkerId';
 import type { ExpectedWorkerIdentity } from './WorkerId';
 import { useWorkerActivityTrend, WorkerPlot } from './WorkerPlot';
+import { ThreadPlot, useThreadSamples } from './ThreadPlot';
 
-/** @brief Worker 列表的运行状态筛选值。 */
-type WorkerFilter = 'all' | 'accepting' | 'draining' | 'stopped';
 /** @brief Worker 历史图表可选的非流量延迟指标。 */
 type DelayMetric = Exclude<HistoryMetric, 'traffic'>;
 
 export default function WorkerPage(): ReactNode {
     const [Params, SetParams] = useSearchParams();
-    const [MobileView, SetMobileView] = useState<'list' | 'detail'>(() =>
-        Params.has('worker') ? 'detail' : 'list',
-    );
-    useMobileMasterFocus(MobileView);
-    const [DrainDialogOpen, SetDrainDialogOpen] = useState(false);
+    const SelectedId = Params.get('worker') ?? '';
+    const [Compare, SetCompare] = useState(false);
+    const Directory = useRef<HTMLElement>(null);
+    const CaptureOrder = useSortMotion(Directory);
+    const Folded = Params.get('worker_view') === 'list';
+    const [Sort, SetSort] = useState<WorkerOrder>('id');
+    const Client = useQueryClient();
+    const SessionQuery = { queryKey: ['operations', 'worker-sessions'] };
+    const ReadingSessions = useIsFetching(SessionQuery) > 0;
+    const [DrainTarget, SetDrainTarget] = useState<WorkerRecord | null>(null);
     const Services = useAdminServices();
     const Bootstrap = useBootstrapIdentity();
-    const Query = useAdminInfiniteQuery('workers', (Source, Page) => Source.GetWorkers(Page));
-    const Workers = Query.data?.pages.flatMap(Page => Page.Items) ?? [];
+    // 状态筛选在已载入的搜索结果内切换，保留其他状态的计数与分页游标。
+    const ListParams = new URLSearchParams(Params);
+    ListParams.delete('state');
+    const Query = useAdminInfiniteQuery('workers', (Source, Page) => Source.GetWorkers(Page), [], {
+        FilterParams: ListParams,
+    });
+    const Pages = Query.data?.pages;
+    const Workers = useMemo(() => Pages?.flatMap(Page => Page.Items) ?? [], [Pages]);
     const Search = Params.get('q') ?? '';
     const CandidateFilter = Params.get('state') ?? 'all';
     const Filter: WorkerFilter =
@@ -72,18 +85,11 @@ export default function WorkerPage(): ReactNode {
             Workers.filter(Worker => {
                 const MatchesText =
                     !Search || `${Worker.Id} ${Worker.Name}`.toLowerCase().includes(Search.toLowerCase());
-                return (
-                    MatchesText &&
-                    (Filter === 'all' ||
-                        (Filter === 'accepting' && Worker.Accepting) ||
-                        (Filter === 'draining' && Worker.State === 'draining') ||
-                        (Filter === 'stopped' && !Worker.Running))
-                );
+                return MatchesText && (Filter === 'all' || WorkerStatus(Worker) === Filter);
             }),
         [Workers, Search, Filter],
     );
 
-    const SelectedId = Params.get('worker') ?? '';
     const Expected: ExpectedWorkerIdentity = {
         Id: SelectedId,
         ProcessId: Params.get('process'),
@@ -93,45 +99,18 @@ export default function WorkerPage(): ReactNode {
         'worker-target',
         Source => Source.GetWorkers({ Cursor: '0', Limit: 1, Id: SelectedId }),
         {
-            Enabled: !!SelectedId,
+            Enabled: !!SelectedId && !Folded,
             Scope: [SelectedId, Expected.ProcessId ?? '', Expected.GenerationId ?? ''],
         },
     );
     const ExactWorker = Exact.data?.Items.find(Worker => Worker.Id === SelectedId) ?? null;
     const Identity = SelectedId ? CheckWorkerIdentity(Expected, ExactWorker) : 'verified';
-    const Selected = SelectedId ? (Identity === 'verified' ? ExactWorker : null) : (Filtered[0] ?? null);
-    const SessionScope = [Selected?.ProcessId ?? '', Selected?.GenerationId ?? '', Selected?.Id ?? ''];
-    const Sessions = useAdminInfiniteQuery(
-        'worker-sessions',
-        (Source, Page) =>
-            Source.GetSessions({
-                ...Page,
-                ...(Selected
-                    ? {
-                          ProcessId: Selected.ProcessId,
-                          GenerationId: Selected.GenerationId,
-                          WorkerId: Selected.Id,
-                      }
-                    : {}),
-            }),
-        SessionScope,
-    );
-    const SessionPages = Sessions.data?.pages ?? [];
-    const AllSessions = useMemo(() => SessionPages.flatMap(Page => Page.Items), [SessionPages]);
-    const RelatedSessions = useMemo(
-        () =>
-            AllSessions.filter(
-                Session =>
-                    Selected &&
-                    Session.WorkerId === Selected.Id &&
-                    Session.ProcessId === Selected.ProcessId &&
-                    Session.GenerationId === Selected.GenerationId,
-            ),
-        [AllSessions, Selected],
-    );
+    const Selected = SelectedId && Identity === 'verified' && !Exact.isError ? ExactWorker : null;
+    const Sorted = useMemo(() => SortWorkers(Filtered, Sort), [Filtered, Sort]);
+    const Index = SelectedId ? Sorted.findIndex(Row => CheckWorkerIdentity(Expected, Row) === 'verified') : -1;
+    const Marked = Sorted[Index] ?? null;
     const FilterSupported =
         Services.Mode === 'demo' || Bootstrap.data?.Capabilities.includes('sessions.filter') === true;
-    const SessionPartial = !FilterSupported || Sessions.hasNextPage === true;
 
     const Drain = useAdminMutation(
         (Source, Worker: Pick<WorkerRecord, 'Id' | 'ProcessId' | 'GenerationId'>) =>
@@ -146,6 +125,14 @@ export default function WorkerPage(): ReactNode {
         const Next = new URLSearchParams(Params);
         if (Value && Value !== 'all') Next.set(Key, Value);
         else Next.delete(Key);
+        if ((Key === 'q' || Key === 'state') && SelectedId) {
+            const Matches = Marked && (Key === 'q'
+                ? `${Marked.Id} ${Marked.Name}`.toLowerCase().includes(Value.toLowerCase())
+                : Value === 'all' || WorkerStatus(Marked) === Value);
+            if (!Matches) {
+                for (const Param of ['worker', 'process', 'generation', 'worker_view']) Next.delete(Param);
+            }
+        }
         SetParams(Next, { replace: Key === 'q' });
     };
     const SelectWorker = (Worker: WorkerRecord): void => {
@@ -153,100 +140,124 @@ export default function WorkerPage(): ReactNode {
         Next.set('worker', Worker.Id);
         Next.set('process', Worker.ProcessId);
         Next.set('generation', Worker.GenerationId);
-        SetParams(Next);
-        SetMobileView('detail');
+        Next.delete('worker_view');
+        Next.delete('mobile_view');
+        SetParams(Next, { replace: !!SelectedId && !Folded });
+    };
+    const CloseWorker = (): void => {
+        const Next = new URLSearchParams(Params);
+        Next.set('worker_view', 'list');
+        SetParams(Next, { replace: true });
     };
     const Refresh = async (): Promise<void> => {
-        await Promise.all([Query.refetch(), Sessions.refetch(), Exact.refetch()]);
+        await Promise.all([Query.refetch(), Client.refetchQueries({ ...SessionQuery, type: 'active' }),
+            ...(SelectedId && !Folded ? [Exact.refetch()] : [])]);
     };
+    const TargetMatches = !!Selected && IsSelectedWorker(DrainTarget, Selected);
+    const ShowResult = !!Drain.variables && IsSelectedWorker(Selected, Drain.variables);
+    const Ready = Query.isSuccess && !Query.isFetching && Exact.isSuccess && !Exact.isFetching &&
+        Bootstrap.isSuccess && Bootstrap.data.ProcessId === Selected?.ProcessId;
     const ExecuteDrain = async (): Promise<void> => {
-        if (!Selected) return;
-        await Drain.mutateAsync(Selected);
-        SetDrainDialogOpen(false);
+        if (!TargetMatches || !Selected || !Ready || !Selected.Running || !Selected.Accepting ||
+            Bootstrap.data?.ReadOnly || !Bootstrap.data?.Capabilities.includes('workers.drain') || Drain.isPending) return;
+        try {
+            await Drain.mutateAsync(Selected);
+        } catch {
+            // 下方的反馈使用本次请求的完整身份和错误。
+        } finally {
+            SetDrainTarget(null);
+        }
     };
-    const Accepting = Workers.filter(Worker => Worker.Accepting).length;
-    const Draining = Workers.filter(Worker => Worker.State === 'draining').length;
-    const Queue = Workers.reduce((Total, Worker) => Total + BigInt(Worker.QueueDepth), 0n).toString();
-    const Failures = Workers.reduce((Total, Worker) => Total + BigInt(Worker.CommandsFailed), 0n).toString();
-    const SnapshotCaption = !Query.data
-        ? Query.error ? '快照读取失败。' : '等待快照。'
-        : Query.hasNextPage ? '汇总仅包含已载入记录，仍有更多分页。' : '汇总基于已载入记录。';
-
+    const HasHistory = Services.Mode === 'demo' || Bootstrap.data?.Capabilities.includes('history.read') === true;
+    const Detail = !!SelectedId && !Folded && (Exact.isPending || !!Selected) && (
+        <Inspector Title="线程诊断" Label="Worker 详情" Directory={Directory} Id={RecordKey(Expected)}
+            Description="核对工作线程的状态、趋势、派发、活动连接和管理操作。"
+            ReturnLabel="定位当前线程" OnClose={CloseWorker}
+            OnPrev={Index > 0 ? () => SelectWorker(Sorted[Index - 1]!) : undefined}
+            OnNext={Index >= 0 && Index + 1 < Sorted.length ? () => SelectWorker(Sorted[Index + 1]!) : undefined}>
+            {Selected ? <WorkerWorkspace
+                Worker={Selected}
+                SampleScope={Bootstrap.isSuccess && Bootstrap.data.ProcessId === Selected.ProcessId
+                    ? JSON.stringify([Services.Mode, Bootstrap.data.InstanceKey, Bootstrap.data.Incarnation, RecordKey(Selected)])
+                    : null}
+                Received={Exact.isFetchedAfterMount ? Exact.dataUpdatedAt : 0}
+                Identity={Identity}
+                DemoMode={Services.Mode === 'demo'}
+                HasHistory={HasHistory}
+                Refresh={Refresh} Refreshing={Query.isFetching || ReadingSessions}
+                SessionFilterSupported={FilterSupported}
+                DelayMetric={DelayMetricValue}
+                OnDelayMetric={Value => Update('worker_latency', Value)}
+                Params={Params}
+                CanDrainCapability={!Bootstrap.data?.ReadOnly && Bootstrap.data?.Capabilities.includes('workers.drain') === true}
+                DrainBusy={Drain.isPending}
+                DialogOpen={TargetMatches}
+                SetDialogOpen={Open => SetDrainTarget(Open ? Selected : null)}
+                OnDrain={ExecuteDrain}
+                ResultError={ShowResult ? Drain.error?.message : undefined}
+                ResultMessage={ShowResult ? Drain.data?.Message ?? null : null}
+                QueryReady={Ready}
+                BootstrapError={Bootstrap.error}
+            /> : <p role="status">正在核验所选线程…</p>}
+        </Inspector>
+    );
     return (
-        <div className="service-workspace">
-            <PageHeader
-                Title="工作线程"
-                Description="比较 Worker 的接收状态、活动任务和命令积压。"
-                Actions={
-                    <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => void Refresh()}
-                        disabled={Query.isFetching || Sessions.isFetching}>
-                        <RefreshCw
-                            className={
-                                Query.isFetching || Sessions.isFetching
-                                    ? 'animate-spin motion-reduce:animate-none'
-                                    : ''
-                            }
-                            aria-hidden="true"
-                        />
+        <WorkspacePage
+            ClassName="service-workspace worker-workspace"
+            Title="工作线程"
+            Actions={
+                <>
+                    <ThreadInfo />
+                    <Button type="button" variant="outline" onClick={() => void Refresh()}
+                        disabled={Query.isFetching || ReadingSessions}>
+                        <RefreshCw aria-hidden="true" className={Query.isFetching || ReadingSessions
+                            ? 'animate-spin motion-reduce:animate-none' : ''} />
                         刷新快照
                     </Button>
-                }
-            />
-            <div className="service-surface">
-                <div
-                    role="region"
-                    aria-label="Worker 清单"
-                    className={MobileView === 'detail' ? 'hidden min-w-0 md:block' : 'min-w-0'}
-                    data-mobile-master-list
-                    tabIndex={-1}>
-                    <header className="service-panel-head service-panel-start">
-                        <div>
-                            <h2>Worker 清单</h2>
-                            <p className="service-meta">{SnapshotCaption}</p>
-                        </div>
-                        <p className="service-meta">
-                            显示 {Filtered.length} / 已载入 {Workers.length}{Query.hasNextPage ? '+' : ''}
-                        </p>
-                    </header>
-                    <dl className="service-kpis worker-current-summary" aria-label="Worker 当前汇总">
-                        <Reading
-                            Label="接收新任务"
-                            Value={
-                                Query.data ? `${Accepting} / ${Workers.length}${Query.hasNextPage ? '+' : ''}` : '—'
-                            }
-                        />
-                        <Reading Label="排空中" Value={Query.data ? FormatCount(Draining) : '—'} />
-                        <Reading Label="待处理命令" Value={Query.data ? FormatCount(Queue) : '—'} />
-                        <Reading Label="命令失败 · 累计" Value={Query.data ? FormatCount(Failures) : '—'} />
-                    </dl>
-                    <div className="service-toolbar">
-                        <div className="service-search">
+                </>
+            }>
+            <div className="prism-spread service-board worker-board">
+                <section ref={Directory} aria-label="Worker 清单" className="worker-directory" tabIndex={-1}>
+                    <header className="worker-roster-head">
+                        <h2 className="sr-only">线程分布</h2>
+                        <WorkerGauge Workers={Query.data ? Workers : null} Partial={Query.hasNextPage}
+                            Filter={Filter} OnFilter={Value => Update('state', Value)} />
+                        <div className="worker-search service-search">
                             <SearchIcon aria-hidden="true" />
-                            <Input
-                                aria-label="搜索 Worker"
-                                value={Search}
-                                onChange={Event => Update('q', Event.target.value)}
-                                placeholder="搜索 Worker ID 或名称"
-                            />
+                            <Input aria-label="搜索 Worker" value={Search} onChange={Event => Update('q', Event.target.value)}
+                                placeholder="搜索线程" />
                         </div>
-                        <div className="service-filters" role="group" aria-label="Worker 状态筛选">
-                            {(['all', 'accepting', 'draining', 'stopped'] as const).map(Value => (
-                                <Button
-                                    key={Value}
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    aria-pressed={Filter === Value}
-                                    onClick={() => Update('state', Value)}>
-                                    {FilterLabel(Value)}
-                                </Button>
-                            ))}
+                        <Select value={Sort} onValueChange={Value => {
+                            CaptureOrder();
+                            SetSort(Value as WorkerOrder);
+                        }}>
+                            <SelectTrigger aria-label="线程排序" className="worker-order"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                                <SelectItem value="id">默认顺序</SelectItem>
+                                <SelectItem value="queue">队列占用优先</SelectItem>
+                                <SelectItem value="cpu">CPU 占用优先</SelectItem>
+                                <SelectItem value="tasks">活动任务优先</SelectItem>
+                                <SelectItem value="bytes">累计流量优先</SelectItem>
+                                <SelectItem value="failures">命令失败优先</SelectItem>
+                            </SelectContent>
+                        </Select>
+                        <div role="group" aria-label="线程排列" className="prism-options worker-view">
+                            <Button type="button" variant="ghost" size="sm" aria-label="方块视图" title="方块视图"
+                                aria-pressed={!Compare} onClick={() => SetCompare(false)}><Grid2X2 aria-hidden="true" /></Button>
+                            <Button type="button" variant="ghost" size="sm" aria-label="表格视图" title="表格视图"
+                                aria-pressed={Compare} onClick={() => SetCompare(true)}><TableProperties aria-hidden="true" /></Button>
                         </div>
-                    </div>
+                    </header>
                     <div className="service-records-body">
+                        {SelectedId && !Folded && !Exact.isPending && !Selected && (
+                            <section aria-label="Worker 详情" className="worker-lookup">
+                                <Alert variant="destructive">
+                                    <AlertTitle>线程身份暂时无法核验</AlertTitle>
+                                    <AlertDescription>{Exact.isError ? '读取所选线程失败，请刷新快照。'
+                                        : '深链目标未通过身份核验，不会用同号槽位代替原目标。'}</AlertDescription>
+                                </Alert>
+                            </section>
+                        )}
                         <QueryState
                             Pending={Query.isPending}
                             Error={Query.error}
@@ -261,88 +272,72 @@ export default function WorkerPage(): ReactNode {
                                         Detail="更换搜索词、状态筛选或载入更多记录。"
                                     />
                                 ) : (
-                                    <>
-                                        <div className="hidden md:block">
-                                            <WorkerTable
-                                                Rows={Filtered}
-                                                Selected={Selected}
-                                                OnSelect={SelectWorker}
-                                            />
-                                        </div>
-                                        <div className="md:hidden">
-                                            <WorkerRecords
-                                                Rows={Filtered}
-                                                Selected={Selected}
-                                                OnSelect={SelectWorker}
-                                            />
-                                        </div>
-                                        <div className="service-data-footer">
-                                            <p>流量为累计字节，派发拒绝、命令失败和事件丢弃为累计计数。</p>
-                                            <LoadMoreButton
-                                                HasMore={Query.hasNextPage ?? false}
-                                                Busy={Query.isFetchingNextPage}
-                                                OnLoad={() => void Query.fetchNextPage()}
-                                            />
-                                        </div>
-                                    </>
+                                    <div className="worker-views" data-compare={Compare}>
+                                        {Compare && <WorkerTable Rows={Sorted} Selected={Marked} OnSelect={SelectWorker} />}
+                                        <WorkerRecords Rows={Sorted} Selected={Marked} OnSelect={SelectWorker}
+                                            Total={TransferTotal(Workers, Query.hasNextPage || !!Search)} />
+                                    </div>
                                 )
                             }
                         />
+                        {Query.hasNextPage && (
+                            <div className="service-data-footer">
+                                <LoadMoreButton HasMore Busy={Query.isFetchingNextPage} OnLoad={() => void Query.fetchNextPage()} />
+                            </div>
+                        )}
                     </div>
-                </div>
-
-                <div
-                    role="region"
-                    aria-label="Worker 详情"
-                    className={`worker-detail-pane ${MobileView === 'list' ? 'hidden md:block' : ''}`}>
-                    <div className="worker-back md:hidden">
-                        <MobileMasterBack Label="返回 Worker 列表" OnClick={() => SetMobileView('list')} />
-                    </div>
-                    {Selected ? (
-                        <WorkerWorkspace
-                            key={`${Selected.ProcessId}:${Selected.GenerationId}:${Selected.Id}`}
-                            Worker={Selected}
-                            Identity={Identity}
-                            ExactPending={!!SelectedId && Exact.isPending}
-                            DemoMode={Services.Mode === 'demo'}
-                            Sessions={RelatedSessions}
-                            SessionPending={Sessions.isPending}
-                            SessionError={Sessions.error}
-                            SessionPartial={SessionPartial}
-                            SessionFilterSupported={FilterSupported}
-                            DataUpdatedAt={Sessions.dataUpdatedAt}
-                            HasMore={Sessions.hasNextPage ?? false}
-                            LoadingMore={Sessions.isFetchingNextPage}
-                            OnLoadMore={() => void Sessions.fetchNextPage()}
-                            DelayMetric={DelayMetricValue}
-                            OnDelayMetric={Value => Update('worker_latency', Value)}
-                            Params={Params}
-                            CanDrainCapability={Bootstrap.data?.Capabilities.includes('workers.drain') === true}
-                            DrainBusy={Drain.isPending}
-                            DialogOpen={DrainDialogOpen}
-                            SetDialogOpen={SetDrainDialogOpen}
-                            OnDrain={ExecuteDrain}
-                            ResultError={Drain.error?.message}
-                            ResultMessage={Drain.data?.Message ?? null}
-                            QueryReady={Query.isSuccess && !Query.isFetching}
-                            BootstrapError={Bootstrap.error}
-                        />
-                    ) : (
-                        <div className="service-panel-body">
-                            <EmptyState
-                                Title="没有可显示的 Worker"
-                                Detail={
-                                    Identity === 'verified'
-                                        ? '先载入 Worker 清单。'
-                                        : '深链目标未通过身份核验，不会用同号槽位代替原目标。'
-                                }
-                            />
-                        </div>
-                    )}
-                </div>
+                </section>
+                {Detail}
             </div>
-        </div>
+        </WorkspacePage>
     );
+}
+
+type WorkerOrder = 'id' | 'cpu' | 'queue' | 'tasks' | 'bytes' | 'failures';
+
+function TrafficSize(Worker: WorkerRecord) {
+    return Worker.Traffic ? BigInt(Worker.Traffic.Up) + BigInt(Worker.Traffic.Down) : null;
+}
+
+function TransferTotal(Workers: readonly WorkerRecord[], Partial: boolean) {
+    if (Partial || !Workers.length || Workers.some(Row => Row.ProcessId !== Workers[0]!.ProcessId ||
+        Row.GenerationId !== Workers[0]!.GenerationId || !Row.Traffic) ||
+        new Set(Workers.map(Row => Row.Id)).size !== Workers.length) return null;
+    return Workers.reduce((Sum, Row) => Sum + TrafficSize(Row)!, 0n);
+}
+
+function SortWorkers(Workers: WorkerRecord[], Order: WorkerOrder) {
+    if (Order === 'id') return Workers;
+    const Value = (Worker: WorkerRecord) => {
+        if (Order === 'bytes') return TrafficSize(Worker);
+        if (Order === 'cpu') return Worker.LoadPercent;
+        if (Order === 'tasks') return BigInt(Worker.ActiveTasks);
+        if (Order === 'failures') return BigInt(Worker.CommandsFailed);
+        const Capacity = BigInt(Worker.QueueCapacity);
+        return Capacity > 0n ? Number(Worker.QueueDepth) / Number(Capacity) : null;
+    };
+    return [...Workers].sort((A, B) => {
+        const Left = Value(A);
+        const Right = Value(B);
+        if (Left === null || Right === null) return Number(Left === null) - Number(Right === null);
+        return Left > Right ? -1 : Left < Right ? 1 : 0;
+    });
+}
+
+function RecordKey(Worker: ExpectedWorkerIdentity): string {
+    return JSON.stringify([Worker.ProcessId, Worker.GenerationId, Worker.Id]);
+}
+
+function WorkerIdentityLabel(Worker: WorkerRecord): string {
+    const Id = Worker.Name === Worker.Id || Worker.Name === `Worker ${Worker.Id}` ? '' : `Worker ${Worker.Id} · `;
+    return `${Id}Gen ${Worker.GenerationId}`;
+}
+
+function ThreadState({ Worker }: Readonly<{ Worker: WorkerRecord }>) {
+    const State = WorkerStatus(Worker);
+    if (State === 'stopped') return <StatusBadge Label="已停止" Tone={ToneForState('offline')} />;
+    if (State === 'draining') return <StatusBadge Label="排空中" Tone={ToneForState('draining')} />;
+    return <StatusBadge Label="接收中" Tone="good" />;
 }
 
 function WorkerTable(
@@ -359,13 +354,14 @@ function WorkerTable(
             className="service-table worker-roster">
             <TableHeader>
                 <TableRow>
-                    <TableHead>Worker</TableHead>
+                    <TableHead>工作线程</TableHead>
+                    <TableHead className="service-number">线程 CPU</TableHead>
                     <TableHead>状态</TableHead>
                     <TableHead className="service-number service-column-start">活动任务</TableHead>
                     <TableHead className="service-number">命令邮箱</TableHead>
                     <TableHead className="service-number service-column-start">累计上行</TableHead>
                     <TableHead className="service-number">累计下行</TableHead>
-                    <TableHead className="service-number service-column-start">派发拒绝</TableHead>
+                    <TableHead className="service-number service-column-start">遇满 / 拒绝</TableHead>
                     <TableHead className="service-number">命令失败</TableHead>
                     <TableHead className="service-number">事件丢弃</TableHead>
                 </TableRow>
@@ -373,14 +369,15 @@ function WorkerTable(
             <TableBody>
                 {Input.Rows.map(Worker => (
                     <TableRow
-                        key={`${Worker.ProcessId}-${Worker.GenerationId}-${Worker.Id}`}
+                        key={RecordKey(Worker)} data-sort-item
                         data-state={IsSelectedWorker(Input.Selected, Worker) ? 'selected' : undefined}
                         className="cursor-pointer"
                         onClick={() => Input.OnSelect(Worker)}>
                         <TableCell>
                             <button
                                 type="button"
-                                className="service-row-title"
+                                className="service-row-title" aria-haspopup="dialog"
+                                data-record-id={RecordKey(Worker)}
                                 aria-pressed={IsSelectedWorker(Input.Selected, Worker)}
                                 onClick={Event => {
                                     Event.stopPropagation();
@@ -388,27 +385,25 @@ function WorkerTable(
                                 }}>
                                 {Worker.Name}
                                 <span className="service-row-id">
-                                    Worker {Worker.Id} · Gen {Worker.GenerationId}
+                                    {WorkerIdentityLabel(Worker)}
                                 </span>
                             </button>
                         </TableCell>
+                        <TableCell className="service-number">{WorkerCpu(Worker)}</TableCell>
                         <TableCell>
-                            <StatusBadge
-                                Label={
-                                    Worker.Accepting
-                                        ? '接收中'
-                                        : Worker.State === 'draining'
-                                          ? '排空中'
-                                          : '已停止'
-                                }
-                                Tone={Worker.Accepting ? 'good' : ToneForState(Worker.State)}
-                            />
+                            <ThreadState Worker={Worker} />
                         </TableCell>
                         <TableCell className="service-number service-column-start">
                             {FormatCount(Worker.ActiveTasks)}
                         </TableCell>
                         <TableCell className="service-number">
-                            {FormatCount(Worker.QueueDepth)} / {FormatCount(Worker.QueueCapacity)}
+                            <div className="worker-queue-cell">
+                                {FormatCount(Worker.QueueDepth)} / {FormatCount(Worker.QueueCapacity)}
+                                {BigInt(Worker.QueueCapacity) > 0n && (
+                                    <progress aria-hidden="true" max={Number(Worker.QueueCapacity)}
+                                        value={Number(Worker.QueueDepth)} />
+                                )}
+                            </div>
                         </TableCell>
                         <TableCell className="service-number service-column-start">
                             {Worker.Traffic ? FormatBytes(Worker.Traffic.Up) : '未提供'}
@@ -417,7 +412,7 @@ function WorkerTable(
                             {Worker.Traffic ? FormatBytes(Worker.Traffic.Down) : '未提供'}
                         </TableCell>
                         <TableCell className="service-number service-column-start">
-                            {FormatCount(Rejections(Worker))}
+                            {FormatCount(Worker.DispatchFull)} / {FormatCount(Rejections(Worker))}
                         </TableCell>
                         <TableCell className="service-number">{FormatCount(Worker.CommandsFailed)}</TableCell>
                         <TableCell className="service-number">{FormatCount(Worker.DroppedEvents)}</TableCell>
@@ -430,68 +425,84 @@ function WorkerTable(
 
 function WorkerRecords(
     Input: Readonly<{
+        Total: bigint | null;
         Rows: readonly WorkerRecord[];
         Selected: WorkerRecord | null;
         OnSelect: (Worker: WorkerRecord) => void;
     }>,
 ): ReactNode {
     return (
-        <ul className="service-mobile-records" aria-label="Worker 列表">
+        <ul className="worker-grid" aria-label="Worker 列表" data-dense={Input.Rows.length > 6}>
             {Input.Rows.map(Worker => {
                 const Selected = IsSelectedWorker(Input.Selected, Worker);
+                const Bytes = TrafficSize(Worker);
+                const Share = Input.Total !== null && Input.Total > 0n && Bytes !== null ? Number(Bytes) / Number(Input.Total) : null;
+                const Capacity = BigInt(Worker.QueueCapacity);
+                const Depth = BigInt(Worker.QueueDepth);
+                const Full = Capacity > 0n && Depth >= Capacity;
+                const Occupancy = Capacity === 0n ? '容量为 0' : Depth > Capacity ? '超出容量' : Proportion(Depth, Capacity);
+                const Rejected = Rejections(Worker);
                 return (
-                    <li
-                        key={`${Worker.ProcessId}:${Worker.GenerationId}:${Worker.Id}`}
-                        data-state={Selected ? 'selected' : undefined}>
-                        <button
-                            type="button"
-                            aria-pressed={Selected}
-                            onClick={() => Input.OnSelect(Worker)}
-                            className="service-record-select block">
-                            <span className="flex items-center justify-between gap-3">
-                                <span className="font-semibold">{Worker.Name}</span>
-                                <StatusBadge
-                                    Label={
-                                        Worker.Accepting
-                                            ? '接收中'
-                                            : Worker.State === 'draining'
-                                              ? '排空中'
-                                              : '已停止'
-                                    }
-                                    Tone={Worker.Accepting ? 'good' : ToneForState(Worker.State)}
-                                />
+                    <li key={RecordKey(Worker)} data-sort-item>
+                        <button type="button" className="worker-tile" data-state={Worker.State} data-record-id={RecordKey(Worker)}
+                            aria-pressed={Selected} aria-haspopup="dialog" onClick={() => Input.OnSelect(Worker)}>
+                            <span className="worker-tile-heading">
+                                <strong><span className="worker-tile-icon"><Cpu size={17} aria-hidden="true" /></span>{Worker.Name}</strong>
+                                <span className="sr-only">{WorkerIdentityLabel(Worker)} · Process {Worker.ProcessId}</span>
+                                <ThreadState Worker={Worker} />
+                                <ChevronRight className="worker-chevron" size={16} aria-hidden="true" />
                             </span>
-                            <span className="service-row-id">
-                                Worker {Worker.Id} · Gen {Worker.GenerationId}
+                            <span className="worker-cpu" title="线程 CPU 占用，以一个逻辑核为 100%">
+                                <span>线程 CPU</span>
+                                <b>{WorkerCpu(Worker)}</b>
+                                <span className="thread-load-bar" data-missing={Worker.LoadPercent === null} aria-hidden="true">
+                                    {Worker.LoadPercent !== null && <i style={{ width: `${Worker.LoadPercent}%` }} />}
+                                </span>
                             </span>
-                            <span className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[15px] tabular-nums">
-                                <span>
-                                    <span className="mr-2 text-xs text-muted-foreground">任务</span>
-                                    {FormatCount(Worker.ActiveTasks)}
+                            <span className="worker-metrics">
+                                <span className="worker-tile-load">
+                                    <span>活动任务 <b>{FormatCount(Worker.ActiveTasks)}</b></span>
+                                    <span data-issue={Full}>命令队列 <span><b>{FormatCount(Worker.QueueDepth)}</b> / {FormatCount(Worker.QueueCapacity)}</span>
+                                        <span className="worker-percent"> {Occupancy}</span>
+                                    </span>
                                 </span>
-                                <span>
-                                    <span className="mr-2 text-xs text-muted-foreground">邮箱</span>
-                                    {FormatCount(Worker.QueueDepth)} / {FormatCount(Worker.QueueCapacity)}
+                                <span className="worker-tile-meter" data-full={Full} data-available={Capacity > 0n} aria-hidden="true">
+                                    {Capacity > 0n && <span style={{ width: `${Math.min(100, Number(Depth) / Number(Capacity) * 100)}%` }} />}
                                 </span>
-                                <span className="ml-auto inline-flex items-center gap-1 text-sm font-medium">
-                                    检查槽位
-                                    <ArrowRight className="size-3.5" aria-hidden="true" />
+                            </span>
+                            <span className="worker-tile-traffic" title="累计上行与下行">
+                                <span><ArrowUp size={14} aria-hidden="true" /><span className="worker-traffic-key">累计上行</span>
+                                    {Worker.Traffic ? FormatBytes(Worker.Traffic.Up) : '未提供'}</span>
+                                <span><ArrowDown size={14} aria-hidden="true" /><span className="worker-traffic-key">累计下行</span>
+                                    {Worker.Traffic ? FormatBytes(Worker.Traffic.Down) : '未提供'}</span>
+                            </span>
+                            {Share !== null && <span className="worker-share" title="当前进程同代线程已归属的累计上下行字节占比">
+                                <svg aria-hidden="true" viewBox="0 0 92 92">
+                                    <circle cx="46" cy="46" r="40" fill="none" pathLength="100" />
+                                    {Share > 0 && <circle cx="46" cy="46" r="40" fill="none" pathLength="100"
+                                        strokeDasharray={`${Share * 100} 100`} transform="rotate(-90 46 46)" />}
+                                </svg>
+                                <span><span className="worker-share-scope">累计</span>流量占比</span>
+                                <b>{(Share * 100).toFixed(1)}<small>%</small></b>
+                            </span>}
+                            <span className="worker-throughput" title="当前线程累计计数">
+                                <span>任务启动<b>{FormatCount(Worker.StartedTasks)}</b></span>
+                                <span>任务完成<b>{FormatCount(Worker.CompletedTasks)}</b></span>
+                                <span>任务取消<b>{FormatCount(Worker.CancelledTasks)}</b></span>
+                                <span>派发受理<b>{FormatCount(Worker.DispatchAccepted)}</b></span>
+                                <span>命令执行<b>{FormatCount(Worker.CommandsExecuted)}</b></span>
+                            </span>
+                            <span className="worker-tile-signals" title="累计派发与命令计数">
+                                <span data-issue={BigInt(Worker.DispatchFull) > 0n}><span>遇满</span> {FormatCount(Worker.DispatchFull)}</span>
+                                <span data-issue={BigInt(Rejected) > 0n}><span>拒绝</span> {FormatCount(Rejected)}</span>
+                                <span data-issue={BigInt(Worker.CommandsFailed) > 0n}><span>命令失败</span> {FormatCount(Worker.CommandsFailed)}</span>
+                                <span className="worker-dropped" data-issue={BigInt(Worker.DroppedEvents) > 0n}>
+                                    事件丢弃 {FormatCount(Worker.DroppedEvents)}
+                                    {Worker.AggregationFailures != null && BigInt(Worker.AggregationFailures) > 0n &&
+                                        <span data-issue="true"> · 聚合失败 {FormatCount(Worker.AggregationFailures)}</span>}
                                 </span>
                             </span>
                         </button>
-                        <details className="service-record-more">
-                            <summary className="cursor-pointer py-1 text-sm font-medium text-muted-foreground">
-                                流量、累计计数与实例身份
-                            </summary>
-                            <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-3">
-                                <RecordFact Label="累计上行" Value={FormatBytes(Worker.Traffic?.Up)} />
-                                <RecordFact Label="累计下行" Value={FormatBytes(Worker.Traffic?.Down)} />
-                                <RecordFact Label="派发拒绝" Value={FormatCount(Rejections(Worker))} />
-                                <RecordFact Label="命令失败" Value={FormatCount(Worker.CommandsFailed)} />
-                                <RecordFact Label="事件丢弃" Value={FormatCount(Worker.DroppedEvents)} />
-                                <RecordFact Label="Process" Value={Worker.ProcessId} />
-                            </dl>
-                        </details>
                     </li>
                 );
             })}
@@ -499,7 +510,10 @@ function WorkerRecords(
     );
 }
 
-function IsSelectedWorker(Selected: WorkerRecord | null, Worker: WorkerRecord): boolean {
+function IsSelectedWorker(
+    Selected: WorkerRecord | null,
+    Worker: Pick<WorkerRecord, 'Id' | 'ProcessId' | 'GenerationId'>,
+): boolean {
     return (
         Selected?.ProcessId === Worker.ProcessId &&
         Selected.GenerationId === Worker.GenerationId &&
@@ -510,18 +524,14 @@ function IsSelectedWorker(Selected: WorkerRecord | null, Worker: WorkerRecord): 
 function WorkerWorkspace(
     Input: Readonly<{
         Worker: WorkerRecord;
+        SampleScope: string | null;
+        Received: number;
         Identity: ReturnType<typeof CheckWorkerIdentity>;
-        ExactPending: boolean;
         DemoMode: boolean;
-        Sessions: readonly SessionRecord[];
-        SessionPending: boolean;
-        SessionError: Error | null;
-        SessionPartial: boolean;
+        HasHistory: boolean;
+        Refresh: () => Promise<void>;
+        Refreshing: boolean;
         SessionFilterSupported: boolean;
-        DataUpdatedAt: number;
-        HasMore: boolean;
-        LoadingMore: boolean;
-        OnLoadMore: () => void;
         DelayMetric: DelayMetric;
         OnDelayMetric: (Value: DelayMetric) => void;
         Params: URLSearchParams;
@@ -537,26 +547,46 @@ function WorkerWorkspace(
     }>,
 ): ReactNode {
     const Worker = Input.Worker;
-    const QueueRatio =
-        BigInt(Worker.QueueCapacity) > 0n
-            ? Number((BigInt(Worker.QueueDepth) * 10_000n) / BigInt(Worker.QueueCapacity)) / 100
-            : null;
-    const Active = Input.Sessions.filter(Session => Session.Active || Session.Draining);
+    const Capacity = BigInt(Worker.QueueCapacity);
+    const QueueRatio = Capacity > 0n
+        ? Number((BigInt(Worker.QueueDepth) * 10_000n + Capacity / 2n) / Capacity) / 100
+        : null;
+    const [TabChoice, SetTab] = useState<string | null>(null);
+    const Tab = TabChoice ?? (Input.HasHistory ? 'trends' : 'diagnostics');
+    const [TrendView, SetTrendView] = useState<'traffic' | 'latency' | 'cpu' | 'activity'>(Input.HasHistory ? 'traffic' : 'cpu');
+    const CpuPoints = useThreadSamples(Input.SampleScope, Input.Received, Worker.LoadPercent);
+    const Activity = Tab === 'trends' && TrendView === 'activity';
+    const ReadSessions = Input.Identity === 'verified' && (Tab === 'sessions' || Activity);
+    const Sessions = useAdminInfiniteQuery(
+        'worker-sessions',
+        (Source, Page) => Source.GetSessions({
+            ...Page,
+            ProcessId: Worker.ProcessId,
+            GenerationId: Worker.GenerationId,
+            WorkerId: Worker.Id,
+        }),
+        [Worker.ProcessId, Worker.GenerationId, Worker.Id],
+        { Enabled: ReadSessions, Refresh: Activity },
+    );
+    const SessionPartial = !Input.SessionFilterSupported || Sessions.hasNextPage === true;
+    const Related = useMemo(() => Sessions.data?.pages.flatMap(Page => Page.Items).filter(Session =>
+        Session.WorkerId === Worker.Id && Session.ProcessId === Worker.ProcessId &&
+        Session.GenerationId === Worker.GenerationId) ?? [], [Sessions.data, Worker.Id, Worker.ProcessId, Worker.GenerationId]);
+    const Active = Related.filter(Session => Session.Active || Session.Draining);
     const Accounts = new Set(Active.map(Session => Session.AccountId)).size;
-    const CountPrefix = Input.SessionPartial ? '≥ ' : '';
+    const CountPrefix = SessionPartial ? '≥ ' : '';
     const CanDrain =
         Worker.Running &&
         Worker.Accepting &&
         Input.QueryReady &&
         Input.Identity === 'verified' &&
         Input.CanDrainCapability;
-    const HistoryIdentity = `${Worker.ProcessId}:${Worker.GenerationId}:${Worker.Id}:${Input.SessionPartial ? 'partial' : 'complete'}`;
-    const [TrendView, SetTrendView] = useState<'traffic' | 'latency' | 'activity'>('traffic');
+    const HistoryIdentity = `${Worker.ProcessId}:${Worker.GenerationId}:${Worker.Id}:${SessionPartial ? 'partial' : 'complete'}`;
     const ActivityTrend = useWorkerActivityTrend({
         Scope: HistoryIdentity,
-        Sessions: Input.Sessions,
-        DataUpdatedAt: Input.DataUpdatedAt,
-        Partial: Input.SessionPartial,
+        Sessions: Related,
+        DataUpdatedAt: Activity && Sessions.isSuccess ? Sessions.dataUpdatedAt : 0,
+        Partial: SessionPartial,
         DemoMode: Input.DemoMode,
     });
     const DetailLink = WithTime(
@@ -564,12 +594,46 @@ function WorkerWorkspace(
         Input.Params,
     );
 
-    if (Input.ExactPending)
-        return (
-            <p className="service-panel-body text-sm text-muted-foreground">
-                正在按 Process、Generation 和 Worker ID 核验目标…
-            </p>
-        );
+    const TrendSelector = (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Select
+                value={TrendView}
+                onValueChange={Value => {
+                    if (Value === 'traffic' || Value === 'latency' || Value === 'activity' || Value === 'cpu')
+                        SetTrendView(Value);
+                }}>
+                <SelectTrigger aria-label="Worker 趋势类型" className="h-8 w-auto">
+                    <SelectValue>
+                        {TrendView === 'traffic' ? '上下行速率' : TrendView === 'latency' ? '阶段延迟'
+                            : TrendView === 'cpu' ? '线程 CPU' : '连接与账户'}
+                    </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                    <SelectItem value="cpu">线程 CPU</SelectItem>
+                    <SelectItem value="traffic">流量</SelectItem>
+                    <SelectItem value="latency">延迟</SelectItem>
+                    <SelectItem value="activity">连接与账户</SelectItem>
+                </SelectContent>
+            </Select>
+            {TrendView === 'latency' && (
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">阶段</span>
+                    <Select
+                        value={Input.DelayMetric}
+                        onValueChange={Value => Input.OnDelayMetric(Value as DelayMetric)}>
+                        <SelectTrigger aria-label="Worker 延迟指标" className="h-8 w-auto">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value="recognition_admission">识别准入</SelectItem>
+                            <SelectItem value="dns_resolution">DNS 解析</SelectItem>
+                            <SelectItem value="tcp_connect">TCP 建连</SelectItem>
+                        </SelectContent>
+                    </Select>
+                </div>
+            )}
+        </div>
+    );
     if (Input.Identity !== 'verified')
         return (
             <Alert variant="destructive" className="worker-result">
@@ -584,244 +648,138 @@ function WorkerWorkspace(
         <section
             className="min-w-0"
             aria-label={`${Worker.Name} 详细信息`}>
-            <header className="service-panel-head worker-detail-heading">
-                <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="break-all">{Worker.Name}</h2>
-                        <StatusBadge
-                            Label={
-                                Worker.Accepting
-                                    ? '接收中'
-                                    : Worker.State === 'draining'
-                                      ? '排空中'
-                                      : '已停止'
-                            }
-                            Tone={Worker.Accepting ? 'good' : ToneForState(Worker.State)}
-                        />
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        <span>
-                            Process <span className="break-all font-mono text-foreground/80">{Worker.ProcessId}</span>
-                        </span>
+            <Tabs value={Tab} onValueChange={SetTab} className="worker-detail-tabs gap-0">
+                <header className="worker-detail-heading">
+                    <div className="worker-detail-title">
+                        <span className="worker-tile-icon"><Cpu size={18} aria-hidden="true" /></span>
+                        <h2>{Worker.Name}</h2>
+                        <ThreadState Worker={Worker} />
                         <Popover>
                             <PopoverTrigger asChild>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    className="h-6 px-1.5 text-muted-foreground"
-                                    aria-label="查看 Worker 实例身份">
-                                    <Info aria-hidden="true" />
-                                    实例身份
-                                </Button>
+                                <button type="button" className="worker-identity-link" aria-label="查看 Worker 实例身份">
+                                    <Info size={15} aria-hidden="true" />
+                                    <span>实例身份</span>
+                                </button>
                             </PopoverTrigger>
-                            <PopoverContent align="start">
-                                <p className="font-medium">实例身份</p>
+                            <PopoverContent align="start" className="max-w-[calc(100vw-32px)]">
+                                <p className="font-medium">工作线程</p>
+                                <p className="mb-2 text-sm">每个 Worker 独占一条线程执行事件循环。下方为 Prism 记录的进程、代次和线程编号。</p>
                                 <p className="break-all font-mono text-xs">
                                     Process {Worker.ProcessId} · Generation {Worker.GenerationId}{' · Worker '}{Worker.Id}
                                 </p>
                             </PopoverContent>
                         </Popover>
                     </div>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-                    <NavLink
-                        className="inline-flex h-8 items-center rounded-md border px-2.5 text-sm font-medium hover:bg-muted"
-                        to={DetailLink}>
-                        全部连接
-                        <ArrowRight className="ml-1 size-4" aria-hidden="true" />
-                    </NavLink>
-                    <Dialog open={Input.DialogOpen} onOpenChange={Input.SetDialogOpen}>
-                        <DialogTrigger asChild>
-                            <Button type="button" variant="outline" size="sm" disabled={!CanDrain}>
-                                {Worker.State === 'draining' ? '正在排空' : '排空 Worker'}
-                            </Button>
-                        </DialogTrigger>
-                        <DialogContent>
-                            <DialogHeader>
-                                <DialogTitle>排空 {Worker.Name}？</DialogTitle>
-                                <DialogDescription>
-                                    将停止新增派发并请求任务取消。目标是 Process {Worker.ProcessId} ·
-                                    Generation {Worker.GenerationId} · Worker {Worker.Id}。
-                                </DialogDescription>
-                            </DialogHeader>
-                            <DialogFooter>
-                                <Button variant="outline" onClick={() => Input.SetDialogOpen(false)}>
-                                    取消
-                                </Button>
-                                <Button
-                                    variant="destructive"
-                                    disabled={Input.DrainBusy}
-                                    onClick={() => void Input.OnDrain()}>
-                                    {Input.DrainBusy ? '正在提交…' : '确认排空'}
-                                </Button>
-                            </DialogFooter>
-                        </DialogContent>
-                    </Dialog>
-                </div>
-            </header>
+                    <TabsList className="service-tabs" aria-label="Worker 诊断视图">
+                        <TabsTrigger value="trends">趋势</TabsTrigger>
+                        <TabsTrigger value="sessions">关联连接
+                            {ReadSessions && Sessions.isSuccess && <span>{CountPrefix}{FormatCount(Active.length)}</span>}
+                        </TabsTrigger>
+                        <TabsTrigger value="diagnostics">任务与派发</TabsTrigger>
+                    </TabsList>
+                    <div className="worker-actions">
+                        <NavLink className="service-session-link" aria-label="查看该线程的连接，进入连接排查" to={DetailLink}>
+                            连接排查 <ArrowRight size={15} aria-hidden="true" />
+                        </NavLink>
+                        <Button type="button" size="sm" variant="outline" disabled={Input.Refreshing}
+                            onClick={() => void Input.Refresh()}>
+                            <RefreshCw aria-hidden="true" />刷新快照
+                        </Button>
+                    </div>
+                </header>
 
-            <dl className="service-kpis worker-detail-readings">
-                <Reading Label="活动任务" Value={FormatCount(Worker.ActiveTasks)} />
-                <Reading
-                    Label={Input.SessionPartial ? '已载入活动连接' : '活动连接'}
-                    Value={
-                        Input.SessionPending
-                            ? '读取中'
-                            : Input.SessionError
-                              ? '读取失败'
-                              : `${CountPrefix}${FormatCount(Active.length)}`
-                    }
-                />
-                <Reading
-                    Label={Input.SessionPartial ? '已载入唯一账户' : '唯一活动账户'}
-                    Value={
-                        Input.SessionPending
-                            ? '读取中'
-                            : Input.SessionError
-                              ? '读取失败'
-                              : `${CountPrefix}${FormatCount(Accounts)}`
-                    }
-                />
-                <Reading
-                    Label="命令邮箱"
-                    Value={`${FormatCount(Worker.QueueDepth)} / ${FormatCount(Worker.QueueCapacity)}`}
-                    Detail={
-                        QueueRatio === null
-                            ? Worker.QueueCapacity == null
-                                ? '容量未提供'
-                                : '容量为 0，无法计算使用率。'
-                            : `${QueueRatio}% 占用`
-                    }
-                />
-                <Reading Label="累计上行" Value={FormatBytes(Worker.Traffic?.Up)} />
-                <Reading Label="累计下行" Value={FormatBytes(Worker.Traffic?.Down)} />
-            </dl>
+                <dl className="drawer-measures">
+                    <div><dt>活动任务</dt><dd>{FormatCount(Worker.ActiveTasks)}</dd></div>
+                    <div><dt>线程 CPU 占用</dt><dd>
+                        <button className="thread-cpu-link" type="button" aria-label="查看线程 CPU 趋势"
+                            onClick={() => { SetTab('trends'); SetTrendView('cpu'); }}>
+                            {WorkerCpu(Worker)} <ArrowRight size={14} aria-hidden="true" />
+                        </button>
+                    </dd></div>
+                    <div><dt>队列深度 / 容量</dt><dd>{FormatCount(Worker.QueueDepth)} / {FormatCount(Worker.QueueCapacity)}</dd></div>
+                    <div><dt>累计命令失败</dt><dd>{FormatCount(Worker.CommandsFailed)}</dd></div>
+                    <div><dt>累计上行</dt><dd>{FormatBytes(Worker.Traffic?.Up)}</dd></div>
+                    <div><dt>累计下行</dt><dd>{FormatBytes(Worker.Traffic?.Down)}</dd></div>
+                </dl>
+                {(!Worker.Running || Worker.State === 'draining') && (
+                    <p className="service-selected-note">
+                        {Worker.Running ? '正在排空，已停止接收新任务。' : '线程已停止。'}
+                    </p>
+                )}
+                {Input.ResultError && (
+                    <Alert variant="destructive" className="worker-result">
+                        <CircleAlert aria-hidden="true" />
+                        <AlertTitle>排空结果尚未确认</AlertTitle>
+                        <AlertDescription>{Input.ResultError}</AlertDescription>
+                    </Alert>
+                )}
+                {Input.ResultMessage && (
+                    <Alert className="worker-result">
+                        <ShieldCheck aria-hidden="true" />
+                        <AlertTitle>排空请求已提交</AlertTitle>
+                        <AlertDescription>{Input.ResultMessage} 请刷新快照确认最终状态。</AlertDescription>
+                    </Alert>
+                )}
 
-            {Input.ResultError && (
-                <Alert variant="destructive" className="worker-result">
-                    <CircleAlert aria-hidden="true" />
-                    <AlertTitle>排空结果尚未确认</AlertTitle>
-                    <AlertDescription>{Input.ResultError}</AlertDescription>
-                </Alert>
-            )}
-            {Input.ResultMessage && (
-                <Alert className="worker-result">
-                    <ShieldCheck aria-hidden="true" />
-                    <AlertTitle>排空请求已提交</AlertTitle>
-                    <AlertDescription>{Input.ResultMessage} 请刷新快照确认最终状态。</AlertDescription>
-                </Alert>
-            )}
-
-            <Tabs defaultValue="trends" className="worker-detail-tabs gap-0">
-                <TabsList
-                    variant="line"
-                    className="service-tabs"
-                    aria-label="Worker 诊断视图">
-                    <TabsTrigger value="trends" className="flex-none px-3">
-                        趋势
-                    </TabsTrigger>
-                    <TabsTrigger value="sessions" className="flex-none gap-2 px-3">
-                        关联连接
-                        <span className="text-xs tabular-nums text-muted-foreground">
-                            {Input.SessionPending ? '…' : `${CountPrefix}${FormatCount(Active.length)}`}
-                        </span>
-                    </TabsTrigger>
-                    <TabsTrigger value="diagnostics" className="flex-none px-3">
-                        任务与派发
-                    </TabsTrigger>
-                </TabsList>
                 <TabsContent value="trends">
-                    {Input.BootstrapError && (
-                        <Alert className="mb-3" variant="destructive">
-                            <CircleAlert aria-hidden="true" />
-                            <AlertTitle>历史范围无法核验</AlertTitle>
-                            <AlertDescription>
-                                当前实例能力读取失败，不显示可能来自旧实例的趋势。
-                            </AlertDescription>
-                        </Alert>
-                    )}
-                    <div className="service-toolbar worker-trend-toolbar">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <Select
-                                value={TrendView}
-                                onValueChange={Value => {
-                                    if (Value === 'traffic' || Value === 'latency' || Value === 'activity')
-                                        SetTrendView(Value);
-                                }}>
-                                <SelectTrigger aria-label="Worker 趋势类型" className="h-8 w-36">
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value="traffic">流量</SelectItem>
-                                    <SelectItem value="latency">延迟</SelectItem>
-                                    <SelectItem value="activity">连接与账户</SelectItem>
-                                </SelectContent>
-                            </Select>
-                            {TrendView === 'latency' && (
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-xs text-muted-foreground">阶段</span>
-                                    <Select
-                                        value={Input.DelayMetric}
-                                        onValueChange={Value => Input.OnDelayMetric(Value as DelayMetric)}>
-                                        <SelectTrigger aria-label="Worker 延迟指标" className="h-8 w-36">
-                                            <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            <SelectItem value="recognition_admission">识别准入</SelectItem>
-                                            <SelectItem value="dns_resolution">DNS 解析</SelectItem>
-                                            <SelectItem value="tcp_connect">TCP 建连</SelectItem>
-                                        </SelectContent>
-                                    </Select>
-                                </div>
+                    <div className="worker-insight">
+                        <div className="worker-timeline">
+                            {(Activity || TrendView === 'cpu') && TrendSelector}
+                            {Input.BootstrapError && (
+                                <Alert className="mb-3" variant="destructive">
+                                    <CircleAlert aria-hidden="true" />
+                                    <AlertTitle>历史范围无法核验</AlertTitle>
+                                    <AlertDescription>
+                                        当前实例能力读取失败，不显示可能来自旧实例的趋势。
+                                    </AlertDescription>
+                                </Alert>
+                            )}
+                            {TrendView === 'cpu' && !Input.BootstrapError && <ThreadPlot Points={CpuPoints} Demo={Input.DemoMode} />}
+                            {(TrendView === 'traffic' || TrendView === 'latency') && (
+                                <HistPanel
+                                    Scope="worker"
+                                    ResourceKey={Worker.Id}
+                                    Identity={RecordKey(Worker)}
+                                    Title={TrendView === 'traffic' ? '上下行速率' : '阶段延迟'}
+                                    Kind={TrendView}
+                                    {...(TrendView === 'latency' ? { Metric: Input.DelayMetric } : {})}
+                                    Controls={TrendSelector}
+                                />
+                            )}
+                            {TrendView === 'activity' && (
+                                <QueryState Pending={Sessions.isPending} Error={Sessions.error} Label="连接与账户"
+                                    HasData={!!Sessions.data} Retry={() => void Sessions.refetch()} Retrying={Sessions.isFetching}
+                                    Children={<WorkerPlot Trend={ActivityTrend} />} />
                             )}
                         </div>
-                        {TrendView !== 'activity' && <TimeRangeControl />}
+                        <dl className="worker-runtime">
+                            <div className="worker-mailbox">
+                                <dt>命令邮箱</dt>
+                                <dd>{QueueRatio === null ? '容量为 0，无法计算使用率。' : `${QueueRatio}% 占用`}</dd>
+                            </div>
+                            <div><dt>累计派发受理</dt><dd>{FormatCount(Worker.DispatchAccepted)}</dd></div>
+                            <div><dt>命令执行</dt><dd>{FormatCount(Worker.CommandsExecuted)}</dd></div>
+                            <div><dt>事件丢弃</dt><dd>{FormatCount(Worker.DroppedEvents)}</dd></div>
+                            {Worker.AggregationFailures != null && <div><dt>聚合失败</dt><dd>{FormatCount(Worker.AggregationFailures)}</dd></div>}
+                        </dl>
                     </div>
-                    {TrendView === 'traffic' && (
-                        <HistPanel
-                            Scope="worker"
-                            ResourceKey={Worker.Id}
-                            Title={`${Worker.Name} 上下行速率`}
-                            Kind="traffic"
-                            Variant="section"
-                            ClassName="min-w-0 [&_.history-plot]:h-64 sm:[&_.history-plot]:h-72"
-                        />
-                    )}
-                    {TrendView === 'latency' && (
-                        <HistPanel
-                            Scope="worker"
-                            ResourceKey={Worker.Id}
-                            Title={`${Worker.Name} 延迟`}
-                            Kind="latency"
-                            Metric={Input.DelayMetric}
-                            Variant="section"
-                            ClassName="min-w-0 [&_.history-plot]:h-64 sm:[&_.history-plot]:h-72"
-                        />
-                    )}
-                    {TrendView === 'activity' && <WorkerPlot Trend={ActivityTrend} />}
                 </TabsContent>
                 <TabsContent value="sessions" className="space-y-3">
                     <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
                         <div>
                             <h3 className="text-sm font-semibold">当前关联连接</h3>
                             <p className="mt-1 text-xs text-muted-foreground">
-                                按 Process、Generation、Worker 精确筛选；账户按当前 Session 中的 Account ID
-                                标识。
+                                {Sessions.isSuccess && <>
+                                    {SessionPartial ? '已载入活动连接' : '活动连接'} {CountPrefix}{FormatCount(Active.length)}
+                                    {' · '}{SessionPartial ? '已载入唯一账户' : '唯一活动账户'} {CountPrefix}{FormatCount(Accounts)}
+                                </>}
                             </p>
                         </div>
-                        <span className="text-xs text-muted-foreground">{'已载入 '}{Input.SessionPending
-                                ? '读取中'
-                                : `${Input.Sessions.length}${Input.HasMore ? '+' : ''}`}
+                        <span className="text-xs text-muted-foreground">
+                            {Sessions.isPending ? '读取中' : Sessions.error && !Sessions.data ? '读取失败'
+                                : `已载入 ${Related.length}${Sessions.hasNextPage ? '+' : ''}`}
                         </span>
                     </div>
-                    {Input.SessionError && (
-                        <Alert variant="destructive">
-                            <CircleAlert aria-hidden="true" />
-                            <AlertTitle>会话读取失败</AlertTitle>
-                            <AlertDescription>{Input.SessionError.message}</AlertDescription>
-                        </Alert>
-                    )}
                     {!Input.SessionFilterSupported && (
                         <Alert>
                             <Info aria-hidden="true" />
@@ -831,16 +789,18 @@ function WorkerWorkspace(
                             </AlertDescription>
                         </Alert>
                     )}
-                    {Input.SessionPartial && (
+                    {SessionPartial && (
                         <p className="text-xs text-muted-foreground">
                             当前只统计已载入的 Worker 会话；载入更多后会更新表格与连接趋势。
                         </p>
                     )}
                     <QueryState
-                        Pending={Input.SessionPending}
-                        Error={null}
+                        Pending={Sessions.isPending}
+                        Error={Sessions.error}
+                        Retry={() => void Sessions.refetch()}
+                        Retrying={Sessions.isFetching}
                         Label="关联连接"
-                        HasData={!Input.SessionPending}
+                        HasData={!!Sessions.data}
                         Children={
                             Active.length === 0 ? (
                                 <EmptyState
@@ -848,30 +808,24 @@ function WorkerWorkspace(
                                     Detail="可能没有活跃 Session，或当前分页还未覆盖到这个 Worker。"
                                 />
                             ) : (
-                                <>
-                                    <div className="hidden min-w-0 md:block">
-                                        <SessionTable Rows={Active} Params={Input.Params} />
-                                    </div>
-                                    <div className="md:hidden">
-                                        <SessionRecords Rows={Active} Params={Input.Params} />
-                                    </div>
-                                </>
+                                <SessionRecords Rows={Active} Params={Input.Params} />
                             )
                         }
                     />
                     <LoadMoreButton
-                        HasMore={Input.HasMore}
-                        Busy={Input.LoadingMore}
-                        OnLoad={Input.OnLoadMore}
+                        HasMore={Sessions.hasNextPage}
+                        Busy={Sessions.isFetchingNextPage}
+                        OnLoad={() => void Sessions.fetchNextPage()}
                     />
                 </TabsContent>
                 <TabsContent value="diagnostics" className="space-y-3">
                     <div>
                         <h3 className="text-sm font-semibold">任务与派发</h3>
                         <p className="mt-1 text-xs text-muted-foreground">
-                            执行量、派发结果、命令和观测均为实例累计计数。
+                            执行量、派发、命令和观测按实例累计。队列满后可以重试，同一次连接可能多次遇满。事件丢弃与聚合失败分别统计。
                         </p>
                     </div>
+                    {QueueRatio === null && <p className="service-meta">容量为 0，无法计算使用率。</p>}
                     <div className="worker-diagnostic-grid">
                         <DetailGroup
                             Title="任务"
@@ -895,6 +849,7 @@ function WorkerWorkspace(
                         <DetailGroup
                             Title="命令"
                             Items={[
+                                ['命令邮箱', `${FormatCount(Worker.QueueDepth)} / ${FormatCount(Worker.QueueCapacity)}`],
                                 ['已执行', FormatCount(Worker.CommandsExecuted)],
                                 ['失败', FormatCount(Worker.CommandsFailed)],
                             ]}
@@ -910,74 +865,39 @@ function WorkerWorkspace(
                     </div>
                 </TabsContent>
             </Tabs>
+            {Worker.Running && Worker.Accepting && (
+                <footer className="worker-maintenance">
+                    <span>排空后该线程将停止接收新任务。</span>
+                    <Dialog open={Input.DialogOpen} onOpenChange={Input.SetDialogOpen}>
+                        <DialogTrigger asChild>
+                            <Button type="button" variant="outline" aria-label="排空 Worker" size="sm" disabled={!CanDrain || Input.DrainBusy}>
+                                排空 Worker
+                            </Button>
+                        </DialogTrigger>
+                        <DialogContent>
+                            <DialogHeader>
+                                <DialogTitle>排空 {Worker.Name}？</DialogTitle>
+                                <DialogDescription>
+                                    将停止新增派发并请求任务取消。目标是 Process {Worker.ProcessId} ·
+                                    Generation {Worker.GenerationId} · Worker {Worker.Id}。
+                                </DialogDescription>
+                            </DialogHeader>
+                            <DialogFooter>
+                                <Button variant="outline" onClick={() => Input.SetDialogOpen(false)}>
+                                    取消
+                                </Button>
+                                <Button
+                                    variant="destructive"
+                                    disabled={Input.DrainBusy || !CanDrain}
+                                    onClick={() => void Input.OnDrain()}>
+                                    {Input.DrainBusy ? '正在提交…' : '确认排空'}
+                                </Button>
+                            </DialogFooter>
+                        </DialogContent>
+                    </Dialog>
+                </footer>
+            )}
         </section>
-    );
-}
-
-function SessionTable(
-    Input: Readonly<{ Rows: readonly SessionRecord[]; Params: URLSearchParams }>,
-): ReactNode {
-    return (
-        <Table
-            aria-label="Worker 关联连接"
-            ScrollLabel="Worker 关联连接，可横向滚动查看完整路径和流量"
-            className="service-table min-w-[940px]">
-            <TableHeader>
-                <TableRow>
-                    <TableHead>连接 / 账户</TableHead>
-                    <TableHead>协议</TableHead>
-                    <TableHead>传输</TableHead>
-                    <TableHead>来源</TableHead>
-                    <TableHead>目标</TableHead>
-                    <TableHead className="service-number">活动任务</TableHead>
-                    <TableHead className="service-number">上行累计</TableHead>
-                    <TableHead className="service-number">下行累计</TableHead>
-                    <TableHead>状态</TableHead>
-                </TableRow>
-            </TableHeader>
-            <TableBody>
-                {Input.Rows.map(Session => {
-                    const Params = new URLSearchParams(Input.Params);
-                    Params.set('session', Session.Id);
-                    Params.set('process', Session.ProcessId);
-                    Params.set('identity_worker', Session.WorkerId);
-                    Params.set('identity_account', Session.AccountId);
-                    Params.set('generation', Session.GenerationId);
-                    return (
-                        <TableRow
-                            key={`${Session.ProcessId}:${Session.GenerationId}:${Session.WorkerId}:${Session.AccountId}:${Session.Id}`}>
-                            <TableCell>
-                                <NavLink
-                                    className="font-mono text-sm font-medium hover:underline"
-                                    to={WithTime(`/sessions?${Params}`, Input.Params)}>
-                                    {Session.Id}
-                                </NavLink>
-                                <span className="block font-mono text-xs text-muted-foreground">
-                                    Account {Session.AccountId}
-                                </span>
-                            </TableCell>
-                            <TableCell>{Session.Protocol}</TableCell>
-                            <TableCell>{Session.Transport.toUpperCase()}</TableCell>
-                            <TableCell className="max-w-44 truncate font-mono" title={Session.SourceAddress}>
-                                {Session.SourceAddress || '未提供'}
-                            </TableCell>
-                            <TableCell className="max-w-52 truncate font-mono" title={Session.Target}>
-                                {Session.Target || '未提供'}
-                            </TableCell>
-                            <TableCell className="service-number">{FormatCount(Session.ActiveTasks)}</TableCell>
-                            <TableCell className="service-number">{FormatBytes(Session.Traffic?.Up)}</TableCell>
-                            <TableCell className="service-number">{FormatBytes(Session.Traffic?.Down)}</TableCell>
-                            <TableCell>
-                                <StatusBadge
-                                    Label={Session.Draining ? '排空中' : '活动中'}
-                                    Tone={Session.Draining ? 'warning' : 'good'}
-                                />
-                            </TableCell>
-                        </TableRow>
-                    );
-                })}
-            </TableBody>
-        </Table>
     );
 }
 
@@ -1041,33 +961,12 @@ function RecordFact(Input: Readonly<{ Label: string; Value: string }>): ReactNod
     );
 }
 
-function Reading(Input: Readonly<{ Label: string; Value: string; Detail?: string }>): ReactNode {
-    return (
-        <div className="service-reading">
-            <dt>{Input.Label}</dt>
-            <dd>{Input.Value}</dd>
-            {Input.Detail && <dd className="service-meta">{Input.Detail}</dd>}
-        </div>
-    );
-}
-
 function Rejections(Worker: WorkerRecord): string {
     return (
-        BigInt(Worker.DispatchFull) +
         BigInt(Worker.DispatchClosed) +
         BigInt(Worker.DispatchUnavailable) +
         BigInt(Worker.DispatchGenerationRejected)
     ).toString();
-}
-
-function FilterLabel(Value: WorkerFilter): string {
-    return Value === 'accepting'
-        ? '接收中'
-        : Value === 'draining'
-          ? '排空中'
-          : Value === 'stopped'
-            ? '已停止'
-            : '全部';
 }
 
 function DetailGroup(

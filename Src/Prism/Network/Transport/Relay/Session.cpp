@@ -1592,14 +1592,29 @@ namespace Prism::Transport
             Storage->Retain(shared_from_this());
             if (const auto ProcessStorage = ProcessStorage_.lock(); ProcessStorage && Storage != ProcessStorage)
             {
-                auto Anchor = Anchor_.lock();
+                std::shared_ptr<Prism::Executor::ClosingResource> Anchor;
+                {
+                    std::scoped_lock Lock(AnchorGate_);
+                    Anchor = Anchor_.lock();
+                }
                 if (!Anchor)
                 {
                     try
                     {
                         auto Created = std::make_shared<StorageAnchor>(Storage, weak_from_this());
-                        Anchor_ = Created;
-                        ProcessStorage->Retain(std::move(Created));
+                        {
+                            std::scoped_lock Lock(AnchorGate_);
+                            if (auto Existing = Anchor_.lock())
+                            {
+                                Anchor = std::move(Existing);
+                            }
+                            else
+                            {
+                                Anchor_ = Created;
+                                Anchor = std::move(Created);
+                            }
+                        }
+                        ProcessStorage->Retain(std::move(Anchor));
                     }
                     catch (...)
                     {
@@ -1625,7 +1640,12 @@ namespace Prism::Transport
     {
         if (const auto Storage = Storage_.lock())
             Storage->Unretain(this);
-        if (const auto Anchor = Anchor_.lock())
+        std::shared_ptr<Prism::Executor::ClosingResource> Anchor;
+        {
+            std::scoped_lock Lock(AnchorGate_);
+            Anchor = Anchor_.lock();
+        }
+        if (Anchor)
         {
             if (const auto ProcessStorage = ProcessStorage_.lock())
                 ProcessStorage->Unretain(Anchor.get());

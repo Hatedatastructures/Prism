@@ -236,7 +236,10 @@ namespace Prism::Mux::H2Mux
             }
             if (Part.Failure.Failed())
             {
-                if (Part.Failure.Code == Prism::Fault::Code::Eof)
+                // 对端在两次读取间复位时，将原生错误交给会话与子流。排空仍独立检查每个回执。
+                const bool PeerReset = Part.Bytes == 0U &&
+                    Part.Failure.Code == Prism::Fault::Code::ConnectionReset;
+                if (PeerReset || Part.Failure.Code == Prism::Fault::Code::Eof)
                 {
                     State_->RecordConnectionTerminal(Part.Failure);
                     break;

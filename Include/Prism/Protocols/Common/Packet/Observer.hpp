@@ -1,5 +1,6 @@
 /** @file Observer.hpp @brief 包请求与结束的非阻塞观察。 */
 #pragma once
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 #include <Prism/Contracts/Packet/Service.hpp>
 #include <Prism/Contracts/Plane/StreamFactory.hpp>
 #include <Prism/Network/HostText.hpp>
@@ -36,6 +37,8 @@ namespace Prism::Protocols
         Prism::Contract::ProtocolType Protocol{Prism::Contract::ProtocolType::Unknown};
         /** @brief 请求关联的账户标识。 */
         Prism::AccountId AccountId{};
+        /** @brief 在已认证账户下共享的传输额度。 */
+        Prism::Contract::PayloadAccess Budget{};
 
         /**
          * @brief 记录首次目标；空主机或零端口不记录。

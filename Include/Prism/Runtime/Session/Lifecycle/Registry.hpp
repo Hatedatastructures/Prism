@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -270,13 +271,30 @@ namespace Prism::Runtime
         [[nodiscard]] auto Find(std::uint64_t Id, SessionInfo& Out) const
             -> bool;
 
+        /** @brief 在同一登记可见期读取的会话活动信息。 */
+        struct Activity final
+        {
+            /** @brief 会话根任务及其活动子任务数。 */
+            std::uint64_t Tasks{0};
+            /** @brief 会话是否已提供独立子流目录。 */
+            bool Streams{false};
+        };
+
         /**
-         * @brief 读取会话控制器 TaskRegistry 的活动任务数。
+         * @brief 读取仍登记的会话活动信息。
          * @param Id 会话身份。
-         * @return 返回活动任务数；身份无效、登记不可见或控制器不可用时为空。
+         * @return 登记可见且控制器可用时返回活动快照，其他情况为空。
          */
-        [[nodiscard]] auto ActiveTasks(Prism::SessionId Id) const noexcept
-            -> std::optional<std::uint64_t>;
+        [[nodiscard]] auto ReadActivity(Prism::SessionId Id) const noexcept
+            -> std::optional<Activity>;
+
+        /**
+         * @brief 单次遍历登记，分别累计 TCP 监听器和协议的当前活动连接。
+         * @param[in,out] Ingress 按监听配置顺序累加，传入空范围时跳过。
+         * @param[in,out] Protocol 按协议类型编号累加，传入空范围时跳过。
+         */
+        auto CountActive(std::span<std::uint64_t> Ingress, std::span<std::uint64_t> Protocol) const
+            -> void;
 
         /**
          * @brief 按完整父身份复制真实 protocol stream 描述。
@@ -367,10 +385,12 @@ namespace Prism::Runtime
 
         /**
          * @brief 退休未完成的登记并发布对应回执。
+         * @param Id 待回滚的会话编号。
          * @param Entry 待回滚的登记状态；为空时不操作。
          * @param Published 是否已发布登记，决定使用哪种退休回执。
          */
-        auto RollbackRegistration(const std::shared_ptr<EntryState>& Entry, bool Published) noexcept
+        auto RollbackRegistration(std::uint64_t Id, const std::shared_ptr<EntryState>& Entry,
+            bool Published) noexcept
             -> void;
 
         /**

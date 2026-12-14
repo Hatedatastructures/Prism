@@ -258,6 +258,7 @@ namespace Prism::Hysteria2
             Status = 503;
             break;
         case AuthError::StreamQuota:
+        case AuthError::AccountQuota:
             Status = 429;
             break;
         case AuthError::Closed:
@@ -379,6 +380,20 @@ namespace Prism::Hysteria2
             .Rate = {}});
         if (!Result || !*Result)
         {
+            if (!Result)
+            {
+                const auto Code = Result.error().Code;
+                if (Code == Prism::Fault::Code::ResourceUnavailable ||
+                    Code == Prism::Fault::Code::WouldBlock || Code == Prism::Fault::Code::Blocked)
+                {
+                    return std::unexpected(AuthError::AccountQuota);
+                }
+                if (Code != Prism::Fault::Code::AuthFailed && Code != Prism::Fault::Code::InvalidArgument &&
+                    Code != Prism::Fault::Code::Forbidden)
+                {
+                    return std::unexpected(AuthError::AuthenticatorUnavailable);
+                }
+            }
             return std::unexpected(AuthError::Unauthorized);
         }
         Result_ = std::move(Result);

@@ -56,7 +56,7 @@ export function DecodeTraffic(Input: unknown): MetricsTraffic | null {
  * @param Input 管理接口返回的原始数据。
  * @return 解码后的工作线程记录；必需字段解析失败时抛出错误。
  */
-/** @note 状态优先按 accepting、再按 running 推导；LoadPercent 固定为 null，非空流量须通过校验。 */
+/** @note 状态优先按 accepting、再按 running 推导；CPU 按单核万分比换算，缺测保持为空，非空流量须通过校验。 */
 export function DecodeWorker(Input: unknown): WorkerRecord {
     const Value = RecordValue(Input);
     const Health = RecordValue(Value.health);
@@ -64,6 +64,8 @@ export function DecodeWorker(Input: unknown): WorkerRecord {
     const Tasks = RecordValue(Value.tasks);
     const Dispatch = RecordValue(Value.dispatch);
     const Commands = RecordValue(Value.commands);
+    const Cpu = NullableDecimal(Value.cpu_basis_points);
+    if (Cpu !== null && BigInt(Cpu) > 10_000n) throw new Error('线程 CPU 采样值越界。');
     const Running = Bool(Value.running);
     const Accepting = Bool(Value.accepting);
     return {
@@ -77,8 +79,9 @@ export function DecodeWorker(Input: unknown): WorkerRecord {
         Accepting,
         ActiveTasks: Decimal(Value.active_tasks),
         DroppedEvents: Decimal(Value.dropped_events),
+        AggregationFailures: NullableDecimal(Value.aggregation_failures),
         Traffic: DecodeTraffic(Value.traffic),
-        LoadPercent: null,
+        LoadPercent: Cpu === null ? null : Number(Cpu) / 100,
         QueueDepth: Decimal(Queue.depth),
         QueueCapacity: Decimal(Queue.capacity),
         StartedTasks: Decimal(Tasks.started),
@@ -204,6 +207,7 @@ export function DecodeSession(Input: unknown): SessionRecord {
         Active: Bool(Value.active),
         Draining: Bool(Value.draining),
         ActiveTasks: NullableDecimal(Value.active_tasks),
+        ...(Value.streams_available == null ? {} : { StreamsAvailable: Bool(Value.streams_available) }),
         Streams: [],
         Tasks: [],
     };
@@ -332,7 +336,7 @@ export function DecodeAllocation(Input: unknown): MemoryAllocationSnapshot {
  * @param Input 管理接口返回的原始数据。
  * @return 解码后的运行概览快照；必需字段解析失败时抛出错误。
  */
-/** @note 历史条目的 traffic 缺失时抛出错误；TcpSessionHistory 固定为空数组。 */
+/** @note 历史条目的 traffic 缺失时抛出错误。 */
 export function DecodeOverview(Input: unknown): OverviewSnapshot {
     const Value = RecordValue(Input);
     const Process = RecordValue(Value.process);
@@ -429,7 +433,6 @@ export function DecodeOverview(Input: unknown): OverviewSnapshot {
                 Traffic: TrafficValue,
             };
         }),
-        TcpSessionHistory: [],
         Protocols: List(Value.protocols).map(DecodeProtocol),
     };
 }
@@ -501,6 +504,7 @@ export function DecodeUsage(Input: unknown): AccountUsage {
         CycleEnd: NullableText(Value.cycle_end),
         LimitBytes: NullableDecimal(Value.limit_bytes),
         SettledBytes: Decimal(Value.settled_bytes),
+        ...(Value.additional_bytes == null ? {} : { AdditionalBytes: Decimal(Value.additional_bytes) }),
         ReservedBytes: Decimal(Value.reserved_bytes),
         UncertainBytes: Decimal(Value.uncertain_bytes),
         RemainingBytes: NullableDecimal(Value.remaining_bytes),
@@ -519,6 +523,8 @@ export function DecodeUsage(Input: unknown): AccountUsage {
 export function DecodeHistory(Input: unknown): HistorySnapshot {
     const Value = RecordValue(Input);
     return {
+        ...(Value.generation == null ? {} : { Generation: Decimal(Value.generation) }),
+        ...(Value.key == null ? {} : { Key: Text(Value.key) }),
         SampledAt: Text(Value.sampled_at),
         From: Text(Value.from),
         To: Text(Value.to),
@@ -536,6 +542,7 @@ export function DecodeHistory(Input: unknown): HistorySnapshot {
             const Point = RecordValue(InputPoint);
             return {
                 Time: Text(Point.time),
+                ...(Point.observed_ms == null ? {} : { ObservedMs: Decimal(Point.observed_ms) }),
                 UpBytes: NullableDecimal(Point.up_bytes),
                 DownBytes: NullableDecimal(Point.down_bytes),
                 Active: NullableDecimal(Point.active),

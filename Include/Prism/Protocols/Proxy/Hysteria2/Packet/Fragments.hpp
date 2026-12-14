@@ -18,8 +18,8 @@
 
 namespace Prism::Hysteria2::Detail
 {
-    /** @brief 单个构建包的最大字节数。 */
-    inline constexpr std::size_t MaxDatagramFrameSize{1200};
+    /** @brief 单个构建包的安全载荷上限，兼容 1280 MTU 路径。 */
+    inline constexpr std::size_t MaxDatagramFrameSize{1152};
     /** @brief 重组后 UDP 载荷的最大字节数。 */
     inline constexpr std::size_t MaxUdpPayloadSize{65507};
     /** @brief 同时保留的待重组包数量上限。 */

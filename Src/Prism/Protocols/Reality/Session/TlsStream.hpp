@@ -178,13 +178,34 @@ namespace Prism::Reality::Detail
             Prism::Transport::ByteStream* Fast = nullptr)
             -> Net::awaitable<Prism::IoResult>;
 
+        /**
+         * @brief 压实读密文暂存区并返回尾部空闲接收窗口，避免重复清零扩展。
+         * @return 可写入的密文窗口；暂存区已满时返回空视图。
+         */
+        [[nodiscard]] auto PrepareReadCarrySlot()
+            -> std::span<std::byte>;
+
+        /** @brief 密文读取目标与本次可接收密文字节上限。 */
+        struct ReadSpan final
+        {
+            std::span<std::byte> Buffer;
+            std::size_t Room{0};
+        };
+
+        /** @brief 密文写出进度与对应的明文字节数。 */
+        struct WriteProgress final
+        {
+            std::size_t PlainBytes{0};
+            std::size_t WireOffset{0};
+            std::size_t WireTotal{0};
+        };
+
         /** @brief 推进无协程回调驱动的密文读与解密步骤。 */
         auto DriveRead(std::shared_ptr<TlsStream> Owner, std::span<std::byte> Buffer, Completion Handler)
             -> void;
 
         /** @brief 推进无协程回调驱动的密文写出步骤。 */
-        auto DriveWrite(std::shared_ptr<TlsStream> Owner, std::size_t PlainBytes, std::size_t WireOffset,
-            std::size_t WireTotal, Completion Handler)
+        auto DriveWrite(std::shared_ptr<TlsStream> Owner, WriteProgress Progress, Completion Handler)
             -> void;
 
         /** @brief 透传调用方 executor/allocator/cancellation_slot 的轻量回调基类。 */
@@ -224,13 +245,11 @@ namespace Prism::Reality::Detail
         {
             std::shared_ptr<TlsStream> Owner_;
             std::span<std::byte> Buffer_;
-            std::size_t WriteBase_{0};
             std::size_t Room_{0};
 
-            ReadCallback(std::shared_ptr<TlsStream> Owner, std::span<std::byte> Buffer,
-                std::size_t WriteBase, std::size_t Room, Completion Handler)
-                : ForwardHandler(std::move(Handler)), Owner_(std::move(Owner)), Buffer_(Buffer),
-                  WriteBase_(WriteBase), Room_(Room)
+            ReadCallback(std::shared_ptr<TlsStream> Owner, ReadSpan Target, Completion Handler)
+                : ForwardHandler(std::move(Handler)), Owner_(std::move(Owner)), Buffer_(Target.Buffer),
+                  Room_(Target.Room)
             {
             }
 
@@ -246,10 +265,10 @@ namespace Prism::Reality::Detail
             std::size_t WireOffset_{0};
             std::size_t WireTotal_{0};
 
-            WriteCallback(std::shared_ptr<TlsStream> Owner, std::size_t PlainBytes, std::size_t WireOffset,
-                std::size_t WireTotal, Completion Handler)
-                : ForwardHandler(std::move(Handler)), Owner_(std::move(Owner)), PlainBytes_(PlainBytes),
-                  WireOffset_(WireOffset), WireTotal_(WireTotal)
+            WriteCallback(std::shared_ptr<TlsStream> Owner, WriteProgress Progress, Completion Handler)
+                : ForwardHandler(std::move(Handler)), Owner_(std::move(Owner)),
+                  PlainBytes_(Progress.PlainBytes), WireOffset_(Progress.WireOffset),
+                  WireTotal_(Progress.WireTotal)
             {
             }
 
@@ -386,10 +405,14 @@ namespace Prism::Reality::Detail
         Bytes WriteRecord_;
         /** @brief 保存尚未交付的明文分段。 */
         Bytes Pending_;
+        /** @brief 密文补读暂存区的固定容量。 */
+        static constexpr std::size_t ReadBatchCapacity = 4U * (5U + 16U + MaxTlsContentLength + 1U);
         /** @brief 保存尚未解密的底层密文。 */
         Bytes ReadCarry_;
         /** @brief ReadCarry_ 中首个未消费密文字节位置。 */
         std::size_t ReadCarryOffset_{0};
+        /** @brief ReadCarry_ 中有效密文字节的末尾位置。 */
+        std::size_t ReadCarryEnd_{0};
         /** @brief Pending_ 中首个未交付明文字节位置。 */
         std::size_t PendingOffset_{0};
         /** @brief 在已有明文之后交付的读取终态。 */

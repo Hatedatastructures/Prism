@@ -127,6 +127,16 @@ namespace Prism::Contract
         virtual ~PayloadBudget() = default;
 
         /**
+         * @brief 快速检查当前发布的策略是否存在有效载荷限额或速率限制。
+         * @return 存在限额、限速或策略失效时返回 true；当前明确无限制时返回 false。
+         */
+        [[nodiscard]] virtual auto IsLimited() const noexcept
+            -> bool
+        {
+            return true;
+        }
+
+        /**
          * @brief 请求一次 I/O 的有效载荷额度。
          * @param Request 按值接收的字节数、方向和包标记。
          * @return 等待后返回授权；请求无效、不可授权、取消或存储失败时返回错误。
@@ -135,4 +145,28 @@ namespace Prism::Contract
         [[nodiscard]] virtual auto Acquire(PayloadRequest Request)
             -> boost::asio::awaitable<std::expected<PayPermit, Fault::Failure>> = 0;
     };
+
+    /** @brief 匿名或无预算对象时为空指针；受限账户缺少账本时返回错误。 */
+    using PayloadAccess = std::expected<std::shared_ptr<PayloadBudget>, Fault::Failure>;
+
+    /**
+     * @brief 判断传输前是否需要处理账户授权。
+     * @param Access 已解析的账户预算或错误。
+     * @return 策略异常或当前生效策略有限额/限速时返回 true，无限制时返回 false。
+     */
+    [[nodiscard]] inline auto RequiresPermit(const PayloadAccess& Access) noexcept
+        -> bool
+    {
+        return !Access || (*Access && (*Access)->IsLimited());
+    }
+
+    /**
+     * @brief 在发送完整数据报之前取得不可拆分的字节授权。
+     * @param Access 同步检查的授权结果，调用期间须保持有效。
+     * @param Direction 按代理客户端划分的传输方向。
+     * @param Bytes 协议封装前的有效载荷长度。
+     * @return 等待到账本授权或错误。持有返回值至发送结束，按实际载荷结算。
+     */
+    [[nodiscard]] auto ReservePacket(const PayloadAccess& Access, PayloadDirection Direction, std::uint64_t Bytes)
+        -> boost::asio::awaitable<std::expected<PayPermit, Fault::Failure>>;
 } // namespace Prism::Contract

@@ -369,7 +369,8 @@ namespace Prism::Vmess
                         .Identity = Plane.Identity,
                         .DisplayIdentity = Plane.DisplayIdentity,
                         .Protocol = Plane.Protocol,
-                        .AccountId = Plane.AccountId}});
+                        .AccountId = Plane.AccountId,
+                        .Budget = Prism::Account::TransferFor(Plane.AccountLease.Binding())}});
             if (!Session)
             {
                 return std::unexpected(Session.error());

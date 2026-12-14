@@ -10,7 +10,8 @@
 
 namespace Prism::Operations::HttpDetail
 {
-    JsonWriter::JsonWriter(const std::size_t Limit) : Limit_(Limit)
+    JsonWriter::JsonWriter(const std::size_t Limit)
+        : Value_(Prism::Memory::CurrentResource()), Limit_(Limit)
     {
         Value_.reserve(std::min<std::size_t>(Limit_, 4096U));
     }
@@ -144,6 +145,6 @@ namespace Prism::Operations::HttpDetail
     auto JsonWriter::Take() &&
         -> std::string
     {
-        return std::move(Value_);
+        return std::string(Value_.data(), Value_.size());
     }
 } // namespace Prism::Operations::HttpDetail

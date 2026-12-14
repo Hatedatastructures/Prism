@@ -174,8 +174,9 @@ namespace Prism::Hysteria2::Detail
         Packet.Fragments.resize(Fragment.FragmentCount);
         if (const auto PerFragment = MaxReferenceUdpFragmentPayload(Fragment.Address.size()))
         {
-            Packet.Payload.reserve((std::min)(MaxUdpPayloadSize,
-                static_cast<std::size_t>(Fragment.FragmentCount) * *PerFragment));
+            constexpr std::size_t MaxInitialReserveBytes = 4096U;
+            const auto Estimated = static_cast<std::size_t>(Fragment.FragmentCount) * *PerFragment;
+            Packet.Payload.reserve((std::min)(MaxInitialReserveBytes, (std::min)(MaxUdpPayloadSize, Estimated)));
         }
         Packet.LastSeen = Now;
         return Pending_.emplace(Identity, std::move(Packet)).first;

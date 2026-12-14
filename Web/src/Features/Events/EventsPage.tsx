@@ -3,6 +3,9 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
     AlertTriangle,
+    CircleAlert,
+    Info,
+    Bug,
     ChevronDown,
     ChevronRight,
     ListFilter,
@@ -11,13 +14,14 @@ import {
     Play,
     RefreshCw,
     Search as SearchIcon,
+    X,
 } from 'lucide-react';
 import { NavLink, useSearchParams } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
 import { Input } from '@/Components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/Components/ui/popover';
-import { Badge, EmptyState, FormatCount, FormatTime, PageHeader, QueryState } from '../../Components/Ui';
+import { Badge, EmptyState, FormatCount, FormatTime, WorkspacePage, QueryState } from '../../Components/Ui';
 import { EventSessionPath } from '../../Components/ResPaths';
 import type { EventPage, EventRecord, EventSeverity } from '../../Services/DataSource';
 import { useAdminInfiniteQuery, useAdminServices } from '../UseOps';
@@ -42,6 +46,7 @@ export default function EventsPage(): ReactNode {
     const [Params, SetParams] = useSearchParams();
     const { Mode } = useAdminServices();
     const [Expanded, SetExpanded] = useState('');
+    const Located = useRef('');
     const [Frozen, SetFrozen] = useState<Readonly<{ Pages: readonly EventPage[]; ScopeKey: string }> | null>(
         null,
     );
@@ -92,10 +97,19 @@ export default function EventsPage(): ReactNode {
     const Summary = Pages.at(-1);
     const HasMore = Summary?.HasMore ?? false;
     const Lost = Pages.some(Page => Page.Lost);
-    const LostRanges = Pages.flatMap(Page => Page.LostRanges).filter(
-        (Range, Index, Items) =>
-            Items.findIndex(Item => Item.First === Range.First && Item.Last === Range.Last) === Index,
-    );
+    const LostRanges = useMemo(() => {
+        const Seen = new Set<string>();
+        const Unique: Array<(typeof Pages)[number]['LostRanges'][number]> = [];
+        for (const Page of Pages) {
+            for (const Range of Page.LostRanges) {
+                const Key = `${Range.First}:${Range.Last}`;
+                if (Seen.has(Key)) continue;
+                Seen.add(Key);
+                Unique.push(Range);
+            }
+        }
+        return Unique;
+    }, [Pages]);
     const Visible = useMemo(
         () =>
             Rows.filter(
@@ -117,8 +131,29 @@ export default function EventsPage(): ReactNode {
             ),
         [Rows, Search],
     );
+    const EventId = Params.get('event');
+    const Sequence = Params.get('sequence');
+    const Target = EventId && Sequence && ProcessId && GenerationId
+        ? Visible.find(Item => Item.Id === EventId && String(Item.Sequence) === Sequence &&
+              Item.ProcessId === ProcessId && Item.GenerationId === GenerationId)
+        : undefined;
+    const TargetKey = Target ? EventKey(Target) : '';
+    useEffect(() => {
+        if (!EventId) Located.current = '';
+        if (!TargetKey || Located.current === TargetKey) return;
+        Located.current = TargetKey;
+        SetExpanded(TargetKey);
+        const Trigger = document.querySelector<HTMLButtonElement>('[data-event-target="true"]');
+        Trigger?.focus({ preventScroll: true });
+        window.requestAnimationFrame(() => {
+            if (!Trigger?.isConnected || document.activeElement !== Trigger) return;
+            Trigger.closest('li')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        });
+    }, [EventId, TargetKey]);
     const Update = (Key: string, Value: string): void => {
         const Next = new URLSearchParams(Params);
+        Next.delete('event');
+        Next.delete('sequence');
         if (Value && (Key !== 'severity' || Value !== 'all')) Next.set(Key, Value);
         else Next.delete(Key);
         SetFrozen(null);
@@ -126,7 +161,7 @@ export default function EventsPage(): ReactNode {
     };
     const Clear = (): void => {
         const Next = new URLSearchParams(Params);
-        for (const Key of ['q', 'severity', 'session', 'worker', 'account', 'process', 'generation'])
+        for (const Key of ['q', 'severity', 'session', 'worker', 'account', 'process', 'generation', 'event', 'sequence'])
             Next.delete(Key);
         SetFrozen(null);
         SetParams(Next);
@@ -135,7 +170,7 @@ export default function EventsPage(): ReactNode {
         SetFrozen(Paused ? null : Query.data ? { Pages: Query.data.pages, ScopeKey } : null);
     const WindowAvailable = Summary !== undefined;
     const HasFilters =
-        Search || Severity !== 'all' || SessionId || WorkerId || AccountId || ProcessId || GenerationId;
+        Search || EventId || Severity !== 'all' || SessionId || WorkerId || AccountId || ProcessId || GenerationId;
     const ReadState = Paused ? '已暂停'
         : Query.error ? '读取失败'
         : Query.isPending ? '读取中'
@@ -152,35 +187,34 @@ export default function EventsPage(): ReactNode {
         { Key: 'generation', Label: 'Generation', Value: GenerationId },
     ].filter(Item => Item.Value);
     return (
-        <div className="event-explorer">
-            <PageHeader
-                Title="事件流"
-                Actions={
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            aria-pressed={Paused}
-                            disabled={!Paused && (!Query.data || Query.isFetchingNextPage)}
-                            onClick={TogglePause}>
-                            {Paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
-                            {Paused ? '继续追随' : '暂停追随'}
-                        </Button>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            disabled={Query.isFetching || Paused}
-                            onClick={() => void Query.refetch()}>
-                            <RefreshCw
-                                className={Query.isFetching ? 'animate-spin motion-reduce:animate-none' : ''}
-                                aria-hidden="true"
-                            />
-                            刷新事件
-                        </Button>
-                    </>
-                }
-            />
-            <div className="event-explorer-command" role="group" aria-label="事件检索">
+        <WorkspacePage
+            ClassName="event-explorer prism-spread"
+            Title="事件流"
+            Actions={
+                <>
+                    <Button
+                        type="button"
+                        variant="outline"
+                        aria-pressed={Paused}
+                        disabled={!Paused && (!Query.data || Query.isFetchingNextPage)}
+                        onClick={TogglePause}>
+                        {Paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
+                        {Paused ? '继续追随' : '暂停追随'}
+                    </Button>
+                    <Button
+                        type="button"
+                        variant="outline"
+                        disabled={Query.isFetching || Paused}
+                        onClick={() => void Query.refetch()}>
+                        <RefreshCw
+                            className={Query.isFetching ? 'animate-spin motion-reduce:animate-none' : ''}
+                            aria-hidden="true"
+                        />
+                        刷新事件
+                    </Button>
+                </>
+            }>
+            <div className="event-explorer-command prism-panel" role="group" aria-label="事件检索">
                 <div className="event-explorer-controls">
                     <div className="event-explorer-search">
                         <SearchIcon size={16} aria-hidden="true" />
@@ -191,7 +225,7 @@ export default function EventsPage(): ReactNode {
                             placeholder="搜索已载入的消息或关联 ID"
                         />
                     </div>
-                    <div className="event-explorer-levels" role="group" aria-label="按严重级别筛选">
+                    <div className="prism-options" role="group" aria-label="按严重级别筛选">
                         {Severities.map(Item => (
                             <Button
                                 key={Item.Value}
@@ -245,7 +279,12 @@ export default function EventsPage(): ReactNode {
                         {ResourceScope.map(Item => (
                             <div key={Item.Key}>
                                 <dt>{Item.Label}</dt>
-                                <dd>{Item.Value}</dd>
+                                <dd>
+                                    <button type="button" aria-label={`清除 ${Item.Label} 筛选 ${Item.Value}`}
+                                        onClick={() => Update(Item.Key, '')}>
+                                        <span>{Item.Value}</span><X size={13} aria-hidden="true" />
+                                    </button>
+                                </dd>
                             </div>
                         ))}
                     </dl>
@@ -259,7 +298,7 @@ export default function EventsPage(): ReactNode {
                 Failed={!!Query.error}
             />
 
-            <section className="event-explorer-reader" aria-labelledby="event-record-heading">
+            <section className="event-explorer-reader prism-panel" aria-labelledby="event-record-heading">
                 <header className="event-explorer-reader-heading">
                     <div>
                         <h2 id="event-record-heading">运行事件</h2>
@@ -295,6 +334,11 @@ export default function EventsPage(): ReactNode {
                         </AlertDescription>
                     </Alert>
                 )}
+                {EventId && WindowAvailable && !Target && (
+                    <p className="event-missing-target" role="status">
+                        当前窗口未找到指定告警。{HasMore ? '可继续载入之前的事件。' : '可清除筛选查看其他事件。'}
+                    </p>
+                )}
                 <div className="event-explorer-reader-body">
                     <QueryState
                         Pending={Query.isPending}
@@ -314,7 +358,7 @@ export default function EventsPage(): ReactNode {
                                     }
                                 />
                             ) : (
-                                <EventRecords Rows={Visible} Expanded={Expanded} SetExpanded={SetExpanded} />
+                                <EventRecords Rows={Visible} Target={TargetKey} Expanded={Expanded} SetExpanded={SetExpanded} />
                             )
                         }
                     />
@@ -332,7 +376,7 @@ export default function EventsPage(): ReactNode {
                     </div>
                 )}
             </section>
-        </div>
+        </WorkspacePage>
     );
 }
 
@@ -387,6 +431,8 @@ function EventVolume(
     Input: Readonly<{ Volume: EventVolumeData; Count: number; Available: boolean; Failed: boolean }>,
 ): ReactNode {
     const { Volume, Count, Available, Failed } = Input;
+    const PlotId = useId();
+    const [Expanded, SetExpanded] = useState(false);
     const { Start, End, Step, Buckets, Peak, Untimed } = Volume;
     const PlotEnd = Start === null ? null : Start + Step * Buckets.length;
     const Totals = VolumeLevels.map(Level => ({
@@ -398,12 +444,20 @@ function EventVolume(
     const Interval = BucketMinutes >= 60 ? `${BucketMinutes / 60} 小时`
         : BucketMinutes >= 1 ? `${BucketMinutes} 分钟` : `${Step / 1000} 秒`;
     return (
-        <section className="event-explorer-volume" aria-labelledby="event-volume-heading">
+        <section className="event-explorer-volume prism-panel" aria-labelledby="event-volume-heading">
             <header className="event-explorer-volume-heading">
                 <div>
                     <h2 id="event-volume-heading">事件量</h2>
                     <p>仅统计已载入且匹配的事件</p>
                 </div>
+                <strong className="event-explorer-count">{Available ? FormatCount(Count) : '—'}</strong>
+                <button type="button" className="event-volume-toggle" aria-controls={PlotId}
+                    aria-expanded={Expanded} onClick={() => SetExpanded(Value => !Value)}>
+                    {Expanded ? '收起分布' : '查看分布'}
+                    <ChevronDown size={15} aria-hidden="true" />
+                </button>
+            </header>
+            <div id={PlotId} className="event-volume-body" data-expanded={Expanded}>
                 <div className="event-explorer-time-context">
                     <span>已载入时段</span>
                     <span className="event-explorer-numeric">
@@ -429,76 +483,76 @@ function EventVolume(
                         )}
                     </span>
                 </div>
-            </header>
-            {Start !== null && PlotEnd !== null && Peak > 0 ? (
-                <>
-                    <div className="event-explorer-distribution">
-                        <div className="event-explorer-plot" aria-hidden="true">
-                            <div className="event-explorer-axis event-explorer-numeric">
-                                <span>{FormatCount(Peak)}</span>
-                                <span>0</span>
-                            </div>
-                            <div className="event-explorer-bins" style={{ '--event-bin-count': Buckets.length } as CSSProperties}>
-                                {Buckets.map((Bucket, Index) => (
-                                    <div
-                                        className="event-explorer-bin"
-                                        key={Index}
-                                        title={Bucket.Total ? BucketLabel(Bucket, Start + Index * Step, Step) : undefined}>
-                                        {VolumeLevels.map(Level => Bucket[Level] > 0 && (
-                                            <div
-                                                key={Level}
-                                                data-level={Level}
-                                                className="event-explorer-segment"
-                                                style={{ blockSize: `${(Bucket[Level] / Peak) * 100}%` }}
-                                            />
-                                        ))}
-                                    </div>
-                                ))}
-                            </div>
-                            <div className="event-explorer-ticks event-explorer-numeric">
-                                <span>{FormatTime(new Date(Start).toISOString())}</span>
-                                {Buckets.length > 5 && (
-                                    <span>{FormatTime(new Date((Start + PlotEnd) / 2).toISOString())}</span>
-                                )}
-                                <span>{FormatTime(new Date(PlotEnd).toISOString())}</span>
-                            </div>
-                        </div>
-                        {PlottedLevels.length > 0 && (
-                            <div className="event-explorer-breakdown">
-                                <p>级别分布</p>
-                                <ul className="event-explorer-legend" aria-label="已绘制事件的级别计数">
-                                    {PlottedLevels.map(Item => (
-                                        <li key={Item.Level} data-level={Item.Level}>
-                                            <span className="event-explorer-level-mark" aria-hidden="true" />
-                                            <span>{SeverityLabel(Item.Level)}</span>
-                                            <strong className="event-explorer-numeric">{FormatCount(Item.Total)}</strong>
-                                            <span aria-hidden="true" className="event-explorer-share">
-                                                <i style={{ width: `${(Item.Total / (Count - Untimed)) * 100}%` }} />
-                                            </span>
-                                        </li>
+                {Start !== null && PlotEnd !== null && Peak > 0 ? (
+                    <>
+                        <div className="event-explorer-distribution">
+                            <div className="event-explorer-plot" aria-hidden="true">
+                                <div className="event-explorer-axis event-explorer-numeric">
+                                    <span>{FormatCount(Peak)}</span>
+                                    <span>0</span>
+                                </div>
+                                <div className="event-explorer-bins" style={{ '--event-bin-count': Buckets.length } as CSSProperties}>
+                                    {Buckets.map((Bucket, Index) => (
+                                        <div
+                                            className="event-explorer-bin"
+                                            key={Index}
+                                            title={Bucket.Total ? BucketLabel(Bucket, Start + Index * Step, Step) : undefined}>
+                                            {VolumeLevels.map(Level => Bucket[Level] > 0 && (
+                                                <div
+                                                    key={Level}
+                                                    data-level={Level}
+                                                    className="event-explorer-segment"
+                                                    style={{ blockSize: `${(Bucket[Level] / Peak) * 100}%` }}
+                                                />
+                                            ))}
+                                        </div>
                                     ))}
-                                </ul>
+                                </div>
+                                <div className="event-explorer-ticks event-explorer-numeric">
+                                    <span>{FormatTime(new Date(Start).toISOString())}</span>
+                                    {Buckets.length > 5 && (
+                                        <span>{FormatTime(new Date((Start + PlotEnd) / 2).toISOString())}</span>
+                                    )}
+                                    <span>{FormatTime(new Date(PlotEnd).toISOString())}</span>
+                                </div>
                             </div>
-                        )}
-                    </div>
-                    <details className="event-explorer-bucket-details">
-                        <summary>
-                            <span>本地时间 · 每 {Interval} 一列{Untimed > 0 && ` · ${FormatCount(Untimed)} 条时间不可用，未绘制`}</span>
-                            <span>分桶明细 <ChevronDown size={13} aria-hidden="true" /></span>
-                        </summary>
-                        <ul role="list" aria-label="事件量分桶明细">
-                            {Buckets.map((Bucket, Index) => Bucket.Total > 0 && (
-                                <li key={Index}>{BucketLabel(Bucket, Start + Index * Step, Step)}</li>
-                            ))}
-                        </ul>
-                    </details>
-                </>
-            ) : (
-                <p className="event-explorer-volume-empty">
-                    {!Available ? Failed ? '事件量暂不可用。' : '正在等待读取事件…'
-                        : Count === 0 ? '当前没有匹配事件可绘制。' : '匹配事件的时间不可用。'}
-                </p>
-            )}
+                            {PlottedLevels.length > 0 && (
+                                <div className="event-explorer-breakdown">
+                                    <p>级别分布</p>
+                                    <ul className="event-explorer-legend" aria-label="已绘制事件的级别计数">
+                                        {PlottedLevels.map(Item => (
+                                            <li key={Item.Level} data-level={Item.Level}>
+                                                <span className="event-explorer-level-mark" aria-hidden="true" />
+                                                <span>{SeverityLabel(Item.Level)}</span>
+                                                <strong className="event-explorer-numeric">{FormatCount(Item.Total)}</strong>
+                                                <span aria-hidden="true" className="event-explorer-share">
+                                                    <i style={{ width: `${(Item.Total / (Count - Untimed)) * 100}%` }} />
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+                        </div>
+                        <details className="event-explorer-bucket-details">
+                            <summary>
+                                <span>本地时间 · 每 {Interval} 一列{Untimed > 0 && ` · ${FormatCount(Untimed)} 条时间不可用，未绘制`}</span>
+                                <span>分桶明细 <ChevronDown size={13} aria-hidden="true" /></span>
+                            </summary>
+                            <ul role="list" aria-label="事件量分桶明细">
+                                {Buckets.map((Bucket, Index) => Bucket.Total > 0 && (
+                                    <li key={Index}>{BucketLabel(Bucket, Start + Index * Step, Step)}</li>
+                                ))}
+                            </ul>
+                        </details>
+                    </>
+                ) : (
+                    <p className="event-explorer-volume-empty">
+                        {!Available ? Failed ? '事件量暂不可用。' : '正在等待读取事件…'
+                            : Count === 0 ? '当前没有匹配事件可绘制。' : '匹配事件的时间不可用。'}
+                    </p>
+                )}
+            </div>
         </section>
     );
 }
@@ -555,64 +609,66 @@ function WindowCoverage(Input: Readonly<{ Summary: EventPage | undefined; Rows: 
     );
 }
 
+function EventKey(Event: EventRecord): string {
+    return [Event.ProcessId, Event.GenerationId, Event.Id, Event.Sequence].map(encodeURIComponent).join(':');
+}
+
 function EventRecords(
-    Input: Readonly<{ Rows: readonly EventRecord[]; Expanded: string; SetExpanded: (Value: string) => void }>,
+    Input: Readonly<{
+        Rows: readonly EventRecord[];
+        Target: string;
+        Expanded: string;
+        SetExpanded: (Value: string) => void;
+    }>,
 ): ReactNode {
     const ListId = useId();
     return (
-        <>
-            <div className="event-explorer-columns event-explorer-record-grid" aria-hidden="true">
-                <span>级别</span>
-                <span>时间 / 序号</span>
-                <span>消息 / 类型</span>
-                <span>关联资源</span>
-            </div>
-            <ul role="list" aria-label="事件记录" className="event-explorer-records">
-                {Input.Rows.map(Event => {
-                    const Key = `${Event.ProcessId}:${Event.Id}`;
-                    const Open = Input.Expanded === Key;
-                    const DetailId = `${ListId}-detail-${Key}`;
-                    const MessageId = `${ListId}-message-${Key}`;
-                    const Level = VolumeLevelOf(Event.Severity);
-                    return (
-                        <li key={Key} data-expanded={Open}>
-                            <div className="event-explorer-record-grid">
-                                <span className="event-explorer-severity" data-level={Level}>
-                                    <span className="event-explorer-level-mark" aria-hidden="true" />
-                                    {SeverityLabel(Level)}
-                                </span>
-                                <div className="event-explorer-stamp event-explorer-numeric">
-                                    <time dateTime={Event.Time}>{FormatTime(Event.Time, true)}</time>
-                                    <span>#{FormatCount(Event.Sequence)}</span>
-                                </div>
-                                <div className="event-explorer-message">
-                                    <div className="event-explorer-message-head">
-                                        <button
-                                            type="button"
-                                            id={MessageId}
-                                            className="event-explorer-message-toggle"
-                                            aria-expanded={Open}
-                                            aria-controls={DetailId}
-                                            onClick={() => Input.SetExpanded(Open ? '' : Key)}>
-                                            <span>{Event.Message.trim() ? Event.Message : '未提供消息'}</span>
-                                            <ChevronRight className="event-explorer-message-state" size={13} aria-hidden="true" />
-                                        </button>
-                                        <p className="event-explorer-identity">
-                                            {Event.Kind} · {Event.Scope}{Event.Truncated ? ' · 已截断' : ''}
-                                        </p>
-                                    </div>
-                                    {!Open && Event.Detail && <p className="event-explorer-preview">{Event.Detail}</p>}
-                                </div>
-                                <ResourceLinks Event={Event} />
+        <ul role="list" aria-label="事件记录" className="event-explorer-records">
+            {Input.Rows.map(Event => {
+                const Key = EventKey(Event);
+                const Open = Input.Expanded === Key;
+                const DetailId = `${ListId}-detail-${Key}`;
+                const MessageId = `${ListId}-message-${Key}`;
+                const Level = VolumeLevelOf(Event.Severity);
+                const Icon = Level === 'warning' ? AlertTriangle : Level === 'error' ? CircleAlert :
+                    Level === 'debug' ? Bug : Info;
+                return (
+                    <li key={Key} data-expanded={Open} data-level={Level}>
+                        <span className="event-explorer-symbol" aria-hidden="true"><Icon size={17} /></span>
+                        <div className="event-explorer-record-grid">
+                            <div className="event-explorer-stamp event-explorer-numeric">
+                                <strong className="event-explorer-severity">{SeverityLabel(Level)}</strong>
+                                <time dateTime={Event.Time}>{FormatTime(Event.Time, true)}</time>
+                                <span>#{FormatCount(Event.Sequence)}</span>
                             </div>
-                            <div id={DetailId} role="group" aria-labelledby={MessageId} hidden={!Open}>
-                                {Open && <EventDetail Event={Event} />}
+                            <div className="event-explorer-message">
+                                <div className="event-explorer-message-head">
+                                    <button
+                                        type="button"
+                                        id={MessageId}
+                                        data-event-target={Input.Target === Key}
+                                        className="event-explorer-message-toggle"
+                                        aria-expanded={Open}
+                                        aria-controls={DetailId}
+                                        onClick={() => Input.SetExpanded(Open ? '' : Key)}>
+                                        <span>{Event.Message.trim() ? Event.Message : '未提供消息'}</span>
+                                        <ChevronRight className="event-explorer-message-state" size={13} aria-hidden="true" />
+                                    </button>
+                                    <p className="event-explorer-identity">
+                                        {Event.Kind} · {Event.Scope}{Event.Truncated ? ' · 已截断' : ''}
+                                    </p>
+                                </div>
+                                {!Open && Event.Detail && <p className="event-explorer-preview">{Event.Detail}</p>}
                             </div>
-                        </li>
-                    );
-                })}
-            </ul>
-        </>
+                            <ResourceLinks Event={Event} />
+                        </div>
+                        <div id={DetailId} role="group" aria-labelledby={MessageId} hidden={!Open}>
+                            {Open && <EventDetail Event={Event} />}
+                        </div>
+                    </li>
+                );
+            })}
+        </ul>
     );
 }
 

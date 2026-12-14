@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -41,4 +42,13 @@ namespace Prism::Operations
      */
     [[nodiscard]] auto ParseReloadDocument(const std::string_view Json)
         -> std::expected<ReloadDocument, ReloadDocumentError>;
+
+    /**
+     * @brief 解析且仅接受完整的额度调整 JSON 字段集。
+     * @param Json 本次请求正文。
+     * @param RequestKey 请求头携带的幂等标识。
+     * @return 返回拥有所有文本的命令，键重复、未知、缺失或越界时为空。
+     */
+    [[nodiscard]] auto ParseAdjustment(std::string_view Json, std::string_view RequestKey)
+        -> std::optional<AdjustCommand>;
 } // namespace Prism::Operations

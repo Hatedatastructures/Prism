@@ -240,15 +240,15 @@ namespace Prism::Executor
         /** @brief 64 分片并发存储。 */
         std::array<Shard, ShardCount> Shards_;
         /** @brief 非空分片 64 位位图（bit i = 1 表示 Shards_[i].Items 非空），避免全 64 分片空扫。 */
-        std::atomic<std::uint64_t> NonEmptyMask_{0U};
+        alignas(64) std::atomic<std::uint64_t> NonEmptyMask_{0U};
         /** @brief 允许依赖重试（SupportsDependentRetry）的保留资源计数。 */
         std::atomic<std::size_t> DependentRetryCount_{0U};
         /** @brief 最近一次保留量或封止状态变化的进度代次。 */
-        std::atomic<std::uint64_t> ProgressEpoch_{0};
+        alignas(64) std::atomic<std::uint64_t> ProgressEpoch_{0};
         /** @brief 仍由存储保留的资源槽位数。 */
-        std::atomic<std::size_t> Retained_{0};
+        alignas(64) std::atomic<std::size_t> Retained_{0};
         /** @brief 保护观察者弱引用的轻量锁（仅启停路径访问）。 */
-        mutable std::mutex ObserverGate_;
+        alignas(64) mutable std::mutex ObserverGate_;
         /** @brief 原执行器不可投递时的弱观察者。 */
         std::weak_ptr<ClosingFailureObserver> Observer_;
         /** @brief 保留量或封止状态变化的弱观察者。 */

@@ -18,6 +18,9 @@
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/steady_timer.hpp>
+#if defined(_WIN32)
+#include <boost/asio/windows/object_handle.hpp>
+#endif
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <openssl/rand.h>
 
@@ -51,6 +54,63 @@ namespace Prism::Quic::Detail
     class NativeStream;
     class NativeDatagram;
     class QuicHooks;
+
+    /**
+     * @brief 在连接执行器上提供亚毫秒级 QUIC pacing/expiry 定时唤醒。
+     * @details Windows 用高精度 waitable timer。
+     */
+    class HighResPumpTimer final
+    {
+    public:
+        /**
+         * @brief 绑定所属连接执行器并初始化回退定时器。
+         * @param Executor 串行驱动定时器的连接执行器。
+         */
+        explicit HighResPumpTimer(Net::any_io_executor Executor);
+
+        /** @brief 尝试启用平台高精度定时器；失败时保持回退到 steady_timer。 */
+        auto Initialize() noexcept
+            -> void;
+
+        /**
+         * @brief 按相对时长挂起等待下一次唤醒。
+         * @param Delay 等待时长；小于等于零时尽快触发。
+         * @return 正常到期返回空错误码，取消或系统故障返回对应错误码。
+         */
+        [[nodiscard]] auto Wait(std::chrono::nanoseconds Delay)
+            -> Net::awaitable<boost::system::error_code>;
+
+        /**
+         * @brief 当新期限早于当前已布防期限时提前触发等待中的定时器。
+         * @param Deadline 新的绝对到期时刻。
+         */
+        auto Advance(std::chrono::steady_clock::time_point Deadline) noexcept
+            -> void;
+
+        /** @brief 取消当前挂起的定时器等待。 */
+        auto Cancel() noexcept
+            -> void;
+
+        /** @brief 在循环排空后释放平台高精度定时器句柄。 */
+        auto Reset() noexcept
+            -> void;
+
+    private:
+        /** @brief 定时器绑定的连接执行器。 */
+        Net::any_io_executor Executor_;
+        /** @brief 跨平台默认及回退使用的 steady_timer。 */
+        Net::steady_timer Steady_;
+#if defined(_WIN32)
+        /** @brief Windows 高精度 waitable timer 句柄封装。 */
+        std::optional<Net::windows::object_handle> HighRes_;
+#endif
+        /** @brief 当前已布防等待的绝对到期时刻。 */
+        std::chrono::steady_clock::time_point Expiry_{};
+        /** @brief 定时器当前是否处于等待布防状态。 */
+        bool Armed_{false};
+        /** @brief 本次挂起等待是否使用平台高精度定时器。 */
+        bool UsingHighRes_{false};
+    };
 
     /** @brief 保存原生 QUIC 连接拥有的载体、流、包和关闭状态。 */
     class ConnState
@@ -205,8 +265,8 @@ namespace Prism::Quic::Detail
         NotifyChannel FlowNotify_;
         /** @brief 在出站包槽位释放后唤醒容量等待者。 */
         NotifyChannel OutboundSpaceNotify_{Executor_, QuicLimits::MaxPendingWriteWaiters};
-        /** @brief 调度 ngtcp2 下一次到期工作的连接执行器定时器。 */
-        Net::steady_timer PumpTimer_;
+        /** @brief 调度 ngtcp2 下一次到期工作的连接执行器高精度定时器。 */
+        HighResPumpTimer PumpTimer_;
         /** @brief 取消当前在途 socket 发送的共享取消信号。 */
         std::shared_ptr<Net::cancellation_signal> SendCancellation_;
         /** @brief 当前在途包对应的弱回执控制节点。 */
@@ -223,6 +283,8 @@ namespace Prism::Quic::Detail
         PacketIngressQueue ReceiveIngress_;
         /** @brief 正在执行外部投递的存活生产者数。 */
         std::atomic<std::size_t> ReceiveProducers_{0};
+        /** @brief 是否已向外部接收循环发出待消费唤醒，避免批投递重复加锁。 */
+        std::atomic<bool> ReceiveWakePending_{false};
         /** @brief 等待本地接受者取走的对端双向流队列。 */
         std::deque<std::shared_ptr<StreamState>> IncomingStreams_;
         /** @brief 等待本地接受者取走的对端单向流队列。 */

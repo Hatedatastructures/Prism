@@ -90,11 +90,8 @@ namespace Prism::Ws::Detail
          */
         auto operator=(const ConnFrame&) -> ConnFrame& = delete;
 
-        /**
-         * @brief 清除尚未完成的分片消息状态。
-         */
-        auto Reset()
-            -> void
+        /** @brief 清除尚未完成的分片消息状态。 */
+        auto Reset() -> void
         {
             FragmentOpcode_.reset();
             FragmentPayload_.clear();
@@ -104,46 +101,44 @@ namespace Prism::Ws::Detail
          * @brief 借用当前帧读取保存的底层终态。
          * @return 保存了终态时返回其指针，否则返回空指针；终态改变或对象销毁时指针失效。
          */
-        [[nodiscard]] auto PendingReadFailure() const noexcept
-            -> const Prism::Fault::Failure*
+        [[nodiscard]] auto PendingReadFailure() const noexcept -> const Prism::Fault::Failure*
         {
             const auto& Failure = Transport_.PendingFailure();
             if (!Failure)
-            {
                 return nullptr;
-            }
             return &*Failure;
         }
 
-        /**
-         * @brief 读取下一条可交付消息；满足条件时直接零拷贝读入调用方缓冲并原地解掩码。
-         * @param[out] DirectBuffer 可直接写入的调用方缓冲；空间不足或分片/文本帧时写入 Payload。
-         * @param[out] DirectBytes 直接写入 DirectBuffer 的字节数；为零时数据在 Payload 中。
-         * @param[out] Payload 非直写路径接收完整消息的载荷，须保持有效至协程结束。
-         * @param[out] ErrorCode 接收错误码，须保持有效至协程结束。
-         * @return 等待读取结束；有可交付消息时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto ReadNextDataFrameInto(std::span<std::byte> DirectBuffer, std::size_t& DirectBytes,
-            std::vector<std::byte>& Payload, std::error_code& ErrorCode)
+        /** @brief 数据帧直写目标、直写字节数与常规载荷缓存。 */
+        struct FrameReadTarget final
+        {
+            std::span<std::byte> DirectBuffer;
+            std::size_t& DirectBytes;
+            std::vector<std::byte>& Payload;
+        };
+
+        /** @brief 读取下一条可交付数据帧；单帧二进制负载可直写 DirectBuffer。 */
+        [[nodiscard]] auto ReadNextDataFrameInto(FrameReadTarget Target, std::error_code& ErrorCode)
             -> Net::awaitable<bool>
         {
-            DirectBytes = 0;
+            Target.DirectBytes = 0;
             while (true)
             {
                 FrameHeader Header;
                 std::size_t DirectCount = 0;
-                if (!co_await ReadFrameInto(DirectBuffer, DirectCount, Payload, Header, ErrorCode))
+                if (!co_await ReadFrameInto(FrameReadTarget{Target.DirectBuffer, DirectCount, Target.Payload},
+                        Header, ErrorCode))
                 {
                     co_return false;
                 }
                 if (DirectCount != 0U)
                 {
-                    DirectBytes = DirectCount;
+                    Target.DirectBytes = DirectCount;
                     co_return true;
                 }
 
                 const auto Op = static_cast<Opcode>(Header.Opcode);
-                if (Op == Opcode::Close && !IsValidClosePayload(Payload))
+                if (Op == Opcode::Close && !IsValidClosePayload(Target.Payload))
                 {
                     ErrorCode = make_error_code(Error::BadMessage);
                     Terminate(ErrorCode);
@@ -153,7 +148,7 @@ namespace Prism::Ws::Detail
                 switch (Op)
                 {
                 case Opcode::Ping:
-                    if (co_await SendFrame(Opcode::Pong, Payload, ErrorCode))
+                    if (co_await SendFrame(Opcode::Pong, Target.Payload, ErrorCode))
                     {
                         Terminate(ErrorCode);
                         co_return false;
@@ -183,14 +178,14 @@ namespace Prism::Ws::Detail
                     if (!Header.Fin)
                     {
                         FragmentOpcode_ = Op;
-                        FragmentPayload_ = std::move(Payload);
+                        FragmentPayload_ = std::move(Target.Payload);
                         continue;
                     }
-                    if (Op == Opcode::Text && !IsValidUtf8(Payload))
+                    if (Op == Opcode::Text && !IsValidUtf8(Target.Payload))
                     {
                         co_return ProtocolError(ErrorCode, Error::BadMessage);
                     }
-                    if (Payload.empty())
+                    if (Target.Payload.empty())
                     {
                         continue;
                     }
@@ -200,11 +195,12 @@ namespace Prism::Ws::Detail
                     {
                         co_return ProtocolError(ErrorCode, Error::BadMessage);
                     }
-                    if (Payload.size() > MaxFramePayload - FragmentPayload_.size())
+                    if (Target.Payload.size() > MaxFramePayload - FragmentPayload_.size())
                     {
                         co_return ProtocolError(ErrorCode, Error::BadLength);
                     }
-                    FragmentPayload_.insert(FragmentPayload_.end(), Payload.begin(), Payload.end());
+                    FragmentPayload_.insert(
+                        FragmentPayload_.end(), Target.Payload.begin(), Target.Payload.end());
                     if (!Header.Fin)
                     {
                         continue;
@@ -220,7 +216,7 @@ namespace Prism::Ws::Detail
                         {
                             co_return ProtocolError(ErrorCode, Error::BadMessage);
                         }
-                        Payload = std::move(FragmentPayload_);
+                        Target.Payload = std::move(FragmentPayload_);
                         FragmentPayload_.clear();
                         co_return true;
                     }
@@ -242,7 +238,7 @@ namespace Prism::Ws::Detail
             -> Net::awaitable<bool>
         {
             std::size_t UnusedDirect = 0;
-            co_return co_await ReadNextDataFrameInto({}, UnusedDirect, Payload, ErrorCode);
+            co_return co_await ReadNextDataFrameInto(FrameReadTarget{{}, UnusedDirect, Payload}, ErrorCode);
         }
 
         /**
@@ -443,20 +439,13 @@ namespace Prism::Ws::Detail
 
         /**
          * @brief 读取、解析并验证一个完整 WebSocket 帧；满足零拷贝条件时直接读入 DirectBuffer。
-         * @param[out] DirectBuffer 调用方可直写缓冲。
-         * @param[out] DirectBytes 直写字节数；为零时载荷写入 Payload。
-         * @param[out] Payload 接收解除掩码后的帧载荷。
-         * @param[out] Header 接收解析后的帧头。
-         * @param[out] ErrorCode 接收传输或协议错误。
-         * @return 完整有效帧读取结束时返回 true，否则返回 false。
-         * @details 普通读取 EOF 只标记读方向结束。
-         */
-        [[nodiscard]] auto ReadFrameInto(std::span<std::byte> DirectBuffer, std::size_t& DirectBytes,
-            std::vector<std::byte>& Payload, FrameHeader& Header, std::error_code& ErrorCode)
+        /** @brief 读取单帧；允许单帧二进制载荷直写到 Target.DirectBuffer。 */
+        [[nodiscard]] auto ReadFrameInto(FrameReadTarget Target, FrameHeader& Header,
+            std::error_code& ErrorCode)
             -> Net::awaitable<bool>
         {
-            DirectBytes = 0;
-            Payload.clear();
+            Target.DirectBytes = 0;
+            Target.Payload.clear();
             std::array<std::byte, 14> HeaderBytes{};
             if (!co_await Transport_.ReadExact(std::span<std::byte>(HeaderBytes).first(2), ErrorCode))
             {
@@ -496,31 +485,40 @@ namespace Prism::Ws::Detail
 
             const auto PayloadLength = static_cast<std::size_t>(Header.PayloadLen);
             if (!FragmentOpcode_ && Header.Fin && static_cast<Opcode>(Header.Opcode) == Opcode::Binary &&
-                PayloadLength > 0U && PayloadLength <= DirectBuffer.size())
+                PayloadLength > 0U && PayloadLength <= Target.DirectBuffer.size())
             {
-                auto Target = DirectBuffer.first(PayloadLength);
-                if (!co_await Transport_.ReadExact(Target, ErrorCode))
+                auto DirectSlice = Target.DirectBuffer.first(PayloadLength);
+                if (!co_await Transport_.ReadExact(DirectSlice, ErrorCode))
                 {
                     Close_.MarkClosed();
                     co_return false;
                 }
                 if (Header.Masked)
                 {
-                    ApplyMask(Target, Header.MaskKey);
+                    ApplyMask(DirectSlice, Header.MaskKey);
                 }
-                DirectBytes = PayloadLength;
+                Target.DirectBytes = PayloadLength;
                 co_return true;
             }
 
-            Payload.resize(PayloadLength);
-            if (!Payload.empty() && !co_await Transport_.ReadExact(std::span<std::byte>(Payload), ErrorCode))
+            Target.Payload.clear();
+            constexpr std::size_t InitialChunkBytes = 64U * 1024U;
+            std::size_t Offset = 0U;
+            while (Offset < PayloadLength)
             {
-                Close_.MarkClosed();
-                co_return false;
+                const auto Step = (std::min)(PayloadLength - Offset, InitialChunkBytes);
+                Target.Payload.resize(Offset + Step);
+                if (!co_await Transport_.ReadExact(std::span<std::byte>(Target.Payload).subspan(Offset, Step),
+                        ErrorCode))
+                {
+                    Close_.MarkClosed();
+                    co_return false;
+                }
+                Offset += Step;
             }
             if (Header.Masked)
             {
-                ApplyMask(Payload, Header.MaskKey);
+                ApplyMask(Target.Payload, Header.MaskKey);
             }
             co_return true;
         }
@@ -567,14 +565,11 @@ namespace Prism::Ws::Detail
          * @brief 请求终止连接并保留已有首因错误。
          * @param[in,out] ErrorCode 已有错误优先；无错误时接收关闭失败。
          */
-        auto Terminate(std::error_code& ErrorCode)
-            -> void
+        auto Terminate(std::error_code& ErrorCode) -> void
         {
             const auto Result = Close_.Terminate();
             if (!Result && !ErrorCode)
-            {
                 ErrorCode = Prism::Fault::ToNative(Result.error());
-            }
         }
 
         /** @brief 允许单次合并帧头与载荷写出的最大字节数（覆盖 64 KiB 帧 + 14 字节帧头）。 */

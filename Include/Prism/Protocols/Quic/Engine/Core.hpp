@@ -198,9 +198,14 @@ namespace Prism::Quic::Detail
         [[nodiscard]] auto FillRandom(std::uint8_t* Destination, std::size_t Length) const
             -> bool;
 
-        /** @brief 解析并读取一个 QUIC UDP 包。 @param From 来源地址。 @param Data 借用包内容。 @return 处理结果。 */
-        [[nodiscard]] auto DecodeAndRead(const Udp::endpoint& From, std::span<const std::byte> Data)
+        /** @brief 解析并读取一个 QUIC UDP 包。 @param From 来源地址。 @param Data 借用包内容。 @param DeferFlush 是否延后冲刷以合并批处理。 @return 处理结果。 */
+        [[nodiscard]] auto DecodeAndRead(const Udp::endpoint& From, std::span<const std::byte> Data,
+            bool DeferFlush = false)
             -> DecodeResult;
+
+        /** @brief 在批接收结束后统一冲刷出站包并唤醒等待者。 */
+        auto FlushAfterReceiveBurst()
+            -> void;
 
         /** @brief 检查连接是否仍持有传输载体。 @return 原生句柄和 TLS 会话均可用时为 true。 */
         [[nodiscard]] auto HasTransportCarrier() const noexcept

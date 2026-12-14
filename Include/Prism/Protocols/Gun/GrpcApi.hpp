@@ -7,7 +7,6 @@
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Http/V2/Session.hpp>
-#include <Prism/Protocols/Gun/GrpcApi.hpp>
 #include <Prism/Protocols/Gun/Wire.hpp>
 
 #include <boost/asio/any_io_executor.hpp>

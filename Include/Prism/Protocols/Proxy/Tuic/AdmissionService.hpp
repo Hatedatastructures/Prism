@@ -10,6 +10,7 @@
 #include <Prism/Contracts/Packet/Association.hpp>
 #include <Prism/Contracts/Plane/RequestMetadata.hpp>
 #include <Prism/Contracts/Services/Quic.hpp>
+#include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Lifecycle/Task/State.hpp>
 #include <Prism/Infra/Support/FlowSink.hpp>
@@ -53,6 +54,8 @@ namespace Prism::Tuic
         std::function<void()> OnFinalized{};
         /** @brief 当前连接的请求上下文。 */
         Prism::Contract::RequestMetadata Metadata{};
+        /** @brief 向入口反馈有效的认证结果，可为空。 */
+        Prism::Contract::QuicAuthenticationObserver OnAuthentication;
     };
 
     /** @brief 拨号所需的 TUIC 目标地址。 */

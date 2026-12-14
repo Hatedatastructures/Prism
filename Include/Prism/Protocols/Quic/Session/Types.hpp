@@ -22,8 +22,8 @@ namespace Prism::Quic::Detail
         /** @brief 单个出站 UDP 载荷的最大字节数。 */
         static constexpr std::size_t MaxBytes{1472U};
 
-        /** @brief 构建后等待发送的 QUIC 包字节。 */
-        std::array<std::byte, MaxBytes> Data{};
+        /** @brief 构建后等待发送的 QUIC 包字节（仅前 Length 字节有效，免去预约时 1472B 清零）。 */
+        std::array<std::byte, MaxBytes> Data;
         /** @brief Data 中有效字节数；零表示尚未提交的预约。 */
         std::size_t Length{0};
         /** @brief 本包发送到的 UDP 对端。 */
@@ -49,9 +49,9 @@ namespace Prism::Quic::Detail
         struct Limits
         {
             /** @brief 待处理包的最大数量。 */
-            std::size_t MaxDatagrams{64};
+            std::size_t MaxDatagrams{256};
             /** @brief 待处理载荷的最大字节数。 */
-            std::size_t MaxBytes{64U * 1024U};
+            std::size_t MaxBytes{512U * 1024U};
         };
 
         /** @brief 使用默认预算创建空队列。 */
@@ -199,14 +199,14 @@ namespace Prism::Quic::Detail
         /** @brief 与 ngtcp2 最大发送 UDP 载荷一致；接收侧仍接受完整 UDP 包。 */
         static constexpr std::size_t MaxTxPacketBytes{QuicPacket::MaxBytes};
         /** @brief 有序出站队列可同时占用的数据包槽位数。 */
-        static constexpr std::size_t MaxOutboundDataPackets{64U};
+        static constexpr std::size_t MaxOutboundDataPackets{256U};
         /** @brief 有序出站队列可同时占用的控制包槽位数。 */
-        static constexpr std::size_t MaxOutboundControlPackets{8U};
+        static constexpr std::size_t MaxOutboundControlPackets{32U};
         /** @brief 包发送可同时占用的回执许可数。 */
-        static constexpr std::size_t MaxOutboundReceipts{64U};
+        static constexpr std::size_t MaxOutboundReceipts{256U};
         /** @brief 各类写入、流控与发送排空等待通道的单项容量上限。 */
-        static constexpr std::size_t MaxPendingWriteWaiters{64U};
+        static constexpr std::size_t MaxPendingWriteWaiters{256U};
         /** @brief 包回执等待操作允许登记的最大等待者数。 */
-        static constexpr std::size_t MaxPendingReceiptWaiters{64U};
+        static constexpr std::size_t MaxPendingReceiptWaiters{256U};
     };
 } // namespace Prism::Quic::Detail

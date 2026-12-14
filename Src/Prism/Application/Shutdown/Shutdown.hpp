@@ -18,6 +18,7 @@
 #include <Prism/Application/Startup/Tasks/Errors.hpp>
 #include <Prism/Application/Storage/Lifecycle.hpp>
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Memory/ThreadCache.hpp>
 #include <Prism/Runtime/WorkGroup.hpp>
 
 #include <boost/asio/bind_executor.hpp>
@@ -101,6 +102,12 @@ namespace Prism::Application::Shutdown
         const auto HasBytePool = State->Services && State->Services->Bytes;
         if (HasBytePool)
             State->Services->Bytes->ReclaimIdle();
+        if (State->ClosingResources)
+            State->ClosingResources->Collect();
+        if (const auto ProcessClosing = Prism::Executor::CloseStore::ProcessStorage())
+            ProcessClosing->Collect();
+        Prism::Memory::ReclaimThreadCache();
+        Prism::Memory::ReclaimOrphanedThreadCaches();
         try
         {
             if (State->Process)
@@ -120,7 +127,7 @@ namespace Prism::Application::Shutdown
     inline auto ArmMemoryMaintenance(const std::shared_ptr<App::AppState>& State)
         -> void
     {
-        State->MemoryMaintenanceTimer.expires_after(std::chrono::seconds{1});
+        State->MemoryMaintenanceTimer.expires_after(std::chrono::milliseconds{500});
         const auto Weak = std::weak_ptr<App::AppState>(State);
         State->MemoryMaintenanceTimer.async_wait(
             [Weak](const boost::system::error_code Error) { OnMemoryMaintenance(Weak, Error); });
@@ -219,14 +226,28 @@ namespace Prism::Application::Shutdown
         if (Error || !State || State->StopRequested.load(std::memory_order_acquire) || !State->Traffic ||
             State->Traffic->IsSealed())
             return;
-        const auto Before = State->Traffic->ConsumedObservations();
-        State->Traffic->Flush();
-        if (State->Traffic->ConsumedObservations() != Before)
-            State->StatisticsDrainInterval = std::chrono::milliseconds{25};
-        else
-            State->StatisticsDrainInterval =
-                (std::min)(State->StatisticsDrainInterval * 2, std::chrono::milliseconds{250});
-        ArmStatisticsDrain(State);
+        try
+        {
+            const auto Before = State->Traffic->ConsumedObservations();
+            State->Traffic->Flush();
+            if (State->Traffic->ConsumedObservations() != Before)
+                State->StatisticsDrainInterval = std::chrono::milliseconds{5};
+            else
+                State->StatisticsDrainInterval =
+                    (std::min)(State->StatisticsDrainInterval * 2, std::chrono::milliseconds{100});
+            ArmStatisticsDrain(State);
+        }
+        catch (...)
+        {
+            State->ObservationFailures.fetch_add(1, std::memory_order_relaxed);
+            try
+            {
+                ArmStatisticsDrain(State);
+            }
+            catch (...)
+            {
+            }
+        }
     }
 
     /**
@@ -262,17 +283,35 @@ namespace Prism::Application::Shutdown
             return;
         if (!State->Traffic || State->Traffic->IsSealed())
             return;
-        State->Traffic->Flush();
-        const auto Generation = State->ActiveGenerationSnapshot();
-        if (Generation && Generation->Generation &&
-            Generation->Generation->Configuration().Statistics.Enabled)
+        try
         {
-            State->Traffic->Sample(
-                static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch())
-                        .count()));
+            State->Traffic->Flush();
+            const auto Generation = State->ActiveGenerationSnapshot();
+            if (Generation && Generation->Generation &&
+                Generation->Generation->Configuration().Statistics.Enabled)
+            {
+                if (!State->WorkerCpu.empty())
+                {
+                    State->SampleWorkerCpu();
+                }
+                State->Traffic->Sample(
+                    static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                            .count()));
+            }
+            ArmStatisticsFlush(State);
         }
-        ArmStatisticsFlush(State);
+        catch (...)
+        {
+            State->ObservationFailures.fetch_add(1, std::memory_order_relaxed);
+            try
+            {
+                ArmStatisticsFlush(State);
+            }
+            catch (...)
+            {
+            }
+        }
     }
 
     /**

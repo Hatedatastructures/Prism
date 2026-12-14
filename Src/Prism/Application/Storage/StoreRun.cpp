@@ -124,6 +124,8 @@ CREATE TABLE IF NOT EXISTS usage_reservation(
  requested_bytes TEXT NOT NULL,outstanding_limit TEXT NOT NULL,consumed TEXT NOT NULL,
  state INTEGER NOT NULL,revision TEXT NOT NULL,limit_bytes TEXT);
 CREATE INDEX IF NOT EXISTS usage_reservation_account ON usage_reservation(account_key,state);
+CREATE INDEX IF NOT EXISTS usage_reservation_active_state ON usage_reservation(state) WHERE state=0;
+CREATE INDEX IF NOT EXISTS usage_reservation_closed_end ON usage_reservation(cycle_end) WHERE state!=0 AND cycle_end IS NOT NULL;
 CREATE TABLE IF NOT EXISTS usage_adjustment(
  request_key TEXT PRIMARY KEY,account_key TEXT NOT NULL,cycle_start INTEGER NOT NULL,
  cycle_end INTEGER,kind INTEGER NOT NULL,bytes TEXT NOT NULL,expected_revision TEXT NOT NULL,

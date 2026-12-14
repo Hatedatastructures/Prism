@@ -8,6 +8,7 @@
 #include <Prism/Application/Composition/Recognition/Transport/TlsFactory.hpp>
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Network/Boundary/QuicInitial.hpp>
+#include <Prism/Network/Boundary/QuicRegistry.hpp>
 #include <Prism/Protocols/Proxy/AnyTls/Wire.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Wire/Credential.hpp>
 #include <Prism/Runtime/Recognition/FastClassifier.hpp>
@@ -20,6 +21,7 @@
 #include <openssl/digest.h>
 #include <openssl/hkdf.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -246,10 +248,6 @@ namespace
         AppendVarInt(Plaintext, 0U);
         AppendVarInt(Plaintext, Hello.size());
         Plaintext.insert(Plaintext.end(), Hello.begin(), Hello.end());
-        while (Plaintext.size() < 1100U)
-        {
-            Plaintext.push_back(0x00U); // PADDING
-        }
 
         std::vector<std::uint8_t> Header;
         Header.push_back(FirstByte);
@@ -259,6 +257,10 @@ namespace
         Header.push_back(0U); // SCID len
         AppendVarInt(Header, 0U); // Token len
         const std::size_t PnLen = 2U;
+        constexpr std::size_t LengthField = 2U;
+        constexpr std::size_t TagSize = 16U;
+        const auto TargetPlaintext = 1200U - Header.size() - LengthField - PnLen - TagSize;
+        Plaintext.resize((std::max)(Plaintext.size(), TargetPlaintext), 0U);
         const std::size_t PayloadLen = PnLen + Plaintext.size() + 16U;
         AppendVarInt(Header, PayloadLen);
         const std::size_t PnOffset = Header.size();
@@ -299,9 +301,10 @@ namespace
     public:
         explicit StubQuicFactory(Contract::QuicRouteHints Hints) : Hints_(std::move(Hints)) {}
 
-        auto Create(Contract::QuicAcceptRequest)
+        auto Create(Contract::QuicAcceptRequest Request)
             -> std::expected<Contract::QuicConnectionLease, Contract::ProviderFailure> override
         {
+            Authentication = std::move(Request.OnAuthentication);
             return std::unexpected(
                 Contract::ProviderFailure{Contract::ProviderError::InvalidConfiguration, {}, "stub"});
         }
@@ -315,6 +318,8 @@ namespace
         {
             return true;
         }
+
+        Contract::QuicAuthenticationObserver Authentication;
 
     private:
         Contract::QuicRouteHints Hints_;
@@ -846,33 +851,59 @@ namespace
         auto TuicFactory = std::make_shared<StubQuicFactory>(Contract::QuicRouteHints{"tuic", "", false});
         auto TtFactory = std::make_shared<StubQuicFactory>(Contract::QuicRouteHints{"h3", "*.tt.example.com", false});
 
-        Contract::QuicIngressBindingSnapshot Snapshot(Contract::QuicIngressBindingSnapshot::Options{
+        const auto Snapshot = std::make_shared<const Contract::QuicIngressBindingSnapshot>(
+            Contract::QuicIngressBindingSnapshot::Options{
             Gen, Use, Meta,
             {
                 Contract::QuicIngressBindingSnapshot::Binding{"hysteria2", Hy2Factory, Hy2Factory->RouteHints()},
                 Contract::QuicIngressBindingSnapshot::Binding{"tuic", TuicFactory, TuicFactory->RouteHints()},
                 Contract::QuicIngressBindingSnapshot::Binding{"trusttunnel", TtFactory, TtFactory->RouteHints()},
             }});
-        ASSERT_TRUE(Snapshot.IsValid());
-        ASSERT_EQ(Snapshot.ListenerCount(), 3U);
+        ASSERT_TRUE(Snapshot->IsValid());
+        ASSERT_EQ(Snapshot->ListenerCount(), 3U);
 
         const std::array<std::string_view, 1> AlpnH3 = {"h3"};
         const std::array<std::string_view, 1> AlpnTuic = {"tuic"};
 
-        const auto* SelHy2 = Snapshot.SelectBinding(Hy2Hello.ServerName(), AlpnH3);
+        const auto* SelHy2 = Snapshot->SelectBinding(Hy2Hello.ServerName(), AlpnH3);
         ASSERT_NE(SelHy2, nullptr);
         EXPECT_EQ(SelHy2->Id, "hysteria2");
 
-        const auto* SelTuic = Snapshot.SelectBinding(TuicHello.ServerName(), AlpnTuic);
+        const auto* SelTuic = Snapshot->SelectBinding(TuicHello.ServerName(), AlpnTuic);
         ASSERT_NE(SelTuic, nullptr);
         EXPECT_EQ(SelTuic->Id, "tuic");
 
-        const auto* SelTt = Snapshot.SelectBinding("edge.tt.example.com", AlpnH3);
+        const auto* SelTt = Snapshot->SelectBinding("edge.tt.example.com", AlpnH3);
         ASSERT_NE(SelTt, nullptr);
         EXPECT_EQ(SelTt->Id, "trusttunnel");
 
         // 同端口未匹配的未知 SNI+ALPN 应拒绝而非误路由
-        EXPECT_EQ(Snapshot.SelectBinding("unknown.example.com", AlpnH3), nullptr);
+        EXPECT_EQ(Snapshot->SelectBinding("unknown.example.com", AlpnH3), nullptr);
+
+        const auto Guard = Prism::Foundation::IngressGuard::Create({.AuthFailureThreshold = 1U});
+        Boundary::QuicRegistry Registry({.AdmissionBudget = std::make_shared<Boundary::QuicBudget>(),
+            .Ingress = Guard});
+        const Boundary::DatagramClassifier Classifier;
+        const auto Classification = Classifier.Classify(Hy2Pkt);
+        ASSERT_EQ(Hy2Pkt.size(), 1200U);
+        ASSERT_EQ(Classification.Kind, Boundary::DatagramKind::Quic);
+        const boost::asio::ip::udp::endpoint First(boost::asio::ip::make_address("192.0.2.10"), 50000);
+        const auto ShortDatagram = std::span<const std::byte>(Hy2Pkt).first(1199);
+        using Boundary::QuicAdmissionDisposition;
+        EXPECT_EQ(Registry.Handle({ShortDatagram, First, Classification}, Snapshot),
+            QuicAdmissionDisposition::Rejected);
+        EXPECT_FALSE(Hy2Factory->Authentication);
+        (void)Registry.Handle({Hy2Pkt, First, Classification}, Snapshot);
+        ASSERT_TRUE(Hy2Factory->Authentication);
+        EXPECT_TRUE(Hy2Factory->Authentication(Prism::Fault::Code::AuthFailed));
+        EXPECT_TRUE(Guard->IsBanned(First.address()));
+
+        const auto Pending = BuildEncryptedQuicInitial(1U, DcidV1, "unknown.example.com", {"h3"});
+        const auto PendingClass = Classifier.Classify(Pending);
+        const boost::asio::ip::udp::endpoint Owner(boost::asio::ip::make_address("192.0.2.11"), 50000);
+        const boost::asio::ip::udp::endpoint Other(boost::asio::ip::make_address("192.0.2.12"), 50000);
+        EXPECT_EQ(Registry.Handle({Pending, Owner, PendingClass}, Snapshot), QuicAdmissionDisposition::Accepted);
+        EXPECT_EQ(Registry.Handle({Pending, Other, PendingClass}, Snapshot), QuicAdmissionDisposition::Rejected);
     }
 
 } // namespace

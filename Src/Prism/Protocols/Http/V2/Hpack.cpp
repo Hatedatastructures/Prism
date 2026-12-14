@@ -253,21 +253,41 @@ namespace Prism::Http2::Detail
     auto HpackDecoder::Decode(const std::span<const std::byte> Data)
         -> std::optional<HeaderList>
     {
-        HeaderList Headers;
+        constexpr std::size_t MaxHeaderFieldCount = 128U;
+        constexpr std::size_t MaxHeaderListBytes = 64U * 1024U;
+        struct CheckedHeaderBuffer final
+        {
+            HeaderList Headers;
+            std::size_t ListBytes{0};
+            bool HeaderFieldSeen{false};
+
+            [[nodiscard]] auto Append(Header Field)
+                -> bool
+            {
+                const std::size_t EntryBytes = Field.Name.size() + Field.Value.size() + 32U;
+                if (Headers.size() >= MaxHeaderFieldCount || EntryBytes > MaxHeaderListBytes ||
+                    ListBytes > MaxHeaderListBytes - EntryBytes)
+                {
+                    return false;
+                }
+                ListBytes += EntryBytes;
+                Headers.push_back(std::move(Field));
+                HeaderFieldSeen = true;
+                return true;
+            }
+        };
+        CheckedHeaderBuffer Output;
         std::size_t Offset = 0;
-        bool HeaderFieldSeen = false;
         while (Offset < Data.size())
         {
             const auto Byte = std::to_integer<std::uint8_t>(Data[Offset]);
             if ((Byte & 0x80) != 0)
             {
-                const auto Field = DecodeIndexed(Data, Offset);
-                if (!Field)
+                auto Field = DecodeIndexed(Data, Offset);
+                if (!Field || !Output.Append(std::move(*Field)))
                 {
                     return std::nullopt;
                 }
-                Headers.push_back(*Field);
-                HeaderFieldSeen = true;
             }
             else if ((Byte & 0x40) != 0)
             {
@@ -277,12 +297,14 @@ namespace Prism::Http2::Detail
                     return std::nullopt;
                 }
                 InsertDynamic(*Field);
-                Headers.push_back(std::move(*Field));
-                HeaderFieldSeen = true;
+                if (!Output.Append(std::move(*Field)))
+                {
+                    return std::nullopt;
+                }
             }
             else if ((Byte & 0x20) != 0)
             {
-                if (HeaderFieldSeen || !ApplyTableSizeUpdate(Data, Offset))
+                if (Output.HeaderFieldSeen || !ApplyTableSizeUpdate(Data, Offset))
                 {
                     return std::nullopt;
                 }
@@ -290,25 +312,21 @@ namespace Prism::Http2::Detail
             else if ((Byte & 0x10) != 0)
             {
                 auto Field = DecodeLiteral(Data, Offset, 4);
-                if (!Field)
+                if (!Field || !Output.Append(std::move(*Field)))
                 {
                     return std::nullopt;
                 }
-                Headers.push_back(std::move(*Field));
-                HeaderFieldSeen = true;
             }
             else
             {
                 auto Field = DecodeLiteral(Data, Offset, 4);
-                if (!Field)
+                if (!Field || !Output.Append(std::move(*Field)))
                 {
                     return std::nullopt;
                 }
-                Headers.push_back(std::move(*Field));
-                HeaderFieldSeen = true;
             }
         }
-        return Headers;
+        return std::move(Output.Headers);
     }
 
     auto HpackDecoder::DecodeIndexed(const std::span<const std::byte> Data, std::size_t& Offset)

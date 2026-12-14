@@ -290,6 +290,10 @@ namespace Prism::Operations::HttpDetail
             Writer.Key("accepting") && Writer.Boolean(Value.Accepting) && Writer.Append(",") &&
             Writer.Key("active_tasks") && Writer.Decimal(Value.ActiveTasks) && Writer.Append(",") &&
             Writer.Key("dropped_events") && Writer.Decimal(Value.DroppedEvents) && Writer.Append(",") &&
+            Writer.Key("cpu_basis_points") && AppendOptionalDecimal(Writer, Value.CpuBasisPoints) &&
+            Writer.Append(",") &&
+            Writer.Key("aggregation_failures") && Writer.Decimal(Value.AggregationFailures) &&
+            Writer.Append(",") &&
             Writer.Key("queue") && Writer.Append("{") && Writer.Key("depth") &&
             Writer.Decimal(Value.MailboxDepth) && Writer.Append(",") && Writer.Key("capacity") &&
             Writer.Decimal(Value.MailboxCapacity) && Writer.Append("}") && Writer.Append(",") &&
@@ -309,6 +313,67 @@ namespace Prism::Operations::HttpDetail
             Writer.Append("}");
     }
 
+    namespace
+    {
+        [[nodiscard]] auto OriginName(const Prism::Statistics::PolicyOrigin Value)
+            -> std::string_view
+        {
+            using Origin = Prism::Statistics::PolicyOrigin;
+            switch (Value)
+            {
+            case Origin::Account:
+                return "account";
+            case Origin::Group:
+                return "group";
+            default:
+                return "system";
+            }
+        }
+
+        [[nodiscard]] auto AppendPolicy(JsonWriter& Writer, const Prism::Statistics::PolicyReading& Value)
+            -> bool
+        {
+            const std::array Limits{
+                std::pair{"max_connections", Value.Connections}, std::pair{"max_streams", Value.Streams},
+                std::pair{"upload_bytes_per_second", Value.Upload},
+                std::pair{"download_bytes_per_second", Value.Download},
+                std::pair{"limit_bytes", Value.Traffic}, std::pair{"admissions_per_second", Value.Admissions}};
+            if (!Writer.Append(",") || !Writer.Key("effective_policy") || !Writer.Append("{"))
+            {
+                return false;
+            }
+            for (const auto& [Name, Setting] : Limits)
+            {
+                const bool Ok = Writer.Key(Name) && AppendOptionalDecimal(Writer, Setting.Value) &&
+                    Writer.Append(",");
+                if (!Ok)
+                {
+                    return false;
+                }
+            }
+            const bool Next = Writer.Key("cycle") && Writer.String(Value.Cycle) &&
+                Writer.Append(",") && Writer.Key("utc_offset_minutes") &&
+                Writer.String(std::to_string(Value.OffsetMinutes)) && Writer.Append("},") &&
+                Writer.Key("policy_sources") && Writer.Append("{");
+            if (!Next)
+            {
+                return false;
+            }
+            for (const auto& [Name, Setting] : Limits)
+            {
+                const bool Ok = Writer.Key(Name) && Writer.String(OriginName(Setting.Origin)) &&
+                    Writer.Append(",");
+                if (!Ok)
+                {
+                    return false;
+                }
+            }
+            return Writer.Key("cycle") && Writer.String(OriginName(Value.CycleOrigin)) &&
+                Writer.Append(",") && Writer.Key("utc_offset_minutes") &&
+                Writer.String(OriginName(Value.CycleOrigin)) && Writer.Append("}");
+        }
+    } // namespace
+
     [[nodiscard]] auto AppendAccount(JsonWriter& Writer, const AccountSnapshot& Value)
         -> bool
     {
@@ -323,7 +388,16 @@ namespace Prism::Operations::HttpDetail
         }
         return (!Value.GroupId ||
                    (Writer.Append(",") && Writer.Key("group_id") && Writer.String(*Value.GroupId))) &&
-            Writer.Append("}");
+            (!Value.AccountKey ||
+                (Writer.Append(",") && Writer.Key("account_key") && Writer.String(*Value.AccountKey))) &&
+            Writer.Append(",") && Writer.Key("active_connections") && Writer.Decimal(Value.ActiveSessions) &&
+            Writer.Append(",") && Writer.Key("active_streams") &&
+            AppendOptionalDecimal(Writer, Value.ActiveStreams) &&
+            Writer.Append(",") && Writer.Key("upload_bytes_per_second") &&
+            AppendOptionalDecimal(Writer, Value.UploadRate) &&
+            Writer.Append(",") && Writer.Key("download_bytes_per_second") &&
+            AppendOptionalDecimal(Writer, Value.DownloadRate) &&
+            (!Value.Policy || AppendPolicy(Writer, *Value.Policy)) && Writer.Append("}");
     }
 
     [[nodiscard]] auto AppendSession(JsonWriter& Writer, const SessionSnapshot& Value)
@@ -344,6 +418,8 @@ namespace Prism::Operations::HttpDetail
             Writer.Key("active") && Writer.Boolean(Value.Active) && Writer.Append(",") &&
             Writer.Key("draining") && Writer.Boolean(Value.Draining) && Writer.Append(",") &&
             Writer.Key("active_tasks") && AppendOptionalDecimal(Writer, Value.ActiveTasks) &&
+            (!Value.StreamsAvailable || (Writer.Append(",") && Writer.Key("streams_available") &&
+                Writer.Boolean(*Value.StreamsAvailable))) &&
             Writer.Append("}");
     }
 

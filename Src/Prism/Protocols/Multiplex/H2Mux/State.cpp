@@ -889,7 +889,7 @@ namespace Prism::Mux::H2Mux
     auto H2State::CoalesceImmediateFlush()
         -> Net::awaitable<void>
     {
-        if (Streams.size() != CoalescingStreams || !Session ||
+        if (Streams.size() < CoalescingStreams || !Session ||
             Session->PendingOutputBytes() >= CoalescingMaximumPendingBytes)
             co_return;
 

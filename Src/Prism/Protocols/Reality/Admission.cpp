@@ -51,7 +51,19 @@ namespace Prism::Reality
         }
     } // namespace Detail
 
-    auto AcceptPrepared(PreparedRequest Request)
+    auto VerifyPrepared(const PreparedRequest& Request)
+        -> std::expected<VerifiedClient, Prism::Fault::Failure>
+    {
+        const auto Authenticated = Detail::AuthenticateClient(Request);
+        if (!Authenticated)
+        {
+            return std::unexpected(Authenticated.error());
+        }
+        static_assert(KeyLen == 32U && SessionIdAuthLen == 32U);
+        return VerifiedClient{Authenticated->AuthKey, Authenticated->SessionId};
+    }
+
+    auto AcceptPrepared(PreparedRequest Request, std::optional<VerifiedClient> Verified)
         -> Net::awaitable<std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>>
     {
         auto PreparedAdmission = co_await Prism::Contract::InboundAdmission::Prepare(Request.Inbound);
@@ -67,12 +79,22 @@ namespace Prism::Reality
                 co_await Admission.Retire(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument}));
         }
 
-        auto Authenticated = Detail::AuthenticateClient(Request);
-        if (!Authenticated)
+        Detail::AuthenticatedClient ClientMaterial{};
+        if (Verified)
         {
-            co_return std::unexpected(co_await Admission.Retire(Authenticated.error()));
+            ClientMaterial.AuthKey = Verified->AuthKey;
+            ClientMaterial.SessionId = Verified->SessionId;
         }
-        auto Handshake = Detail::BuildServerHandshake(Request, *Authenticated);
+        else
+        {
+            auto Authenticated = Detail::AuthenticateClient(Request);
+            if (!Authenticated)
+            {
+                co_return std::unexpected(co_await Admission.Retire(Authenticated.error()));
+            }
+            ClientMaterial = *Authenticated;
+        }
+        auto Handshake = Detail::BuildServerHandshake(Request, ClientMaterial);
         if (!Handshake)
         {
             co_return std::unexpected(co_await Admission.Retire(Handshake.error()));

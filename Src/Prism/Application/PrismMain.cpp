@@ -8,8 +8,11 @@
 
 #include <array>
 #include <cctype>
+#include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <iostream>
@@ -61,7 +64,6 @@ namespace Prism::Application::Main
                     Prism::Fault::FromNative(std::make_error_code(std::errc::filename_too_long)));
             }
         }
-
         std::error_code Error;
         auto Result = std::filesystem::canonical(std::filesystem::path(Buffer.c_str()), Error);
         if (Error)
@@ -116,34 +118,86 @@ namespace
         return std::string(Value);
     }
 
+    auto HandleProcessTerminate() noexcept
+        -> void
+    {
+        std::fputs("PrismFatalTerminate: unhandled exception or noexcept violation\n", stderr);
+        std::fflush(stderr);
+        std::_Exit(EXIT_FAILURE);
+    }
+
+#if defined(_WIN32)
+    auto HandleUnhandledWinException(EXCEPTION_POINTERS* Info) noexcept
+        -> LONG
+    {
+        unsigned long Code = 0UL;
+        if (Info != nullptr && Info->ExceptionRecord != nullptr)
+        {
+            Code = static_cast<unsigned long>(Info->ExceptionRecord->ExceptionCode);
+        }
+        std::fprintf(stderr, "PrismUnhandledException Code=0x%08lX\n", Code);
+        std::fflush(stderr);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+#endif
+
+    auto InstallCrashGuards() noexcept
+        -> void
+    {
+        std::set_terminate(HandleProcessTerminate);
+#if defined(_WIN32)
+        const LPTOP_LEVEL_EXCEPTION_FILTER Filter = [](EXCEPTION_POINTERS* Info) noexcept -> LONG
+        {
+            return HandleUnhandledWinException(Info);
+        };
+        (void)SetUnhandledExceptionFilter(Filter);
+#elif defined(SIGPIPE)
+        (void)std::signal(SIGPIPE, SIG_IGN);
+#endif
+    }
+
 } // namespace
 
 auto main(int Argc, char* Argv[])
     -> int
 {
+    InstallCrashGuards();
 #if defined(_WIN32)
     (void)SetConsoleOutputCP(CP_UTF8);
 #endif
-    const auto Executable = Prism::Application::Main::ExecutablePath();
-    if (!Executable)
+    try
     {
-        std::cerr << "无法确定当前 Prism 可执行文件位置，原生错误值：" << Executable.error().Native.value()
-                  << '\n';
+        const auto Executable = Prism::Application::Main::ExecutablePath();
+        if (!Executable)
+        {
+            std::cerr << "无法确定当前 Prism 可执行文件位置，原生错误值：" << Executable.error().Native.value()
+                      << '\n';
+            return EXIT_FAILURE;
+        }
+        std::filesystem::path ConfigurationPath;
+        if (Argc > 1)
+        {
+            ConfigurationPath = std::filesystem::path(Argv[1]);
+        }
+        else
+        {
+            ConfigurationPath = Executable->parent_path() / "Prism.json";
+        }
+        Prism::Application::Options Options;
+        Options.ConfigurationPath = std::move(ConfigurationPath);
+        Options.SecretResolver = ResolvePrismSecret;
+        Options.OperationsWebDirectory = Executable->parent_path().parent_path() / "Web";
+        Prism::Application::App App(std::move(Options));
+        return App.Run();
+    }
+    catch (const std::exception& Error)
+    {
+        std::cerr << "PrismFatalException: " << Error.what() << '\n';
         return EXIT_FAILURE;
     }
-    std::filesystem::path ConfigurationPath;
-    if (Argc > 1)
+    catch (...)
     {
-        ConfigurationPath = std::filesystem::path(Argv[1]);
+        std::cerr << "PrismFatalException: unknown\n";
+        return EXIT_FAILURE;
     }
-    else
-    {
-        ConfigurationPath = Executable->parent_path() / "Prism.json";
-    }
-    Prism::Application::Options Options;
-    Options.ConfigurationPath = std::move(ConfigurationPath);
-    Options.SecretResolver = ResolvePrismSecret;
-    Options.OperationsWebDirectory = Executable->parent_path().parent_path() / "Web";
-    Prism::Application::App App(std::move(Options));
-    return App.Run();
 }

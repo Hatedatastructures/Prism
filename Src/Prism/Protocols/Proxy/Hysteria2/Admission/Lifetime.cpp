@@ -205,9 +205,17 @@ namespace Prism::Hysteria2
                 {
                     co_return Prism::Http3::SessionAction{};
                 }
+                if (Result.error() == AuthError::Unauthorized && Options_.OnAuthentication &&
+                    Options_.OnAuthentication(Prism::Fault::Code::Unauth))
+                {
+                    CloseOnExecutor();
+                    co_return Prism::Http3::SessionAction{};
+                }
                 co_return Prism::Http3::SessionAction(BuildAuthFailureResponse(StreamId, Result.error()));
             }
             Authenticated_ = true;
+            if (Options_.OnAuthentication)
+                (void)Options_.OnAuthentication(Prism::Fault::Code::Success);
             LastError_.reset();
             RemovePendingStream(Request->StreamId);
             StartPendingChildren();

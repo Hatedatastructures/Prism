@@ -52,6 +52,10 @@ namespace Prism::Runtime
             Prism::Memory::BytePoolOptions Bytes{};
             /** @brief 可选的进程终态关闭资源存储。 */
             std::shared_ptr<Prism::Executor::CloseStore> Storage;
+            /** @brief 出站目标 IP 地址访问策略。 */
+            Prism::Network::OutboundPolicy Outbound{Prism::Network::OutboundPolicy::AllowAll};
+            /** @brief 是否允许使用 IPv6 拨号候选。 */
+            bool EnableIpv6{true};
         };
 
         /** @brief 使用默认选项创建进程资源和工作线程组。 */

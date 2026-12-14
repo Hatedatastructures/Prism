@@ -63,12 +63,13 @@ namespace Prism::Operations::Web
         return false;
     }
 
-    Catalog::Catalog(std::vector<Resource> Assets) : Assets_(std::move(Assets))
+    Catalog::Catalog(std::filesystem::path Root, std::vector<ResourceDescriptor> Assets)
+        : Root_(std::move(Root)), Assets_(std::move(Assets))
     {
     }
 
     auto Catalog::Lookup(std::string_view Target) const noexcept
-        -> const Resource*
+        -> const ResourceDescriptor*
     {
         if (Target.starts_with("/Operations"))
             return nullptr;

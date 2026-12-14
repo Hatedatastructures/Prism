@@ -6,14 +6,21 @@
 
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 #include <Prism/Network/Boundary/QuicBudget.hpp>
 #include <Prism/Network/Boundary/QuicTypes.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -53,6 +60,10 @@ namespace Prism::Boundary
             bool CloseRetryQueued{false};
             /** @brief 已经发起的自动关闭重试次数。 */
             std::size_t AutomaticCloseRetries{0};
+            /** @brief 归属本连接的源 IP 并发准入租约。 */
+            Prism::Foundation::IngressLease IpLease;
+            /** @brief 归属本连接的协议绑定标识；未知来源注册时为空。 */
+            std::string BindingId;
         };
 
         /** @brief 接管新 unique owner 与它的首个 CID。 */
@@ -64,6 +75,10 @@ namespace Prism::Boundary
             std::shared_ptr<Reservation> ReservationValue;
             /** @brief 连接的首个 CID。 */
             QuicCid ConnectionId;
+            /** @brief 可选的源 IP 并发准入租约。 */
+            Prism::Foundation::IngressLease IpLease{};
+            /** @brief 可选的协议绑定标识。 */
+            std::string BindingId{};
         };
 
         /**
@@ -148,10 +163,87 @@ namespace Prism::Boundary
         [[nodiscard]] auto Size() const noexcept
             -> std::size_t;
 
+        /**
+         * @brief 线程安全地读取指定协议绑定当前保留的活跃连接数。
+         * @param BindingId 同步借用的协议绑定标识。
+         * @return 对应绑定的活跃连接数；未登记或无活跃连接时返回零。
+         */
+        [[nodiscard]] auto ActiveCountByBinding(std::string_view BindingId) const noexcept
+            -> std::size_t;
+
     private:
+        /** @brief 支持 span 异构查找的透明 QUIC CID 哈希。 */
+        struct CidHash final
+        {
+            using is_transparent = void;
+
+            [[nodiscard]] auto operator()(const QuicCid& Id) const noexcept
+                -> std::size_t
+            {
+                return (*this)(std::span<const std::byte>(Id.data(), Id.size()));
+            }
+
+            [[nodiscard]] auto operator()(const std::span<const std::byte> Id) const noexcept
+                -> std::size_t
+            {
+                if (Id.size() == 8U)
+                {
+                    std::uint64_t Word = 0;
+                    std::memcpy(&Word, Id.data(), sizeof(Word));
+                    Word ^= Word >> 30U;
+                    Word *= 0xBF58476D1CE4E5B9ULL;
+                    Word ^= Word >> 27U;
+                    Word *= 0x94D049BB133111EBULL;
+                    Word ^= Word >> 31U;
+                    return static_cast<std::size_t>(Word);
+                }
+                std::uint64_t Hash = 14695981039346656037ULL ^ Id.size();
+                for (const auto Byte : Id)
+                {
+                    Hash ^= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(Byte));
+                    Hash *= 1099511628211ULL;
+                }
+                return static_cast<std::size_t>(Hash);
+            }
+        };
+
+        /** @brief 支持 span 异构查找的透明 QUIC CID 相等比较。 */
+        struct CidEqual final
+        {
+            using is_transparent = void;
+
+            [[nodiscard]] auto operator()(const QuicCid& Left, const QuicCid& Right) const noexcept
+                -> bool
+            {
+                return Left == Right;
+            }
+
+            [[nodiscard]] auto operator()(const QuicCid& Left,
+                const std::span<const std::byte> Right) const noexcept
+                -> bool
+            {
+                return Left == Right;
+            }
+
+            [[nodiscard]] auto operator()(const std::span<const std::byte> Left,
+                const QuicCid& Right) const noexcept
+                -> bool
+            {
+                return Right == Left;
+            }
+        };
+
         /** @brief 共享的全局连接容量预算。 */
         std::shared_ptr<QuicBudget> Budget_;
         /** @brief 按稳定身份保留的唯一连接 owner。 */
         std::unordered_map<OwnerIdentity, std::shared_ptr<Owner>> Owners_;
+        /** @brief 按容量预约指针建立的 O(1) 辅助索引。 */
+        std::unordered_map<const Reservation*, std::shared_ptr<Owner>> OwnersByReservation_;
+        /** @brief 按 CID 建立的 O(1) 辅助索引，保留多 owner 碰撞判空语义。 */
+        std::unordered_multimap<QuicCid, std::shared_ptr<Owner>, CidHash, CidEqual> OwnersByCid_;
+        /** @brief 保护跨线程读取按绑定统计的活跃连接数。 */
+        mutable std::mutex BindingCountsMutex_;
+        /** @brief 按协议绑定标识维护的活跃连接计数。 */
+        std::unordered_map<std::string, std::size_t> ActiveByBinding_;
     };
 } // namespace Prism::Boundary

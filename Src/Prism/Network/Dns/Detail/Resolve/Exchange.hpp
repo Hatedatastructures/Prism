@@ -106,6 +106,24 @@ namespace Prism::Network::Dns::Detail
     };
 
     /**
+     * @brief 判断错误是否表示取消而非连接超时或断连。
+     * @param ErrorCode 原始传输错误。
+     * @return 取消返回 true，其他传输失败返回 false。
+     */
+    [[nodiscard]] inline auto IsCancellationOnly(const boost::system::error_code& ErrorCode) noexcept
+        -> bool
+    {
+        if (ErrorCode == boost::asio::error::operation_aborted ||
+            ErrorCode == Prism::make_error_code(Prism::Error::Canceled) ||
+            ErrorCode == Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Canceled))
+        {
+            return true;
+        }
+        return ErrorCode.default_error_condition() ==
+            boost::system::errc::make_error_condition(boost::system::errc::operation_canceled);
+    }
+
+    /**
      * @brief 判断 pooled I/O 失败是否属于当前查询的终态取消或超时。
      * @param ErrorCode 原始传输错误
      * @return 取消或超时返回 true；其他传输失败仍允许旧连接的一次重拨
@@ -215,7 +233,14 @@ namespace Prism::Network::Dns::Detail
             auto Lease = Request.Pool.Acquire(Request.Key);
             if (Lease.Conn)
             {
-                auto Result = co_await ExchangeOnce(*Lease.Conn, Request.Wire, Request.Deadline);
+                constexpr auto PooledProbeCap = std::chrono::milliseconds(1500);
+                auto ReusedDeadline = Request.Deadline;
+                const auto Now = TryExpiry::Clock::now();
+                if (Request.Deadline.At() > Now + PooledProbeCap)
+                {
+                    ReusedDeadline = TryExpiry::FromBudget(PooledProbeCap);
+                }
+                auto Result = co_await ExchangeOnce(*Lease.Conn, Request.Wire, ReusedDeadline);
                 if (Result)
                 {
                     auto Checked = CheckPooledResponse(*Lease.Conn, *Result, Request.CheckedAnswer);
@@ -227,7 +252,7 @@ namespace Prism::Network::Dns::Detail
                     co_return std::move(*Checked);
                 }
                 Lease.Conn->Close();
-                if (IsCancellationOrTimeout(Result.error()))
+                if (IsCancellationOnly(Result.error()) || Request.Deadline.Expired())
                 {
                     co_return std::unexpected(Result.error());
                 }

@@ -19,7 +19,6 @@
 #include <Prism/Application/Startup/Prep/Protocol.hpp>
 #include <Prism/Application/Startup/State.hpp>
 #include <Prism/Application/Startup/Tasks/Diagnostic.hpp>
-#include <Prism/Network/Dialer/Dialer.hpp>
 #include <Prism/Network/Dialer/Egress.hpp>
 #include <Prism/Network/Dialer/RelayService.hpp>
 #include <Prism/Network/Dialer/Worker.hpp>
@@ -160,8 +159,11 @@ namespace Prism::Application::ReloadGenerationPreparation
         {
             return std::unexpected(IdentityPreparation.error());
         }
+        const auto RootSlots =
+            Prism::Account::ComputeRootLeaseSlots(Generation->Configuration().Runtime.MaxConnections);
         auto Store = std::make_shared<Prism::Account::AccountStore>(
-            Prism::Account::StoreOptions{.WorkerCount = Generation->Configuration().Runtime.WorkerCount,
+            Prism::Account::StoreOptions{.RootLeaseSlots = RootSlots,
+                .WorkerCount = Generation->Configuration().Runtime.WorkerCount,
                 .RuntimeRegistry = CurrentAccounts.Identities->RuntimeRegistry(),
                 .RevokeRuntimesOnSeal = false});
         auto Prepared = Assembly::PrepareAccountCatalog({Generation, Store, *IdentityPreparation});
@@ -182,30 +184,6 @@ namespace Prism::Application::ReloadGenerationPreparation
         }
         Prepared->Catalog.RuntimeTransaction = MutableUpdate.DetachRuntimeTransaction();
         return AccountCatalog{std::move(Prepared->Catalog)};
-    }
-
-    /**
-     * @brief 创建保留解析器和拨号超时配置的流拨号函数。
-     * @param Executor 拨号器使用的执行器副本。
-     * @param Resolver 由返回函数经拨号器共享保活的解析器。
-     * @param Timeout 每次拨号使用的超时时间。
-     * @return 连接目标并返回流或拨号失败的异步函数。
-     */
-    [[nodiscard]] inline auto MakeDialFunction(const Net::any_io_executor Executor,
-        const std::shared_ptr<Prism::Network::Dns::Resolver>& Resolver,
-        const std::chrono::milliseconds Timeout)
-        -> Prism::Network::DialStreamFn
-    {
-        auto Dialer = std::make_shared<Prism::Network::Dialer::Dialer>(Executor,
-            Prism::Network::Dialer::DialOptions{Timeout, true, Resolver});
-        return [Dialer](const Prism::Network::Target& Target)
-                   -> Net::awaitable<std::expected<Prism::Network::DialStream, Failure>>
-        {
-            auto Socket = co_await Dialer->Connect(Target);
-            if (!Socket)
-                co_return std::unexpected(Socket.error());
-            co_return Prism::Network::DialStream{std::move(*Socket)};
-        };
     }
 
     /** @brief 持有候选代次已准备的解析器、会话和拨号服务。 */
@@ -240,9 +218,13 @@ namespace Prism::Application::ReloadGenerationPreparation
             return std::unexpected(Failure{Prism::Fault::Code::Blocked});
         }
         const auto& ConfigurationValue = Generation->Configuration();
+        const auto OutboundPolicy =
+            Prism::Network::ResolveOutboundPolicy(ConfigurationValue.Runtime.AllowPrivateOutbound);
+        const auto DnsConfig = Assembly::MakeDnsConfig(ConfigurationValue.Dns,
+            ConfigurationValue.Runtime.AllowPrivateOutbound, ConfigurationValue.Runtime.EnableIpv6);
         PreparedCandidateNetworkServices Prepared;
-        Prepared.Resolver = std::make_shared<Prism::Network::Dns::Resolver>(State->Io.get_executor(),
-            Assembly::MakeDnsConfig(ConfigurationValue.Dns));
+        Prepared.Resolver = std::make_shared<Prism::Network::Dns::Resolver>(
+            State->Io.get_executor(), DnsConfig);
         Prepared.HandshakeTimeout =
             std::chrono::milliseconds(ConfigurationValue.Listeners.Tcp.front().Timeout);
         Prepared.RelayIdleTimeout = std::chrono::milliseconds(ConfigurationValue.Runtime.SessionTimeout);
@@ -263,8 +245,8 @@ namespace Prism::Application::ReloadGenerationPreparation
                 return std::unexpected(Failure{Prism::Fault::Code::Blocked});
             }
             auto Dial = std::make_shared<Prism::Network::Services::WorkerDial>(
-                Prism::Network::Services::WorkerDialOptions{Worker->Executor(),
-                    Assembly::MakeDnsConfig(ConfigurationValue.Dns), Prepared.HandshakeTimeout, true});
+                Prism::Network::Services::WorkerDialOptions{Worker->Executor(), DnsConfig,
+                    Prepared.HandshakeTimeout, ConfigurationValue.Runtime.EnableIpv6, {}, OutboundPolicy});
             Prepared.WorkerDials.push_back(std::move(Dial));
         }
 
@@ -290,8 +272,7 @@ namespace Prism::Application::ReloadGenerationPreparation
         Session->NativeTls = *NativeTls;
         Session->HandshakeTimeout = Prepared.HandshakeTimeout;
         Session->RelayIdleTimeout = Prepared.RelayIdleTimeout;
-        Session->Dial =
-            MakeDialFunction(State->Io.get_executor(), Prepared.Resolver, Prepared.HandshakeTimeout);
+        Session->Dial = Assembly::MakeSessionDial(State->Io.get_executor(), ConfigurationValue, Prepared.Resolver);
         Prepared.Session = std::move(Session);
         return Prepared;
     }
@@ -335,13 +316,15 @@ namespace Prism::Application::ReloadGenerationPreparation
         -> std::expected<PreparedCandidateProviderServices, Failure>
     {
         const auto& ConfigurationValue = Request.Generation->Configuration();
+        const auto OutboundPolicy =
+            Prism::Network::ResolveOutboundPolicy(ConfigurationValue.Runtime.AllowPrivateOutbound);
         PreparedCandidateProviderServices Prepared;
         Prepared.UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
         Request.Network.Session->GenerationUseState = Prepared.UseState;
         Prism::Contract::DatagramServices UdpOptions;
-        UdpOptions.Resolve = [Resolver = Request.Network.Resolver](Prism::Network::Target Target)
+        UdpOptions.Resolve = [Resolver = Request.Network.Resolver, OutboundPolicy](Prism::Network::Target Target)
             -> Net::awaitable<std::expected<Net::ip::udp::endpoint, Failure>>
-        { return Assembly::ResolveUdpTarget(Resolver, std::move(Target)); };
+        { return Assembly::ResolveUdpTarget(Resolver, std::move(Target), OutboundPolicy); };
         UdpOptions.IdleTimeout = Request.Network.RelayIdleTimeout;
         UdpOptions.Traffic = Request.Network.Session->Traffic;
 
@@ -358,7 +341,7 @@ namespace Prism::Application::ReloadGenerationPreparation
         }
 
         Provider::BindingServices BindingServices{Request.State->Io.get_executor(), UdpOptions,
-            std::make_shared<Prism::Network::UdpEgress>(Request.Network.Resolver), {}, {}};
+            std::make_shared<Prism::Network::UdpEgress>(Request.Network.Resolver, OutboundPolicy), {}, {}};
         BindingServices.NativeTls = Request.Network.Session->NativeTls;
         if (Request.State->Process)
         {
@@ -378,12 +361,13 @@ namespace Prism::Application::ReloadGenerationPreparation
                 Request.Network.Session->NativeTls, Request.State->DatagramListener->SharedSender()};
         }
         auto StreamEgress = std::make_shared<Prism::Network::DialEgress>(Prism::Network::StreamEgressOptions{
-            Request.State->Io.get_executor(), Request.Network.Resolver, Request.Network.HandshakeTimeout});
+            Request.State->Io.get_executor(), Request.Network.Resolver, Request.Network.HandshakeTimeout,
+            OutboundPolicy, Request.Generation->Configuration().Runtime.EnableIpv6});
         Prism::Contract::StreamServices StreamServices{StreamEgress, Request.Network.Session->Traffic,
             Request.Network.RelayIdleTimeout, 65535U, Request.State->Process->Resources().Bytes};
         BindingServices.Quic.Streams = StreamEgress;
         BindingServices.Quic.Associations =
-            std::make_shared<Prism::Network::AssocFactory>(Request.Network.Resolver);
+            std::make_shared<Prism::Network::AssocFactory>(Request.Network.Resolver, OutboundPolicy);
         BindingServices.Quic.Traffic = Request.Network.Session->Traffic;
         BindingServices.Quic.Trace = Request.Network.Session->ProcessContext;
         BindingServices.Http3 = std::make_shared<Prism::Http3::ServerFactory>();
@@ -450,6 +434,12 @@ namespace Prism::Application::ReloadGenerationPreparation
         if (!State || !Current || !Generation)
         {
             return std::unexpected(Failure{Prism::Fault::Code::Blocked});
+        }
+        if (const auto Supported = ConfigurationStartup::ValidateSupportedServices(Generation->Configuration(),
+                Generation->Builtins());
+            !Supported)
+        {
+            return std::unexpected(FailureForStartup(Supported.error()));
         }
         auto Accounts = MakeCandidateAccounts(Generation, Current->Accounts);
         if (!Accounts)

@@ -162,6 +162,8 @@ namespace Prism::Statistics
         std::uint64_t ActiveTasks{0};
         /** @brief 丢弃或聚合失败的观测数。 */
         std::uint64_t DroppedEvents{0};
+        /** @brief 该工作线程的统计聚合失败次数，独立于入队丢弃。 */
+        std::uint64_t AggregationFailures{0};
         /** @brief 邮箱中的命令数。 */
         std::uint64_t MailboxDepth{0};
         /** @brief 邮箱可容纳的命令数。 */
@@ -186,6 +188,51 @@ namespace Prism::Statistics
         std::uint64_t CommandsExecuted{0};
         /** @brief 执行时失败的命令数。 */
         std::uint64_t CommandsFailed{0};
+        /** @brief 单核 CPU 使用万分比，无连续时间读数时为空。 */
+        std::optional<std::uint64_t> CpuBasisPoints;
+    };
+
+    /** @brief 公开限制的生效层级。 */
+    enum class PolicyOrigin : std::uint8_t
+    {
+        /** @brief 未设置，使用系统默认。 */
+        System,
+        /** @brief 继承组配置。 */
+        Group,
+        /** @brief 账户显式配置，包含显式不限。 */
+        Account,
+    };
+
+    /** @brief 数值上限和决定该值的策略来源。 */
+    struct LimitReading final
+    {
+        /** @brief 生效值，空表示不限。 */
+        std::optional<std::uint64_t> Value;
+        /** @brief 生效层级。 */
+        PolicyOrigin Origin{PolicyOrigin::System};
+    };
+
+    /** @brief 随当前代次发布的账户有效限制。 */
+    struct PolicyReading final
+    {
+        /** @brief 根连接数上限。 */
+        LimitReading Connections;
+        /** @brief 子流数上限。 */
+        LimitReading Streams;
+        /** @brief 周期字节额度。 */
+        LimitReading Traffic;
+        /** @brief 每秒允许上行的字节数。 */
+        LimitReading Upload;
+        /** @brief 每秒允许下行的字节数。 */
+        LimitReading Download;
+        /** @brief 每秒准入次数上限。 */
+        LimitReading Admissions;
+        /** @brief 结算周期名称。 */
+        std::string Cycle;
+        /** @brief 周期相对 UTC 的偏移分钟数。 */
+        std::int32_t OffsetMinutes{0};
+        /** @brief 周期配置的来源。 */
+        PolicyOrigin CycleOrigin{PolicyOrigin::System};
     };
 
     /** @brief 账户运行状态与统计的值快照。 */
@@ -205,6 +252,16 @@ namespace Prism::Statistics
         std::optional<std::string> GroupId{};
         /** @brief 账户准入是否已撤销。 */
         bool Revoked{false};
+        /** @brief 已关联稳定账本的账户键。 */
+        std::optional<std::string> AccountKey;
+        /** @brief 当前子流租约数量。 */
+        std::optional<std::uint64_t> ActiveStreams;
+        /** @brief 最近完整采样期间每秒上行字节数。 */
+        std::optional<std::uint64_t> UploadRate;
+        /** @brief 最近完整采样期间每秒下行字节数。 */
+        std::optional<std::uint64_t> DownloadRate;
+        /** @brief 已发布的生效限制和来源。 */
+        std::optional<PolicyReading> Policy;
     };
 
     /** @brief 会话运行状态与统计的值快照。 */
@@ -240,6 +297,8 @@ namespace Prism::Statistics
         bool Draining{false};
         /** @brief 活动任务数；不可用时为空。 */
         std::optional<std::uint64_t> ActiveTasks{};
+        /** @brief 当前会话是否可列出子流，空表示控制器已不可见。 */
+        std::optional<bool> StreamsAvailable{};
     };
 
     /** @brief 会话中一个流的状态与统计快照。 */

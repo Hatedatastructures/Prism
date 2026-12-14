@@ -22,6 +22,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "Config.hpp"
 
@@ -371,9 +372,10 @@ namespace Prism::Network::Dns
          */
         void CleanupFlight(const FlightPtr& flight)
         {
-            if (flight->Ready() && flight->Waiters() == 0)
+            if (flight->Ready() && flight->Waiters() == 0 && !flight->PendingCleanup())
             {
                 flight->MarkPendingCleanup();
+                PendingCleanup_.push_back(flight);
             }
         }
 
@@ -383,18 +385,20 @@ namespace Prism::Network::Dns
          */
         void FlushCleanup()
         {
-            for (auto it = Flights_.begin(); it != Flights_.end();)
+            for (const auto& Pending : PendingCleanup_)
             {
-                if (it->second->PendingCleanup())
+                if (!Pending || !Pending->PendingCleanup())
                 {
-                    it->second->ClearResult();
-                    it = Flights_.erase(it);
+                    continue;
                 }
-                else
+                if (const auto It = Flights_.find(std::string_view(Pending->Key()));
+                    It != Flights_.end() && It->second == Pending)
                 {
-                    ++it;
+                    It->second->ClearResult();
+                    Flights_.erase(It);
                 }
             }
+            PendingCleanup_.clear();
         }
 
         /**
@@ -414,6 +418,8 @@ namespace Prism::Network::Dns
         CoalescerOptions Options_;
         /** @brief 查询索引；键视图分别指向各 flight 的 Key_。 */
         FlightMap Flights_;
+        /** @brief 待清理的 flight 列表，使 FlushCleanup 为 O(K)。 */
+        std::vector<FlightPtr> PendingCleanup_;
     };
 
 } // namespace Prism::Network::Dns

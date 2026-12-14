@@ -1,6 +1,7 @@
 /** @file Relay.hpp @brief Runtime 与协议共用的有界可靠中继契约。 */
 #pragma once
 
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Infra/Support/FlowSink.hpp>
 #include <Prism/Network/Dialer/Stream.hpp>
@@ -85,6 +86,8 @@ namespace Prism::Network::Relay
         std::optional<std::size_t> ReadLimit{};
         /** @brief 登记和回复前安装协议的出站载体层；空结果表示安装失败。 */
         std::function<SharedIoTransport(SharedIoTransport)> DecorateOutbound;
+        /** @brief 逻辑流写入前的共享预算，成功且为空时允许直接转发。 */
+        Contract::PayloadAccess Budget{};
     };
 
     /** @brief 成功写出字节、首因与每个方向的失败事实；EOF 半关闭不记为业务失败。 */

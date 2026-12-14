@@ -395,6 +395,7 @@ namespace Prism::Recognition::detail
             return false;
         }
         const auto ExtensionsEnd = Offset + ExtensionsLength;
+        std::array<std::uint64_t, 4> SeenBloom{};
         std::array<std::uint16_t, 64> StackSeen{};
         std::size_t StackCount = 0;
         std::vector<std::uint16_t> OverflowSeen;
@@ -412,13 +413,20 @@ namespace Prism::Recognition::detail
             {
                 return false;
             }
-            const auto StackRange = std::span<const std::uint16_t>(StackSeen.data(), StackCount);
-            if (std::find(StackRange.begin(), StackRange.end(), Type) != StackRange.end() ||
-                (!OverflowSeen.empty() &&
-                    std::find(OverflowSeen.begin(), OverflowSeen.end(), Type) != OverflowSeen.end()))
+            const auto Bucket = static_cast<std::size_t>(Type ^ (Type >> 8U)) & 0xFFU;
+            const auto Bit = std::uint64_t{1} << (Bucket & 63U);
+            auto& Word = SeenBloom[Bucket >> 6U];
+            if ((Word & Bit) != 0U)
             {
-                return false;
+                const auto StackRange = std::span<const std::uint16_t>(StackSeen.data(), StackCount);
+                if (std::find(StackRange.begin(), StackRange.end(), Type) != StackRange.end() ||
+                    (!OverflowSeen.empty() &&
+                        std::find(OverflowSeen.begin(), OverflowSeen.end(), Type) != OverflowSeen.end()))
+                {
+                    return false;
+                }
             }
+            Word |= Bit;
             if (StackCount < StackSeen.size())
             {
                 StackSeen[StackCount++] = Type;
@@ -695,6 +703,7 @@ namespace Prism::Recognition
                 return false;
             }
             const auto ExtensionsEnd = Offset + ExtensionsLength;
+            std::array<std::uint64_t, 4> SeenBloom{};
             std::array<std::uint16_t, 64> StackSeen{};
             std::size_t StackCount = 0;
             while (Offset < ExtensionsEnd)
@@ -711,13 +720,20 @@ namespace Prism::Recognition
                 {
                     return false;
                 }
-                for (std::size_t SeenIndex = 0; SeenIndex < StackCount; ++SeenIndex)
+                const auto Bucket = static_cast<std::size_t>(Type ^ (Type >> 8U)) & 0xFFU;
+                const auto Bit = std::uint64_t{1} << (Bucket & 63U);
+                auto& Word = SeenBloom[Bucket >> 6U];
+                if ((Word & Bit) != 0U)
                 {
-                    if (StackSeen[SeenIndex] == Type)
+                    for (std::size_t SeenIndex = 0; SeenIndex < StackCount; ++SeenIndex)
                     {
-                        return false;
+                        if (StackSeen[SeenIndex] == Type)
+                        {
+                            return false;
+                        }
                     }
                 }
+                Word |= Bit;
                 if (StackCount < StackSeen.size())
                 {
                     StackSeen[StackCount++] = Type;

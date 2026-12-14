@@ -14,6 +14,7 @@ import type {
     StreamIdentity,
     TaskIdentity,
     HistoryRequest,
+    HistoryBatchRequest,
     UsageAdjustment,
     SearchResult,
     CursorPage,
@@ -21,7 +22,9 @@ import type {
 } from './DataSource.ts';
 import {
     Bool,
+    Decimal,
     DecodeBootstrap,
+    DecodeMetadata,
     DecodeCommand,
     DecodeOperation,
     DecodePage,
@@ -79,6 +82,8 @@ export class LiveSource implements AdminDataSource {
     #Bootstrap: BootstrapSnapshot | null = null;
     /** @brief 普通读取共用的在途实例快照请求。 */
     #PendingBootstrap: Promise<BootstrapSnapshot> | null = null;
+    /** 同一只读实例正在进行的身份核验。核验完成后立即失效。 */
+    #PendingMetadata: Promise<BootstrapSnapshot> | null = null;
     /** @brief 已发出的实例快照请求序号。 */
     #BootstrapRequestSequence = 0;
     /** @brief 已应用到本地状态的实例快照请求序号。 */
@@ -103,13 +108,17 @@ export class LiveSource implements AdminDataSource {
      * @return 快照的 Promise；读取或解析失败时拒绝。
      */
     public GetBootstrap(Options: BootstrapReadOptions = {}): Promise<BootstrapSnapshot> {
-        if (Options.Fresh) {
-            return this.FetchBootstrap();
+        if (Options.Fresh && this.#Bootstrap) {
+            if (!this.#Bootstrap.ReadOnly) return this.FetchBootstrap();
+            this.#PendingMetadata ??= this.FetchBootstrap().finally(() => {
+                this.#PendingMetadata = null;
+            });
+            return this.#PendingMetadata;
         }
         if (this.#Bootstrap) {
             return Promise.resolve(this.#Bootstrap);
         }
-        if (this.#PendingBootstrap) {
+        if (!Options.Fresh && this.#PendingBootstrap) {
             return this.#PendingBootstrap;
         }
         const Pending = this.FetchBootstrap();
@@ -135,18 +144,40 @@ export class LiveSource implements AdminDataSource {
      */
     private async FetchBootstrap(): Promise<BootstrapSnapshot> {
         const RequestSequence = ++this.#BootstrapRequestSequence;
-        const Response = await this.ReadRaw('/Bootstrap');
-        const Value = DecodeBootstrap(JSON.parse(Response));
-        const Snapshot = {
-            ApiVersion: Value.ApiVersion,
-            InstanceKey: Value.InstanceKey,
-            ProcessId: Value.ProcessId,
-            Incarnation: Value.Incarnation,
-            Capabilities: Value.Capabilities,
-        };
+        const Previous = this.#Bootstrap;
+        if (Previous?.ReadOnly) {
+            const Current = DecodeMetadata((await this.ReadResponse('/Metadata')).Value);
+            if (Current.InstanceKey === Previous.InstanceKey && Current.ProcessId === Previous.ProcessId &&
+                Current.Incarnation === Previous.Incarnation) {
+                return this.ApplyIdentity(Current, '', RequestSequence);
+            }
+        }
+        let Snapshot: BootstrapSnapshot;
+        let CommandToken = '';
+        try {
+            const Value = DecodeBootstrap((await this.ReadResponse('/Bootstrap')).Value);
+            CommandToken = Value.CommandToken;
+            Snapshot = {
+                ApiVersion: Value.ApiVersion,
+                InstanceKey: Value.InstanceKey,
+                ProcessId: Value.ProcessId,
+                Incarnation: Value.Incarnation,
+                Capabilities: Value.Capabilities,
+            };
+        } catch (Failure: unknown) {
+            if (!(Failure instanceof OperationsError && Failure.Status === 403)) {
+                throw Failure;
+            }
+            Snapshot = DecodeMetadata((await this.ReadResponse('/Metadata')).Value);
+        }
+        return this.ApplyIdentity(Snapshot, CommandToken, RequestSequence);
+    }
+
+    /** 保留最新的已核实身份，命令令牌只存放在真实数据源内部。 */
+    private ApplyIdentity(Snapshot: BootstrapSnapshot, CommandToken: string, RequestSequence: number) {
         if (RequestSequence >= this.#AppliedBootstrapSequence) {
             this.#AppliedBootstrapSequence = RequestSequence;
-            this.#Token = Value.CommandToken;
+            this.#Token = CommandToken;
             this.#Bootstrap = Snapshot;
         }
         return RequestSequence < this.#AppliedBootstrapSequence ? (this.#Bootstrap ?? Snapshot) : Snapshot;
@@ -243,10 +274,19 @@ export class LiveSource implements AdminDataSource {
      * @return 操作记录；实例变化、请求或解析失败时拒绝。
      */
     public async GetOperationStatus(Id: string, Scope: OperationScope) {
+        return (await this.ReadOperation(Id, Scope)).Record;
+    }
+
+    /** 核对命令的进程与操作身份，配置校验还需要终态中的字段错误。 */
+    private async ReadOperation(Id: string, Scope: OperationScope) {
         await this.RequireOperationScope(Scope);
-        const Value = JSON.parse(await this.ReadRaw(`/Operations/${encodeURIComponent(Id)}`));
+        const { Value } = await this.ReadResponse(`/Operations/${encodeURIComponent(Id)}`);
         await this.RequireOperationScope(Scope);
-        return DecodeOperation(Value);
+        const Record = DecodeOperation(Value);
+        if (Record.Id !== Id || (Record.ProcessId != null && Record.ProcessId !== Scope.ProcessId)) {
+            throw new OperationsError('操作结果与请求身份不一致', 409);
+        }
+        return { Record, Value };
     }
 
     /**
@@ -327,8 +367,8 @@ export class LiveSource implements AdminDataSource {
      */
     public async GetConfiguration(): Promise<ConfigurationSnapshot> {
         await this.GetBootstrap();
-        const Raw = await this.ReadRaw('/Configuration');
-        this.Unwrap(JSON.parse(Raw));
+        const { Raw, Value } = await this.ReadResponse('/Configuration');
+        this.Unwrap(Value);
         const Parsed = ParseJsonDocument({ Text: Raw, MaxBytes: 4 * 1024 * 1024 });
         const Root = Parsed.Ok && Parsed.Value.Kind === 'object' ? Parsed.Value.Members.get('value') : null;
         if (!Root || Root.Kind !== 'object') {
@@ -351,9 +391,10 @@ export class LiveSource implements AdminDataSource {
     /**
      * @brief 查询指定范围和时间段的历史指标。
      * @param Request 查询范围、时间、指标及最大点数。
+     * @param Signal 取消在途窗口读取的可选信号。
      * @return 解码后的历史快照；能力检查、请求或解析失败时拒绝。
      */
-    public async GetHistory(Request: HistoryRequest) {
+    public async GetHistory(Request: HistoryRequest, Signal?: AbortSignal) {
         await this.Require('history.read');
         const Params = new URLSearchParams({
             scope: Request.Scope,
@@ -363,7 +404,49 @@ export class LiveSource implements AdminDataSource {
             metric: Request.Metric ?? 'traffic',
             max_points: String(Math.min(1200, Request.MaxPoints ?? 1200)),
         });
-        return DecodeHistory(await this.Query(`/History?${Params}`));
+        return DecodeHistory(await this.Query(`/History?${Params}`, Signal));
+    }
+
+    /** 资源按请求顺序配对，同一批共享采样时刻。 */
+    public async GetHistoryBatch(Request: HistoryBatchRequest, Signal?: AbortSignal) {
+        await this.Require('history.batch');
+        if (Request.Keys.length < 1 || Request.Keys.length > 6) throw new Error('单次查询应包含 1 至 6 项资源。');
+        const Params = new URLSearchParams({
+            scope: Request.Scope, from: Request.From, to: Request.To, max_points: String(Request.MaxPoints),
+        });
+        Request.Keys.forEach((Key, Index) => Params.set(`key${Index}`, Key));
+        const Value = RecordValue(await this.Query(`/HistoryBatch?${Params}`, Signal));
+        const Rows = List(Value.items);
+        if (Rows.length !== Request.Keys.length) throw new Error('历史结果数量与所选资源不符。');
+        let BatchGeneration: string | undefined;
+        return Rows.map((Input, Position) => {
+            const Item = RecordValue(Input);
+            const Traffic = DecodeHistory(Item.traffic);
+            const Delay = DecodeHistory(Item.recognition_admission);
+            const ExpectedKey = Request.Keys[Position]!;
+            const RowKey = Item.key == null ? undefined : Text(Item.key);
+            if ([Traffic, Delay].some(Series => Series.From !== Request.From || Series.To !== Request.To) ||
+                Traffic.SampledAt !== Delay.SampledAt) throw new Error('历史窗口与请求不一致。');
+            if ((RowKey !== undefined && RowKey !== ExpectedKey) ||
+                (Traffic.Key !== undefined && Traffic.Key !== ExpectedKey) ||
+                (Delay.Key !== undefined && Delay.Key !== ExpectedKey)) {
+                throw new Error('历史窗口资源标识与请求不一致。');
+            }
+            const RowGeneration = Item.generation == null ? undefined : Decimal(Item.generation);
+            const Generation = RowGeneration ?? Traffic.Generation ?? Delay.Generation;
+            if ((Traffic.Generation !== undefined && Delay.Generation !== undefined &&
+                    Traffic.Generation !== Delay.Generation) ||
+                (RowGeneration !== undefined &&
+                    ((Traffic.Generation !== undefined && Traffic.Generation !== RowGeneration) ||
+                        (Delay.Generation !== undefined && Delay.Generation !== RowGeneration)))) {
+                throw new Error('历史窗口代次不一致。');
+            }
+            if (Generation !== undefined) {
+                if (BatchGeneration === undefined) BatchGeneration = Generation;
+                else if (BatchGeneration !== Generation) throw new Error('历史窗口代次不一致。');
+            }
+            return { Traffic, Delay };
+        });
     }
 
     /**
@@ -432,13 +515,19 @@ export class LiveSource implements AdminDataSource {
      */
     public async AdjustUsage(Adjustment: UsageAdjustment) {
         await this.Require('accounts.usage.adjust');
+        const Start = Date.parse(Adjustment.CycleStart ?? '');
+        if (!Adjustment.Scope || !Adjustment.GenerationId || !Number.isSafeInteger(Start) || Start < 0) {
+            throw new OperationsError('请刷新账户信息，重新确认实例和账本周期。', 409);
+        }
         return this.Command('/UsageAdjustments', {
             account_key: Adjustment.AccountKey,
+            generation: Adjustment.GenerationId,
+            cycle_start: String(Start),
             revision: Adjustment.Revision,
             kind: Adjustment.Kind,
             bytes: Adjustment.Bytes,
             reason: Adjustment.Reason,
-        });
+        }, Adjustment.Scope);
     }
 
     /**
@@ -486,6 +575,12 @@ export class LiveSource implements AdminDataSource {
             undefined,
             Scope,
         );
+    }
+
+    /** 仅允许向已核验的当前进程发送非强制排空。 */
+    public async DrainProcess(Scope: OperationScope) {
+        await this.Require('process.drain');
+        return this.Command('/Drain?force=false', undefined, Scope);
     }
 
     /**
@@ -560,14 +655,33 @@ export class LiveSource implements AdminDataSource {
         if (!BaseGeneration) {
             throw new Error('缺少配置基线，请重新读取配置');
         }
-        const Result = await this.Reload(TextValue, BaseGeneration, 'validate_only');
-        return {
-            Valid: Result.Status === 'completed',
-            Issues: Result.ConfigurationIssues?.map(Issue => `${Issue.Path}: ${Issue.Message}`) ?? [
-                Result.Message,
-            ],
-            CheckedAt: new Date().toISOString(),
-        };
+        return this.CheckDraft(TextValue, BaseGeneration, await this.GetBootstrap());
+    }
+
+    /** 仅轮询已受理的校验请求。遇到未知结果、超时或身份变化时不继续发布。 */
+    private async CheckDraft(TextValue: string, Generation: string, Scope: OperationScope): Promise<ConfigurationValidation> {
+        const Command = await this.Reload(TextValue, Generation, 'validate_only', Scope);
+        const Id = Command.OperationId;
+        const Until = Date.now() + this.#TimeoutMs;
+        let Result = Command;
+        let Interval = 150;
+        while (Id && (Result.Status === 'accepted' || Result.Status === 'running')) {
+            if (Date.now() + Interval > Until) break;
+            await new Promise(Resolve => setTimeout(Resolve, Interval));
+            const { Value } = await this.ReadOperation(Id, Scope);
+            Result = DecodeCommand(Value);
+            Interval = Math.min(1_500, Interval * 2);
+        }
+        const Issues = Result.ConfigurationIssues?.map(Issue => `${Issue.Path} · ${Issue.Message}`) ?? [];
+        if (Result.RestartRequiredFields?.length) {
+            Issues.push(`需重启才能应用的字段 · ${Result.RestartRequiredFields.join('、')}`);
+        }
+        if (Result.Status === 'accepted' || Result.Status === 'running') {
+            Issues.push(`配置校验仍在进行，请在操作中心核对${Id ? '操作 ' + Id : '结果'}。`);
+        } else if (!Issues.length && Result.Status !== 'completed') {
+            Issues.push(Result.Message || Result.Failure || '配置校验未通过。');
+        }
+        return { Valid: Result.Status === 'completed' && Issues.length === 0, Issues, CheckedAt: new Date().toISOString() };
     }
 
     /**
@@ -582,7 +696,8 @@ export class LiveSource implements AdminDataSource {
         if (!BaseGeneration) {
             throw new Error('缺少配置基线，请重新读取配置');
         }
-        return this.Reload(TextValue, BaseGeneration, Persist ? 'apply_and_persist' : 'apply');
+        const Scope = await this.GetBootstrap();
+        return this.Reload(TextValue, BaseGeneration, Persist ? 'apply_and_persist' : 'apply', Scope);
     }
 
     /**
@@ -631,13 +746,16 @@ export class LiveSource implements AdminDataSource {
     private async EditConfiguration(
         Change: Parameters<typeof ChangeConfiguration>[1],
     ): Promise<AdminActionResult> {
+        await this.Require('configuration.reload.validate');
+        await this.Require('configuration.reload.persist');
+        const Scope = await this.GetBootstrap();
         const Configuration = await this.GetConfiguration();
         const Updated = ChangeConfiguration(Configuration.Text, Change);
-        const Validation = await this.ValidateConfiguration(Updated, Configuration.Generation);
+        const Validation = await this.CheckDraft(Updated, Configuration.Generation, Scope);
         if (!Validation.Valid) {
             return { Ok: false, Operation: null, Message: Validation.Issues.join('；'), Status: 'invalid' };
         }
-        return this.ApplyConfiguration(Updated, true, Configuration.Generation);
+        return this.Reload(Updated, Configuration.Generation, 'apply_and_persist', Scope);
     }
 
     /**
@@ -645,16 +763,18 @@ export class LiveSource implements AdminDataSource {
      * @param TextValue 配置正文。
      * @param Generation 配置基线代次。
      * @param Mode 重载操作模式。
+     * @param Scope 提交前必须匹配的当前实例与进程身份。
      * @return 管理操作结果；JSON 无效时拒绝，结果不明时返回 unknown 状态。
      */
-    private async Reload(TextValue: string, Generation: string, Mode: string) {
-        const Parsed = ParseJsonDocument({ Text: TextValue, MaxBytes: 256 * 1024 });
+    private async Reload(TextValue: string, Generation: string, Mode: string, Scope?: OperationScope) {
+        const Parsed = ParseJsonDocument({ Text: TextValue, MaxBytes: 64 * 1024 });
         if (!Parsed.Ok || Parsed.Value.Kind !== 'object') {
             throw new Error('配置 JSON 无效');
         }
         return this.Command(
             '/Reload',
             `{"mode":${JSON.stringify(Mode)},"base_generation":${JSON.stringify(Generation)},"configuration":${Parsed.Value.Raw}}`,
+            Scope,
         );
     }
 
@@ -690,7 +810,7 @@ export class LiveSource implements AdminDataSource {
      */
     private async Query(Path: string, Signal?: AbortSignal): Promise<unknown> {
         await this.GetBootstrap();
-        return this.Unwrap(JSON.parse(await this.ReadRaw(Path, Signal)));
+        return this.Unwrap((await this.ReadResponse(Path, Signal)).Value);
     }
 
     /**
@@ -729,6 +849,9 @@ export class LiveSource implements AdminDataSource {
             throw new WorkerIdentityChangedError();
         }
         const Scope: OperationScope = { ProcessId: Bootstrap.ProcessId, Incarnation: Bootstrap.Incarnation };
+        if (!this.#Token) {
+            throw new OperationsError('当前实例未公开命令令牌，请启用 ExposeBootstrapToken 后再执行管理命令', 403);
+        }
         const RequestId = crypto.randomUUID();
         const Headers: Record<string, string> = {
             Authorization: `Bearer ${this.#Token}`,
@@ -739,14 +862,14 @@ export class LiveSource implements AdminDataSource {
             Headers['Content-Type'] = 'application/json';
         }
         try {
-            const Raw = await this.ReadRaw(Path, undefined, {
+            const { Value } = await this.ReadResponse(Path, undefined, {
                 method: 'POST',
                 headers: Headers,
                 ...(Body === undefined
                     ? {}
                     : { body: typeof Body === 'string' ? Body : JSON.stringify(Body) }),
             });
-            return { ...DecodeCommand(JSON.parse(Raw)), OperationScope: Scope };
+            return { ...DecodeCommand(Value), OperationScope: Scope };
         } catch (Failure: unknown) {
             if (Failure instanceof OperationsError && Failure.Status !== 0) {
                 throw Failure;
@@ -768,9 +891,9 @@ export class LiveSource implements AdminDataSource {
      * @param Path 管理接口路径，不包含 Operations 前缀。
      * @param Signal 可选的外部取消信号。
      * @param Init 可选的请求方法、头和正文。
-     * @return 原始响应文本；请求、状态、长度或 JSON 检查失败时拒绝。
+     * @return 原始响应及解析结果；请求、状态、长度或 JSON 检查失败时拒绝。
      */
-    private async ReadRaw(Path: string, Signal?: AbortSignal, Init: RequestInit = {}): Promise<string> {
+    private async ReadResponse(Path: string, Signal?: AbortSignal, Init: RequestInit = {}) {
         const Controller = new AbortController();
         const Timer = setTimeout(() => Controller.abort(), this.#TimeoutMs);
         const Abort = (): void => Controller.abort();
@@ -800,7 +923,8 @@ export class LiveSource implements AdminDataSource {
             }
             const Value = RecordValue(Parsed);
             if (!Response.ok && !(Init.method === 'POST' && typeof Value.status === 'string')) {
-                if (Response.status === 403) {
+                if (MatchesTerminalResponse(Path, Value, Response.status)) return { Raw, Value };
+                if (Response.status === 403 && Path !== '/Bootstrap') {
                     this.#Bootstrap = null;
                     this.#Token = '';
                 }
@@ -809,7 +933,7 @@ export class LiveSource implements AdminDataSource {
                     Response.status,
                 );
             }
-            return Raw;
+            return { Raw, Value };
         } catch (Failure: unknown) {
             if (Failure instanceof OperationsError) {
                 throw Failure;
@@ -889,4 +1013,15 @@ export class LiveSource implements AdminDataSource {
         }
         return `?${Params}`;
     }
+}
+
+/** 只接收目标操作自身的结构化失败结果。传输错误、未知操作和权限错误仍由请求边界处理。 */
+function MatchesTerminalResponse(Path: string, Value: Record<string, unknown>, Code: number): boolean {
+    const Id = /^\/Operations\/([1-9]\d*)$/.exec(Path)?.[1];
+    if (!Id || Value.operation !== Id || typeof Value.status !== 'string') return false;
+    const Http: Readonly<Record<string, number>> = {
+        rejected: 400, invalid: 400, conflict: 409, blocked: 409, restart_required: 409,
+        failed: 500, unavailable: 503, timed_out: 504,
+    };
+    return Http[Value.status] === Code;
 }

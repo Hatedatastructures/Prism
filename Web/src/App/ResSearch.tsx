@@ -77,14 +77,15 @@ export function ResSearch(Input: Readonly<{ Services: AdminServices }>): ReactNo
         queryKey: ['operations', 'bootstrap-identity', Input.Services.Mode],
         queryFn: () => Input.Services.Data.GetBootstrap({ Fresh: true }),
         retry: false,
-        staleTime: 0,
+        staleTime: 1_000,
         refetchInterval: Input.Services.Mode === 'live' ? 5_000 : false,
         refetchIntervalInBackground: false,
         refetchOnWindowFocus: true,
     });
     const SearchAvailable = Bootstrap.data?.Capabilities.includes('search.read') === true && !Bootstrap.error;
     const Query = useQuery({
-        queryKey: ['operations', 'resource-search', Debounced],
+        queryKey: ['operations', 'resource-search', Bootstrap.data?.InstanceKey,
+            Bootstrap.data?.ProcessId, Bootstrap.data?.Incarnation, Debounced],
         enabled: Open && Debounced.length > 0 && SearchAvailable,
         staleTime: 5_000,
         retry: false,
@@ -135,6 +136,7 @@ export function ResSearch(Input: Readonly<{ Services: AdminServices }>): ReactNo
                 className="prism-search-button size-8 px-0 sm:w-40 sm:justify-start sm:px-2.5"
                 onClick={() => SetDialogOpen(true)}
                 aria-label="搜索或跳转"
+                title="搜索或跳转 (Ctrl + K)"
                 aria-keyshortcuts="Control+K Meta+K">
                 <Search strokeWidth={1.8} aria-hidden="true" />
                 <span className="hidden sm:inline">搜索或跳转</span>
