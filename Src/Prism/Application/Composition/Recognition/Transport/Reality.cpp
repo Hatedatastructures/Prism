@@ -8,16 +8,8 @@
 #include <Prism/Protocols/Common/ExactIo.hpp>
 #include <Prism/Protocols/Reality.hpp>
 
-#include <boost/asio/experimental/awaitable_operators.hpp>
-#include <boost/asio/redirect_error.hpp>
-#include <boost/asio/steady_timer.hpp>
-#include <boost/asio/this_coro.hpp>
-#include <boost/asio/use_awaitable.hpp>
-
 #include <algorithm>
-#include <array>
 #include <charconv>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -25,7 +17,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -98,164 +89,28 @@ namespace Prism::Composition::Recognition
             return std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
         }
 
-        [[nodiscard]] auto PumpFallbackDirection(Prism::SharedIoTransport Source,
-            Prism::SharedIoTransport Sink, std::shared_ptr<std::optional<Prism::Fault::Failure>> FirstError)
-            -> Net::awaitable<void>
+        [[nodiscard]] auto DialFallbackTarget(Prism::Network::DialStreamFn Dial, Prism::Network::Target Target)
+            -> Net::awaitable<std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>>
         {
-            std::array<std::uint8_t, 16384> Buffer{};
-            while (Source && Sink)
-            {
-                const auto Read = co_await Source->ReadSome(
-                    std::as_writable_bytes(std::span<std::uint8_t>(Buffer)));
-                if (Read.Bytes > 0U)
-                {
-                    const auto Written = co_await Prism::Protocol::Common::WriteAllIo(Sink,
-                        std::span<const std::uint8_t>(Buffer.data(), Read.Bytes));
-                    if (Written.Failure.Failed())
-                    {
-                        if (FirstError && !FirstError->has_value())
-                        {
-                            *FirstError = Written.Failure;
-                        }
-                        (void)Source->Cancel();
-                        (void)Sink->Cancel();
-                        co_return;
-                    }
-                }
-                if (Read.Failure.Failed())
-                {
-                    if (Read.Failure.Code == Prism::Fault::Code::Eof)
-                    {
-                        (void)co_await Sink->WriteShutdown();
-                    }
-                    else
-                    {
-                        if (FirstError && !FirstError->has_value())
-                        {
-                            *FirstError = Read.Failure;
-                        }
-                        (void)Source->Cancel();
-                        (void)Sink->Cancel();
-                    }
-                    co_return;
-                }
-            }
-        }
-
-        auto CancelFallbackTransports(const std::weak_ptr<Prism::IoTransport>& WeakIn,
-            const std::weak_ptr<Prism::IoTransport>& WeakOut) noexcept
-            -> void
-        {
-            if (const auto LockedIn = WeakIn.lock())
-            {
-                (void)LockedIn->Cancel();
-            }
-            if (const auto LockedOut = WeakOut.lock())
-            {
-                (void)LockedOut->Cancel();
-            }
-        }
-
-        struct RealityFallbackContext final
-        {
-            Prism::SharedIoTransport Inbound;
-            RealityFallbackOptions Fallback;
-            std::vector<std::uint8_t> ClientHelloRecord;
-            Prism::Fault::Failure Cause{};
-        };
-
-        [[nodiscard]] auto RelayRealityFallback(RealityFallbackContext Context)
-            -> Net::awaitable<Core::TransportAcceptResult>
-        {
-            auto& Inbound = Context.Inbound;
-            const auto& Fallback = Context.Fallback;
-            const auto& ClientHelloRecord = Context.ClientHelloRecord;
-            auto FailureCause = Context.Cause;
-            const auto Target = ParseRealityTarget(Fallback.HandshakeTarget);
-            if (!Target || !Fallback.Dial || ClientHelloRecord.empty())
-            {
-                co_return co_await RejectRealityAccept(std::move(Inbound), FailureCause);
-            }
-
-            const auto Executor = co_await Net::this_coro::executor;
-            const auto Expiry = std::chrono::steady_clock::now() + std::chrono::seconds{15};
-            bool DialTimedOut = false;
-            Net::steady_timer DialDeadline(Executor);
-            DialDeadline.expires_at(Expiry);
-            auto WaitDialDeadline = [&]() -> Net::awaitable<void>
-            {
-                boost::system::error_code Ignored;
-                co_await DialDeadline.async_wait(Net::redirect_error(Net::use_awaitable, Ignored));
-                if (!Ignored)
-                {
-                    DialTimedOut = true;
-                }
-            };
-            using Net::experimental::awaitable_operators::operator||;
-            auto DialOutcome = co_await (Fallback.Dial(*Target) || WaitDialDeadline());
-            DialDeadline.cancel();
-            if (DialTimedOut || DialOutcome.index() != 0U)
-            {
-                co_return co_await RejectRealityAccept(
-                    std::move(Inbound), Prism::Fault::Failure{Prism::Fault::Code::Timeout});
-            }
-            auto& Dialed = std::get<0>(DialOutcome);
+            auto Dialed = co_await Dial(Target);
             if (!Dialed)
             {
-                co_return co_await RejectRealityAccept(std::move(Inbound), Dialed.error());
+                co_return std::unexpected(Dialed.error());
             }
-            auto Outbound = WrapDialedStream(std::move(*Dialed));
-            if (!Outbound)
-            {
-                co_return co_await RejectRealityAccept(
-                    std::move(Inbound), Prism::Fault::Failure{Prism::Fault::Code::GenericError});
-            }
+            co_return WrapDialedStream(std::move(*Dialed));
+        }
 
-            const auto TimedOut = std::make_shared<bool>(false);
-            const auto FirstError = std::make_shared<std::optional<Prism::Fault::Failure>>();
-            Net::steady_timer Deadline(Executor);
-            Deadline.expires_at(Expiry);
-            Deadline.async_wait(
-                [WeakIn = std::weak_ptr<Prism::IoTransport>(Inbound),
-                    WeakOut = std::weak_ptr<Prism::IoTransport>(Outbound),
-                    TimedOut](const boost::system::error_code& Error)
-                {
-                    if (!Error)
-                    {
-                        *TimedOut = true;
-                    }
-                    CancelFallbackTransports(WeakIn, WeakOut);
-                });
-
-            const auto InitialWrite = co_await Prism::Protocol::Common::WriteAllIo(Outbound, ClientHelloRecord);
-            if (InitialWrite.Failure.Failed())
+        [[nodiscard]] auto MakeRealityFallbackDial(const RealityFallbackOptions& Fallback)
+            -> Prism::Reality::FallbackDialFn
+        {
+            const auto Target = ParseRealityTarget(Fallback.HandshakeTarget);
+            if (!Target || !Fallback.Dial)
             {
-                if (*TimedOut)
-                {
-                    FailureCause = Prism::Fault::Failure{Prism::Fault::Code::Timeout};
-                }
-                else
-                {
-                    FailureCause = InitialWrite.Failure;
-                }
+                return {};
             }
-            else
-            {
-                using Net::experimental::awaitable_operators::operator&&;
-                co_await (PumpFallbackDirection(Inbound, Outbound, FirstError) &&
-                    PumpFallbackDirection(Outbound, Inbound, FirstError));
-                if (*TimedOut)
-                {
-                    FailureCause = Prism::Fault::Failure{Prism::Fault::Code::Timeout};
-                }
-                else if (FirstError->has_value())
-                {
-                    FailureCause = **FirstError;
-                }
-            }
-            Deadline.cancel();
-            (void)co_await Detail::RetireTransportInput(std::move(Outbound), FailureCause);
-            co_return co_await RejectRealityAccept(std::move(Inbound), FailureCause);
+            return [Dial = Fallback.Dial, Target = *Target]()
+                       -> Net::awaitable<std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>>
+            { co_return co_await DialFallbackTarget(Dial, Target); };
         }
     } // namespace
 
@@ -313,10 +168,17 @@ namespace Prism::Composition::Recognition
         const auto Verified = Prism::Reality::VerifyPrepared(Prepared);
         if (!Verified)
         {
-            if (Fallback && Fallback->Dial && !Fallback->HandshakeTarget.empty())
+            if (Fallback)
             {
-                co_return co_await RelayRealityFallback(RealityFallbackContext{
-                    std::move(Input.Inbound), *Fallback, Features->RawRecord, Verified.error()});
+                if (auto Dial = MakeRealityFallbackDial(*Fallback))
+                {
+                    Core::TransportAcceptResult Result;
+                    Result.Metadata.Carrier = "reality";
+                    const auto Failure = co_await Prism::Reality::RunFallback(Prism::Reality::FallbackRequest{
+                        std::move(Input.Inbound), std::move(Dial), Features->RawRecord, Verified.error()});
+                    Detail::SetTransportFailure(Result, Failure);
+                    co_return Result;
+                }
             }
             co_return co_await RejectRealityAccept(std::move(Input.Inbound), Verified.error());
         }

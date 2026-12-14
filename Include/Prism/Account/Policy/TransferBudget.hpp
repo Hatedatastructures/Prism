@@ -140,6 +140,13 @@ namespace Prism::Account
         ~XferBudget() override;
 
         /**
+         * @brief 快速检查当前活动策略是否设置了流量额度或速率限制。
+         * @return 存在限额、限速或策略已失效时返回 true；明确无限制时返回 false。
+         */
+        [[nodiscard]] auto IsLimited() const noexcept
+            -> bool override;
+
+        /**
          * @brief 请求一次有效载荷传输的额度。
          * @param Request 按值接收的方向、字节数和包标记；字节数须为 1 字节至 1 MiB，包不超过 65535 字节。
          * @return 等待后返回授权；请求无效、限额、存储或等待失败时返回错误。

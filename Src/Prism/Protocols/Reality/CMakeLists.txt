@@ -16,6 +16,7 @@ set(PrismProtocolRealityPrivateHeaders
 PrismAddStaticTarget(PrismProtocolReality
     SOURCES
         Admission.cpp
+        Fallback.cpp
         Prepare.cpp
     HEADERS ${PrismProtocolRealityHeaders}
     PRIVATE_HEADERS ${PrismProtocolRealityPrivateHeaders}

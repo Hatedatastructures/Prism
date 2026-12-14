@@ -253,7 +253,9 @@ namespace Prism::Socks5
         {
             /** @brief 构造共享全双工状态。 */
             explicit DuplexState(const Net::any_io_executor& Executor)
-                : EgressReady(Executor, 1U), LastActivity(std::chrono::steady_clock::now())
+                : EgressReady{Net::experimental::channel<void(boost::system::error_code)>(Executor, 1U),
+                      Net::experimental::channel<void(boost::system::error_code)>(Executor, 1U)},
+                  LastActivity(std::chrono::steady_clock::now())
             {
             }
 
@@ -261,10 +263,10 @@ namespace Prism::Socks5
             std::optional<Net::ip::udp::endpoint> ClientPeer;
             /** @brief 允许回包的出站目标集合，防止伪造 UDP 注入。 */
             std::vector<Net::ip::udp::endpoint> AllowedTargets;
-            /** @brief 通知出站接收协程 socket 已就绪的通道。 */
-            Net::experimental::channel<void(boost::system::error_code)> EgressReady;
-            /** @brief 出站 socket 协议切换代次。 */
-            std::uint64_t EgressEpoch{0};
+            /** @brief 分别通知 IPv4 与 IPv6 出站接收协程 socket 已就绪的通道。 */
+            std::array<Net::experimental::channel<void(boost::system::error_code)>, 2> EgressReady;
+            /** @brief 各地址族出站 socket 是否已完成首次发送并进入接收就绪态。 */
+            std::array<bool, 2> EgressActive{};
             /** @brief 最近一次收发活动时间，用于空闲超时判定。 */
             std::chrono::steady_clock::time_point LastActivity;
         };
@@ -286,11 +288,12 @@ namespace Prism::Socks5
             -> Net::awaitable<Prism::Fault::Code>;
 
         /**
-         * @brief 持续接收上游 UDP 回包并转发给客户端。
+         * @brief 持续接收指定地址族的上游 UDP 回包并转发给客户端。
          * @param State 借用至全双工循环结束的共享状态。
+         * @param FamilyIndex 出站地址族索引（0 为 IPv4，1 为 IPv6）。
          * @return 等待出站循环结束后返回结果代码。
          */
-        [[nodiscard]] auto RunEgressPump(DuplexState& State)
+        [[nodiscard]] auto RunEgressPump(DuplexState& State, std::size_t FamilyIndex)
             -> Net::awaitable<Prism::Fault::Code>;
 
         /**

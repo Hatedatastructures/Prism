@@ -193,7 +193,8 @@ namespace Prism::Socks5
         : Executor_(std::move(Executor)), Context_(Prism::Executor::IoContextOwner::Find(Executor_)),
           Storage_(Prism::Executor::IoContextOwner::Storage(Executor_)),
           Reclaimer_(Prism::Executor::ExecutorReaper::Create(Executor_)), Operations_(Executor_),
-          Changes_(Executor_, 1), Ingress_(Executor_), Egress_(Executor_), Tcp_(std::move(Tcp))
+          Changes_(Executor_, 1), Ingress_(Executor_), Egress_{Socket(Executor_), Socket(Executor_)},
+          Tcp_(std::move(Tcp))
     {
         if (Tcp_)
         {
@@ -258,12 +259,6 @@ namespace Prism::Socks5
         return AwaitRetirement(false);
     }
 
-    auto UdpRetire::SetEgressProtocol(Net::ip::udp Protocol) noexcept
-        -> void
-    {
-        EgressProtocol_ = Protocol;
-    }
-
     [[nodiscard]] auto UdpRetire::ReadControlEndpoints() const
         -> std::expected<ControlEndpointSnapshot, Failure>
     {
@@ -284,17 +279,6 @@ namespace Prism::Socks5
         if (PeerError)
             return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(PeerError)));
         return ControlEndpointSnapshot{Local, Peer};
-    }
-
-    auto UdpRetire::CloseEgress() noexcept
-        -> Failure
-    {
-        const auto Result = CloseSocket(Egress_);
-        if (!Egress_.is_open())
-            EgressProtocol_.reset();
-        if (Result.Failed())
-            RecordFailure(Result);
-        return Result;
     }
 
     auto UdpRetire::PinOwner(std::shared_ptr<void> OwnerPin, Completion Callback) noexcept
@@ -400,7 +384,8 @@ namespace Prism::Socks5
         Cancellation_.emit(Net::cancellation_type::all);
 
         auto FirstFailure = CloseSocket(Ingress_);
-        PreserveFailure(FirstFailure, CloseSocket(Egress_));
+        PreserveFailure(FirstFailure, CloseSocket(Egress_[0]));
+        PreserveFailure(FirstFailure, CloseSocket(Egress_[1]));
         if (Tcp_)
         {
             const auto Cancel = Tcp_->Cancel();

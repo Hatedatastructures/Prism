@@ -164,6 +164,72 @@ namespace Prism::Mux
     }
 
     template <Prism::Memory::Restrict Memory>
+    auto StreamHandle<Memory>::Shutdown()
+        -> Net::awaitable<ProtocolEc>
+    {
+        auto Self = this->shared_from_this();
+        co_await Net::dispatch(Ex_, Net::use_awaitable);
+        if (FinSent_)
+        {
+            co_return ProtocolEc{};
+        }
+        if (FinWait_)
+        {
+            auto Wait = FinWait_;
+            boost::system::error_code Ignored;
+            co_await Wait->Signal.async_wait(Net::redirect_error(Net::use_awaitable, Ignored));
+            if (Wait->Done)
+            {
+                co_return Wait->Result;
+            }
+            co_return make_error_code(Error::Canceled);
+        }
+        if (!Session_)
+        {
+            co_return make_error_code(Error::BrokenPipe);
+        }
+        auto Session = Session_;
+        auto Wait = std::make_shared<FinWaitState>(Ex_);
+        FinWait_ = Wait;
+        struct InFlightGuard final
+        {
+            StreamHandle<Memory>* Owner;
+            std::shared_ptr<FinWaitState> WaitState;
+            bool Completed{false};
+
+            ~InFlightGuard()
+            {
+                if (Completed)
+                {
+                    return;
+                }
+                WaitState->Result = make_error_code(Error::Canceled);
+                WaitState->Done = true;
+                if (Owner->FinWait_ == WaitState)
+                {
+                    Owner->FinWait_.reset();
+                }
+                (void)WaitState->Signal.cancel();
+            }
+        };
+        InFlightGuard Guard{this, Wait};
+        const auto ErrorValue = co_await Session->SendFin(Id_);
+        Guard.Completed = true;
+        Wait->Result = ErrorValue;
+        Wait->Done = true;
+        if (!ErrorValue)
+        {
+            FinSent_ = true;
+        }
+        if (FinWait_ == Wait)
+        {
+            FinWait_.reset();
+        }
+        (void)Wait->Signal.cancel();
+        co_return ErrorValue;
+    }
+
+    template <Prism::Memory::Restrict Memory>
     auto StreamHandle<Memory>::ReleaseRx(std::size_t Bytes)
         -> void
     {

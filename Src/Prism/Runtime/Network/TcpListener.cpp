@@ -1419,7 +1419,7 @@ namespace Prism::Runtime
         const Net::any_io_executor& TargetExecutor)
         -> Net::awaitable<bool>
     {
-        auto& State = Item.State;
+        auto State = Item.State;
         if (State->Workers && Item.Worker && TargetExecutor == State->Ex)
         {
             if (auto Request = PrepareAndMakeRequest(Item, true))

@@ -687,7 +687,7 @@ namespace Prism::Network::Dns::Detail
                     if (Outcome.index() == 0U)
                     {
                         PrimaryResult = std::move(std::get<0>(Outcome));
-                        if (PrimaryResult.Error.Succeeded() && !PrimaryResult.Response.Ips.Empty() &&
+                        if (PrimaryResult.Error.Succeeded() && Owner.HasAllowedIp(PrimaryResult.Response.Ips) &&
                             !DoneAaaa && !GraceArmed)
                         {
                             GraceArmed = true;
@@ -710,8 +710,8 @@ namespace Prism::Network::Dns::Detail
                     if (Outcome.index() == 0U)
                     {
                         SecondaryResult = std::move(std::get<0>(Outcome));
-                        if (SecondaryResult.Error.Succeeded() && !SecondaryResult.Response.Ips.Empty() &&
-                            !DoneA && !GraceArmed)
+                        if (SecondaryResult.Error.Succeeded() &&
+                            Owner.HasAllowedIp(SecondaryResult.Response.Ips) && !DoneA && !GraceArmed)
                         {
                             GraceArmed = true;
                             TriggerA = true;
@@ -810,6 +810,20 @@ namespace Prism::Network::Dns::Detail
                 return Prism::Fault::Failure{Prism::Fault::Code::Ipv6Disabled, {}};
             }
             return Prism::Fault::Failure{Fallback, {}};
+        }
+
+        template <class AddressRange>
+        [[nodiscard]] auto HasAllowedIp(const AddressRange& Addresses) const noexcept
+            -> bool
+        {
+            for (const auto& Address : Addresses)
+            {
+                if (!Rules_.IsBlacklisted(Address) && !(Config_.DisableIpv6 && Address.is_v6()))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         template <class AddressRange>

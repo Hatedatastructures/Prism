@@ -161,12 +161,14 @@ namespace Prism::Socks5
         -> ReplyResult<Endpoint>
     {
         auto Protocol = Net::ip::udp::v6();
+        std::size_t FamilyIndex = 1U;
         if (Control.Local.address().is_v4())
         {
             Protocol = Net::ip::udp::v4();
+            FamilyIndex = 0U;
         }
         auto& Ingress = Retirement_->Ingress();
-        auto& Egress = Retirement_->Egress();
+        auto& Egress = Retirement_->Egress(FamilyIndex);
         boost::system::error_code ErrorCode;
         Ingress.open(Protocol, ErrorCode);
         if (ErrorCode)
@@ -174,7 +176,6 @@ namespace Prism::Socks5
         Egress.open(Protocol, ErrorCode);
         if (ErrorCode)
             return std::unexpected(SocketFailure(ErrorCode));
-        Retirement_->SetEgressProtocol(Protocol);
         Ingress.bind(Endpoint(Control.Local.address(), 0), ErrorCode);
         if (ErrorCode)
             return std::unexpected(SocketFailure(ErrorCode));

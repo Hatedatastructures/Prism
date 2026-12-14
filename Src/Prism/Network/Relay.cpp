@@ -604,7 +604,7 @@ namespace Prism::Network::Relay
                 {
                     auto Window = Buffer.subspan(Written, Part.Bytes - Written);
                     std::optional<Contract::PayPermit> Permit;
-                    if (*Owner->Input.Budget)
+                    if (Contract::RequiresPermit(Owner->Input.Budget))
                     {
                         Permit = co_await ReserveWrite(*Owner, Direction, Window.size());
                         if (!Permit)

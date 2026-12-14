@@ -474,6 +474,7 @@ namespace Prism::Hysteria2
                 DownPermit.emplace(std::move(*Grant));
             }
             const auto PacketId = Value->NextPacketId++;
+            bool AllSent = true;
             for (std::size_t Index = 0; Index < FragmentCount; ++Index)
             {
                 const auto Offset = Index * *Maximum;
@@ -494,11 +495,18 @@ namespace Prism::Hysteria2
                     State->Owner->RecordAsyncDrop();
                     const auto SendFailure = DatagramSendFailure(SendError);
                     if (IsRecoverableDatagramSend(SendFailure) && !Value->Closing.load(std::memory_order_acquire))
+                    {
+                        AllSent = false;
                         break;
+                    }
                     State->QueueAssociationFailure({AssociationFailureAction::Publish, SendFailure});
                     (void)Value->Stop(State);
                     co_return;
                 }
+            }
+            if (!AllSent)
+            {
+                continue;
             }
             if (DownPermit)
                 DownPermit->Finish(Received.Bytes);

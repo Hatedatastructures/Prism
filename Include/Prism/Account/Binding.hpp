@@ -100,7 +100,7 @@ namespace Prism::Account
     /**
      * @brief 在逻辑传输开始时取得账户共享的有效载荷预算。
      * @param Binding 同步借用的根连接或子流绑定，匿名传输可为空。
-     * @return 无限制时为空指针，需要限制但缺少活动策略或预算时返回错误。
+     * @return 有运行时账本时始终返回共享预算以感知重载策略；无账本且无限制时返回空指针，否则返回错误。
      */
     [[nodiscard]] auto TransferFor(const std::shared_ptr<const AccountBinding>& Binding) noexcept
         -> Contract::PayloadAccess;

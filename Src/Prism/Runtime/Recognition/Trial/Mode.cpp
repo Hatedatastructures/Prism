@@ -273,15 +273,16 @@ namespace Prism::Recognition
 
     TrialMode::TrialState::TrialState(TrialInput Input)
         : Result(std::move(Input.Result)), Inbound(std::move(Input.Inbound)), Buffer(Input.Buffer),
-          Control(std::move(Input.Control)), Plan(Input.Profile), Decision(Input.Profile),
+          Control(std::move(Input.Control)),
+          AsyncFallbackInitialized(!Input.Profile || !Input.Profile->Classifier().IsCompiled()),
+          Plan(Input.Profile), Decision(Input.Profile),
           Cleanup(std::move(Input.Profile), std::move(Input.Trace))
     {
         Deadline = Cleanup.EffectiveDeadline(Control);
-        if (!Input.Profile || !Input.Profile->Classifier().IsCompiled())
+        if (AsyncFallbackInitialized)
         {
             Active = Plan.AllCandidates();
             Required = Plan.MinimumBoundary(Active);
-            AsyncFallbackInitialized = true;
         }
         else
         {

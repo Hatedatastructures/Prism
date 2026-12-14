@@ -311,6 +311,19 @@ namespace Prism::Account
 
     XferBudget::~XferBudget() = default;
 
+    auto XferBudget::IsLimited() const noexcept
+        -> bool
+    {
+        const auto Policy = CurrentPolicy();
+        if (!Policy)
+        {
+            return true;
+        }
+        const auto& Transfer = Policy->Settings().Transfer;
+        return Transfer.TrafficBytes.has_value() || Transfer.UploadBytesPerSecond.has_value() ||
+            Transfer.DownloadBytesPerSecond.has_value();
+    }
+
     auto XferBudget::Acquire(Contract::PayloadRequest Request)
         -> Net::awaitable<std::expected<Permit, Failure>>
     {

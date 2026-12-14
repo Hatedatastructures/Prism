@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <variant>
 
 #include "Address.hpp"
 
@@ -266,20 +267,10 @@ namespace Prism::Socks5
         try
         {
             DuplexState State(Ex_);
-            const auto Outcome = co_await (RunIngressPump(State) || RunEgressPump(State) || WatchIdle(State));
-            Prism::Fault::Code Status = Prism::Fault::Code::Success;
-            if (Outcome.index() == 0U)
-            {
-                Status = std::get<0>(Outcome);
-            }
-            else if (Outcome.index() == 1U)
-            {
-                Status = std::get<1>(Outcome);
-            }
-            else
-            {
-                Status = std::get<2>(Outcome);
-            }
+            const auto Outcome = co_await (RunIngressPump(State) || RunEgressPump(State, 0U) ||
+                RunEgressPump(State, 1U) || WatchIdle(State));
+            const auto Status =
+                std::visit([](const Prism::Fault::Code Value) noexcept { return Value; }, Outcome);
             if (Status == Prism::Fault::Code::Canceled)
             {
                 RequestCancellationRetirement();
@@ -417,20 +408,14 @@ namespace Prism::Socks5
             co_return Target.error().Code;
         }
         boost::system::error_code ErrorCode;
-        auto& Egress = Retirement_->Egress();
-        const auto Protocol = Retirement_->EgressProtocol();
-        bool OpenedFresh = false;
-        if (!Egress.is_open() || !Protocol || *Protocol != Target->protocol())
+        std::size_t FamilyIndex = 0U;
+        if (Target->address().is_v6())
         {
-            if (Egress.is_open())
-            {
-                ++State.EgressEpoch;
-                const auto Close = Retirement_->CloseEgress();
-                if (Close.Failed())
-                {
-                    co_return Close.Code;
-                }
-            }
+            FamilyIndex = 1U;
+        }
+        auto& Egress = Retirement_->Egress(FamilyIndex);
+        if (!Egress.is_open())
+        {
             Egress.open(Target->protocol(), ErrorCode);
             if (!ErrorCode)
             {
@@ -441,9 +426,16 @@ namespace Prism::Socks5
                     &ConnResetBehavior, sizeof(ConnResetBehavior), nullptr, 0, &BytesReturned, nullptr,
                     nullptr);
 #endif
-                Retirement_->SetEgressProtocol(Target->protocol());
-                OpenedFresh = true;
             }
+        }
+        else if (!State.EgressActive[FamilyIndex])
+        {
+#ifdef _WIN32
+            BOOL ConnResetBehavior = FALSE;
+            DWORD BytesReturned = 0;
+            (void)::WSAIoctl(static_cast<SOCKET>(Egress.native_handle()), SIO_UDP_CONNRESET,
+                &ConnResetBehavior, sizeof(ConnResetBehavior), nullptr, 0, &BytesReturned, nullptr, nullptr);
+#endif
         }
         if (ErrorCode)
         {
@@ -480,9 +472,10 @@ namespace Prism::Socks5
         {
             co_return ObserveNativeError(ErrorCode);
         }
-        if (OpenedFresh)
+        if (!State.EgressActive[FamilyIndex])
         {
-            (void)State.EgressReady.try_send(boost::system::error_code{});
+            State.EgressActive[FamilyIndex] = true;
+            (void)State.EgressReady[FamilyIndex].try_send(boost::system::error_code{});
         }
         if (UpPermit)
         {
@@ -498,19 +491,19 @@ namespace Prism::Socks5
         co_return Prism::Fault::Code::Success;
     }
 
-    [[nodiscard]] auto UdpAssoc::RunEgressPump(DuplexState& State)
+    [[nodiscard]] auto UdpAssoc::RunEgressPump(DuplexState& State, const std::size_t FamilyIndex)
         -> Net::awaitable<Prism::Fault::Code>
     {
-        auto Payload = std::make_unique_for_overwrite<std::byte[]>(65535U);
+        std::unique_ptr<std::byte[]> Payload;
         std::vector<std::uint8_t> ReplyWire;
-        auto& Egress = Retirement_->Egress();
+        auto& Egress = Retirement_->Egress(FamilyIndex);
         auto& Ingress = Retirement_->Ingress();
         while (!Retirement_->IsCloseRequested())
         {
-            if (!Egress.is_open())
+            if (!State.EgressActive[FamilyIndex] || !Egress.is_open())
             {
                 boost::system::error_code ReadyError;
-                co_await State.EgressReady.async_receive(
+                co_await State.EgressReady[FamilyIndex].async_receive(
                     Net::redirect_error(Net::use_awaitable, ReadyError));
                 if (ReadyError || Retirement_->IsCloseRequested())
                 {
@@ -518,15 +511,14 @@ namespace Prism::Socks5
                 }
                 continue;
             }
-            const auto Epoch = State.EgressEpoch;
+            if (!Payload)
+            {
+                Payload = std::make_unique_for_overwrite<std::byte[]>(65535U);
+            }
             Net::ip::udp::endpoint Source;
             boost::system::error_code ErrorCode;
             const auto Size = co_await Egress.async_receive_from(Net::buffer(Payload.get(), 65535U),
                 Source, Net::redirect_error(Net::use_awaitable, ErrorCode));
-            if (Epoch != State.EgressEpoch)
-            {
-                continue;
-            }
             if (ErrorCode)
             {
                 co_return ObserveNativeError(ErrorCode);

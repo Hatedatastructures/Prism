@@ -127,6 +127,16 @@ namespace Prism::Contract
         virtual ~PayloadBudget() = default;
 
         /**
+         * @brief 快速检查当前发布的策略是否存在有效载荷限额或速率限制。
+         * @return 存在限额、限速或策略失效时返回 true；当前明确无限制时返回 false。
+         */
+        [[nodiscard]] virtual auto IsLimited() const noexcept
+            -> bool
+        {
+            return true;
+        }
+
+        /**
          * @brief 请求一次 I/O 的有效载荷额度。
          * @param Request 按值接收的字节数、方向和包标记。
          * @return 等待后返回授权；请求无效、不可授权、取消或存储失败时返回错误。
@@ -136,18 +146,18 @@ namespace Prism::Contract
             -> boost::asio::awaitable<std::expected<PayPermit, Fault::Failure>> = 0;
     };
 
-    /** @brief 未设传输限制时成功返回空指针，受限账户缺少账本时返回错误。 */
+    /** @brief 匿名或无预算对象时为空指针；受限账户缺少账本时返回错误。 */
     using PayloadAccess = std::expected<std::shared_ptr<PayloadBudget>, Fault::Failure>;
 
     /**
      * @brief 判断传输前是否需要处理账户授权。
      * @param Access 已解析的账户预算或错误。
-     * @return 有限额或策略异常时返回 true，无限制时返回 false。
+     * @return 策略异常或当前生效策略有限额/限速时返回 true，无限制时返回 false。
      */
     [[nodiscard]] inline auto RequiresPermit(const PayloadAccess& Access) noexcept
         -> bool
     {
-        return !Access || static_cast<bool>(*Access);
+        return !Access || (*Access && (*Access)->IsLimited());
     }
 
     /**

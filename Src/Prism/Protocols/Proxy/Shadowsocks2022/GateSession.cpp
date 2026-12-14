@@ -63,6 +63,8 @@ namespace Prism::Shadowsocks2022
                 Code == Prism::Fault::Code::ConnectionRefused;
         }
 
+        inline constexpr auto TrafficBatchInterval = std::chrono::milliseconds{200};
+
         /**
          * @brief 判断是否应立即刷出当前会话累计的 UDP 流量增量。
          * @param Peer 当前会话状态。
@@ -76,7 +78,6 @@ namespace Prism::Shadowsocks2022
         {
             constexpr std::size_t BatchPacketLimit{32U};
             constexpr std::size_t BatchByteLimit{64U * 1024U};
-            constexpr auto BatchInterval = std::chrono::milliseconds{200};
             const auto PendingBytes = Peer.PendingUploadBytes + Peer.PendingDownloadBytes;
             if (PendingBytes == 0U)
             {
@@ -90,7 +91,7 @@ namespace Prism::Shadowsocks2022
             {
                 return true;
             }
-            return (Now - Peer.LastTrafficFlush) >= BatchInterval;
+            return (Now - Peer.LastTrafficFlush) >= TrafficBatchInterval;
         }
 
         /**
@@ -98,15 +99,20 @@ namespace Prism::Shadowsocks2022
          * @param Settings 当前网关配置与流量汇句柄。
          * @param Peer 当前会话状态。
          * @param Force 是否强制立即刷出。
+         * @return 未达阈值但仍有待刷字节时返回截止时间点；已刷出或为空返回空。
          */
         auto FlushSessionTraffic(const std::shared_ptr<const Prepared>& Settings,
             GateState::Session& Peer, const bool Force) noexcept
-            -> void
+            -> std::optional<GateState::Clock::time_point>
         {
             const auto Now = GateState::Clock::now();
             if (!ShouldFlushSessionTraffic(Peer, Now, Force))
             {
-                return;
+                if ((Peer.PendingUploadBytes + Peer.PendingDownloadBytes) != 0U)
+                {
+                    return Peer.LastTrafficFlush + TrafficBatchInterval;
+                }
+                return std::nullopt;
             }
             const auto Upload = std::exchange(Peer.PendingUploadBytes, 0U);
             const auto Download = std::exchange(Peer.PendingDownloadBytes, 0U);
@@ -115,7 +121,7 @@ namespace Prism::Shadowsocks2022
             Peer.LastTrafficFlush = Now;
             if (!Settings)
             {
-                return;
+                return std::nullopt;
             }
             const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
                 Settings->Input.Generation->Id(), Peer.Lease.AccountId());
@@ -127,6 +133,7 @@ namespace Prism::Shadowsocks2022
             {
                 Observation.Transfer(Download, Prism::Foundation::TrafficObservation::Direction::Download);
             }
+            return std::nullopt;
         }
 
         [[nodiscard]] auto SendDatagram(const GateState& State,
@@ -350,7 +357,13 @@ namespace Prism::Shadowsocks2022
         {
             Peer->PendingUploadBytes += Sent.Bytes;
             ++Peer->PendingTrafficPackets;
-            FlushSessionTraffic(Settings, *Peer, false);
+            if (const auto FlushDue = FlushSessionTraffic(Settings, *Peer, false))
+            {
+                if (!IsStopping(*this, *Peer))
+                {
+                    ArmExpiry(*FlushDue);
+                }
+            }
         }
         if (Sent.Failure.Failed())
         {
@@ -435,7 +448,13 @@ namespace Prism::Shadowsocks2022
             {
                 Peer->PendingUploadBytes += Write.Sent.Bytes;
                 ++Peer->PendingTrafficPackets;
-                FlushSessionTraffic(Settings, *Peer, false);
+                if (const auto FlushDue = FlushSessionTraffic(Settings, *Peer, false))
+                {
+                    if (!IsStopping(*State, *Peer))
+                    {
+                        State->ArmExpiry(*FlushDue);
+                    }
+                }
             }
             if (Status == Prism::Fault::Code::Success)
             {
@@ -565,7 +584,13 @@ namespace Prism::Shadowsocks2022
                 {
                     Peer->PendingDownloadBytes += Bytes;
                     ++Peer->PendingTrafficPackets;
-                    FlushSessionTraffic(Settings, *Peer, false);
+                    if (const auto FlushDue = FlushSessionTraffic(Settings, *Peer, false))
+                    {
+                        if (!IsStopping(*State, *Peer))
+                        {
+                            State->ArmExpiry(*FlushDue);
+                        }
+                    }
                 }
                 if (!IsStopping(*State, *Peer))
                 {
@@ -727,6 +752,7 @@ namespace Prism::Shadowsocks2022
     auto GateState::ReapExpired()
         -> void
     {
+        const auto Settings = Value.load();
         const auto Now = Clock::now();
         auto Next = Clock::time_point::max();
         bool Changed = false;
@@ -743,7 +769,13 @@ namespace Prism::Shadowsocks2022
                     StopSession(Relay);
                 }
                 if (!Relay->Stopping)
+                {
+                    if (const auto FlushDue = FlushSessionTraffic(Settings, *Relay, false))
+                    {
+                        Next = std::min(Next, *FlushDue);
+                    }
                     Next = std::min(Next, Relay->IdleDeadline);
+                }
             }
             if (!Entry.Relay && Entry.ReplayUntil <= Now)
             {

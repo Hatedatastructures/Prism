@@ -25,6 +25,10 @@ namespace Prism::Account
         {
             return std::unexpected(Fault::Failure{Fault::Code::Forbidden});
         }
+        if (const auto Budget = Binding->Runtime()->Transfer())
+        {
+            return Budget;
+        }
         const auto& Transfer = Policy->Settings().Transfer;
         const bool Limited = Transfer.TrafficBytes || Transfer.UploadBytesPerSecond ||
             Transfer.DownloadBytesPerSecond;
@@ -32,11 +36,6 @@ namespace Prism::Account
         {
             return {};
         }
-        const auto Budget = Binding->Runtime()->Transfer();
-        if (!Budget)
-        {
-            return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
-        }
-        return Budget;
+        return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
     }
 } // namespace Prism::Account
