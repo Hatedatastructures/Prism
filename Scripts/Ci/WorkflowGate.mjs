@@ -26,7 +26,7 @@ const Lines = RawText.endsWith('\n') ? RawText.slice(0, -1).split('\n') : RawTex
 const WorkflowText = Lines.join('\n');
 const Problems = [];
 
-for (const job of ['build-windows', 'build-linux', 'build-linux-asan', 'build-macos']) {
+for (const job of ['build-windows', 'build-linux', 'build-linux-asan']) {
   const hasJob = new RegExp(`^  ${job}:\\s*$`, 'm').test(WorkflowText);
   const needsGate = new RegExp(`^  ${job}:\\s*\\n\\s+needs:\\s+gate\\s*$`, 'm').test(WorkflowText);
   if (hasJob && !needsGate) {

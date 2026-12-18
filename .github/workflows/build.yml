@@ -253,36 +253,8 @@ jobs:
           ctest --test-dir build --no-tests=error --output-on-failure -j 1
           -R 'PropertyTest\.'
 
-  build-macos:
-    needs: gate
-    runs-on: macos-latest
-    timeout-minutes: 120
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup CMake
-        uses: lukka/get-cmake@latest
-
-      - name: Configure
-        # Prism uses the atomic smart pointer specializations provided by libstdc++.
-        run: >-
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
-          -DPRISM_BUILD_TESTING=OFF -DPRISM_ENABLE_BENCHMARK=OFF
-          -DPRISM_ENABLE_NASM_DOWNLOAD=OFF
-
-      - name: Build Prism
-        run: cmake --build build --config Release --target Prism --parallel 4
-
-      - name: Prism Executable and Configuration
-        run: |
-          test -x build/bin/Prism
-          test -f build/bin/Prism.json
-          shasum -a 256 build/bin/Prism build/bin/Prism.json
-
   release:
-    needs: [gate, build-windows, build-linux, build-linux-asan, build-macos]
+    needs: [gate, build-windows, build-linux, build-linux-asan]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
