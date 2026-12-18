@@ -26,14 +26,6 @@ namespace Prism::Shadowtls::Detail
         PendingOffset_ = 0;
     }
 
-    auto RecordRx::SetProtection(RecProtect&& Protector)
-        -> void
-    {
-        Protector_ = std::move(Protector);
-        PendingPayload_.clear();
-        PendingOffset_ = 0;
-    }
-
     auto RecordRx::Adopt(RecProtect&& Protector, std::vector<std::uint8_t>&& Payload,
         std::optional<Failure>&& Terminal)
         -> void

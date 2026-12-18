@@ -76,8 +76,6 @@ namespace Prism::Http2::Detail
         FlagPriority = 0x20,
         /** @brief 帧是对同类请求的确认。 */
         FlagAck = 0x1,
-        /** @brief SETTINGS 帧确认已收到的设置。 */
-        FlagSettingsAck = 0x1,
     };
 
     /** @brief 保存 HTTP/2 九字节帧头的解析字段。 */
@@ -102,20 +100,6 @@ namespace Prism::Http2::Detail
         std::uint32_t ErrorCode{0};
         /** @brief 随帧发送的调试数据。 */
         std::vector<std::byte> Debug;
-    };
-
-    /** @brief 保存 WINDOW_UPDATE 的窗口增量。 */
-    struct WindowUpdateParams
-    {
-        /** @brief wire 中的 31 位窗口增量。 */
-        std::uint32_t Increment{0};
-    };
-
-    /** @brief 保存 RST_STREAM 的错误码。 */
-    struct RstStreamParams
-    {
-        /** @brief RST_STREAM 错误码。 */
-        std::uint32_t ErrorCode{0};
     };
 
     /// 帧头大小（固定 9 字节）
@@ -221,14 +205,6 @@ namespace Prism::Http2::Detail
      */
     [[nodiscard]] auto DecodeU32(std::span<const std::byte> Input) noexcept
         -> std::uint32_t;
-
-    /**
-     * @brief 构建包含两段载荷的帧。
-     * @param Params 帧类型、标志位、流 ID 与借用的载荷。
-     * @return 完整帧字节；载荷总长度超过 24 位上限时为空。
-     */
-    [[nodiscard]] auto BuildFrame(const FrameParameters& Params)
-        -> std::vector<std::byte>;
 
     /**
      * @brief 将帧追加到拥有型缓冲；超出 wire 长度限制时不修改缓冲。

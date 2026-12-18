@@ -186,16 +186,6 @@ namespace Prism::Tuic
         }
 
         /**
-         * @brief 借用服务端握手保存的消息。
-         * @return 会话内消息引用；连接存活期间有效，后续握手可更新内容。
-         */
-        [[nodiscard]] auto Parsed() const noexcept
-            -> const Message&
-        {
-            return Stream_.Parsed();
-        }
-
-        /**
          * @brief 发送连接级包。
          * @param Request 移交的关联标识、目标和拥有型载荷。
          * @return 等待发送结束；成功返回 None，否则返回协议错误。
@@ -230,7 +220,7 @@ namespace Prism::Tuic
             auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
             auto Awaitable = Owner->Stream_.ReadSome(Buffer);
             Net::co_spawn(Executor(), std::move(Awaitable),
-                Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
+                Prism::Transport::IoCompletion<Conn>{std::move(Owner), std::move(Handler)});
         }
 
         /**
@@ -244,7 +234,7 @@ namespace Prism::Tuic
             auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
             auto Awaitable = Owner->Stream_.WriteSome(Buffer);
             Net::co_spawn(Executor(), std::move(Awaitable),
-                Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
+                Prism::Transport::IoCompletion<Conn>{std::move(Owner), std::move(Handler)});
         }
 
         /**
@@ -327,16 +317,6 @@ namespace Prism::Tuic
             -> Prism::SharedIoTransport
         {
             return Io_.Underlying();
-        }
-
-        /**
-         * @brief 获取会话内存策略的资源指针。
-         * @return 内存策略提供的资源指针。
-         */
-        [[nodiscard]] auto Arena() noexcept
-            -> Prism::Memory::ResourcePointer
-        {
-            return Session_.Arena();
         }
 
     private:

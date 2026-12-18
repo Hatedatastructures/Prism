@@ -7,7 +7,6 @@
 #include <Prism/Infra/Crypto/Base64.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Binding.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/ForwardAction.hpp>
-#include <Prism/Protocols/Proxy/TrustTunnel/Packet.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Types.hpp>
 
 #include <boost/asio/this_coro.hpp>
@@ -178,37 +177,13 @@ namespace Prism::Trusttunnel
     auto BasicAuth(std::string_view Username, std::string_view Password)
         -> std::string
     {
-        const std::string Raw = std::string(Username) + ":" + std::string(Password);
-        std::string Encoded;
-        Encoded.reserve((Raw.size() + 2) / 3 * 4);
-        std::size_t Index = 0;
-        for (; Index + 2 < Raw.size(); Index += 3)
-        {
-            const auto Value = static_cast<std::uint32_t>(static_cast<std::uint8_t>(Raw[Index])) << 16 |
-                static_cast<std::uint32_t>(static_cast<std::uint8_t>(Raw[Index + 1])) << 8 |
-                static_cast<std::uint8_t>(Raw[Index + 2]);
-            Encoded.push_back(base64_table[(Value >> 18) & 0x3F]);
-            Encoded.push_back(base64_table[(Value >> 12) & 0x3F]);
-            Encoded.push_back(base64_table[(Value >> 6) & 0x3F]);
-            Encoded.push_back(base64_table[Value & 0x3F]);
-        }
-        if (Index + 1 == Raw.size())
-        {
-            const auto Value = static_cast<std::uint32_t>(static_cast<std::uint8_t>(Raw[Index])) << 16;
-            Encoded.push_back(base64_table[(Value >> 18) & 0x3F]);
-            Encoded.push_back(base64_table[(Value >> 12) & 0x3F]);
-            Encoded.push_back('=');
-            Encoded.push_back('=');
-        }
-        else if (Index + 2 == Raw.size())
-        {
-            const auto Value = static_cast<std::uint32_t>(static_cast<std::uint8_t>(Raw[Index])) << 16 |
-                static_cast<std::uint32_t>(static_cast<std::uint8_t>(Raw[Index + 1])) << 8;
-            Encoded.push_back(base64_table[(Value >> 18) & 0x3F]);
-            Encoded.push_back(base64_table[(Value >> 12) & 0x3F]);
-            Encoded.push_back(base64_table[(Value >> 6) & 0x3F]);
-            Encoded.push_back('=');
-        }
+        std::string Raw;
+        Raw.reserve(Username.size() + 1U + Password.size());
+        Raw.append(Username);
+        Raw.push_back(':');
+        Raw.append(Password);
+        const auto Encoded = Prism::Crypto::Base64Encode(
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Raw.data()), Raw.size()));
         return std::string(BasicPrefix) + Encoded;
     }
 
@@ -294,48 +269,6 @@ namespace Prism::Trusttunnel
             }
             Admission.Release();
             co_return AcceptedConnection{std::move(Target), std::move(Connection)};
-        }
-        catch (const std::bad_alloc&)
-        {
-            Fatal = std::current_exception();
-        }
-        co_return std::unexpected(
-            co_await Admission.Retire(Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Fatal))));
-    }
-
-    auto AcceptPacket(SharedIoTransport Upstream, ServerConfig Configuration)
-        -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>
-    {
-        auto Accepted = co_await Accept(std::move(Upstream), std::move(Configuration));
-        if (!Accepted)
-        {
-            co_return std::unexpected(Accepted.error());
-        }
-        auto Result = std::move(*Accepted);
-        auto Prepared = co_await Prism::Contract::InboundAdmission::Prepare(
-            std::static_pointer_cast<Prism::IoTransport>(Result.Connection));
-        if (!Prepared)
-        {
-            co_return std::unexpected(Prepared.error());
-        }
-        auto Admission = std::move(*Prepared);
-        std::exception_ptr Fatal;
-        try
-        {
-            auto Created =
-                Dgram::Create(DgramRequest{std::static_pointer_cast<Prism::IoTransport>(Result.Connection)});
-            if (!Created)
-            {
-                co_return std::unexpected(co_await Admission.Retire(Created.error()));
-            }
-            auto Tracked = Admission.Track(std::static_pointer_cast<Prism::IoTransport>(*Created));
-            if (!Tracked)
-            {
-                co_return std::unexpected(co_await Admission.Retire(Tracked.error()));
-            }
-            Result.Connection.reset();
-            Admission.Release();
-            co_return AcceptedDatagram{std::move(Result.Target), SharedDgram(std::move(*Created))};
         }
         catch (const std::bad_alloc&)
         {

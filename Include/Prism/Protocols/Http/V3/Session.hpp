@@ -163,13 +163,6 @@ namespace Prism::Http3
         [[nodiscard]] auto IsOpen() const noexcept
             -> bool;
 
-        /**
-         * @brief 查询帧会话是否打开，与 IsOpen 一致。
-         * @return 已初始化且未关闭时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto Native() const noexcept
-            -> bool;
-
     private:
         /** @brief 拥有的 HTTP/3 帧引擎。 */
         std::unique_ptr<Detail::Session> Engine_;

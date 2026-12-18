@@ -479,8 +479,10 @@ namespace Prism::Testing
     {
         auto Binding = MakeVlessProviderBinding(std::move(Configuration),
             ProtocolIngressResources{{}, UseState, boost::asio::system_executor()});
-        auto Candidate = Prism::Composition::Recognition::CandidateFactory::MakeVless(std::move(Options),
-            std::move(Binding), std::nullopt);
+        Prism::Composition::Recognition::ProviderCandidateInputs Inputs{
+            {.Id = "vless", .Protocol = Prism::Contract::ProtocolType::Vless, .Owner = std::move(Binding)}, {}};
+        auto Candidate =
+            Prism::Composition::Recognition::CandidateFactory::MakeConfiguredProvider(std::move(Options), Inputs);
         if (!Candidate)
             throw std::runtime_error("VLESS recognition owner is closed");
         return std::move(*Candidate);
@@ -516,8 +518,10 @@ namespace Prism::Testing
     {
         auto Binding = MakeTrojanProviderBinding(std::move(Configuration),
             ProtocolIngressResources{{}, UseState, boost::asio::system_executor()});
-        auto Candidate = Prism::Composition::Recognition::CandidateFactory::MakeTrojan(std::move(Options),
-            std::move(Binding), std::nullopt);
+        Prism::Composition::Recognition::ProviderCandidateInputs Inputs{
+            {.Id = "trojan", .Protocol = Prism::Contract::ProtocolType::Trojan, .Owner = std::move(Binding)}, {}};
+        auto Candidate =
+            Prism::Composition::Recognition::CandidateFactory::MakeConfiguredProvider(std::move(Options), Inputs);
         if (!Candidate)
             throw std::runtime_error("Trojan recognition owner is closed");
         return std::move(*Candidate);
@@ -553,8 +557,10 @@ namespace Prism::Testing
     {
         auto Binding = MakeVmessProviderBinding(std::move(Configuration),
             VmessIngressResources{{}, {}, {}, UseState, boost::asio::system_executor()});
-        auto Candidate = Prism::Composition::Recognition::CandidateFactory::MakeVmess(std::move(Options),
-            std::move(Binding), std::nullopt);
+        Prism::Composition::Recognition::ProviderCandidateInputs Inputs{
+            {.Id = "vmess", .Protocol = Prism::Contract::ProtocolType::Vmess, .Owner = std::move(Binding)}, {}};
+        auto Candidate =
+            Prism::Composition::Recognition::CandidateFactory::MakeConfiguredProvider(std::move(Options), Inputs);
         if (!Candidate)
             throw std::runtime_error("VMess recognition owner is closed");
         return std::move(*Candidate);

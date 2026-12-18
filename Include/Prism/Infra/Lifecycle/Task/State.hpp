@@ -367,16 +367,6 @@ namespace Prism::Lifecycle
         }
 
         /**
-         * @brief 查询终态发布次数。
-         * @return 已记录的次数，最多为一；计数可能先于终态可见。
-         */
-        [[nodiscard]] auto CompletionCount() const noexcept
-            -> std::size_t
-        {
-            return CompletionCount_.load(std::memory_order_acquire);
-        }
-
-        /**
          * @brief 获取取消域的共享 owner。
          * @return 取消域，可为空；不延长任务 slot 或取得资源关闭权。
          */
@@ -470,8 +460,6 @@ namespace Prism::Lifecycle
         std::atomic<std::uint64_t> StartedAt_{0};
         /** @brief 记录的逻辑终态时间，单位为 Unix 毫秒。 */
         std::atomic<std::uint64_t> CompletedAt_{0};
-        /** @brief 已发布的逻辑终态次数。 */
-        std::atomic<std::size_t> CompletionCount_{0};
         /** @brief 已发布的逻辑结果类别。 */
         std::atomic<TaskOutcome> Outcome_{TaskOutcome::Pending};
         /** @brief 逻辑终态发布时保存的失败值。 */
@@ -515,16 +503,6 @@ namespace Prism::Lifecycle
             -> bool
         {
             return State_->IsCompleted();
-        }
-
-        /**
-         * @brief 查询任务终态的发布次数。
-         * @return 已记录的次数，最多为一；计数可能先于终态可见。
-         */
-        [[nodiscard]] auto CompletionCount() const noexcept
-            -> std::size_t
-        {
-            return State_->CompletionCount();
         }
 
         /**

@@ -1,16 +1,14 @@
 /** @file Parser.cpp @brief HTTP/1.1 请求解析与 CONNECT 序列化实现。 */
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Protocols/Http/V1/HeaderParse.hpp>
 #include <Prism/Protocols/Http/V1/Parser.hpp>
 
 #include <boost/asio/ip/address_v6.hpp>
 
 #include <array>
-#include <cctype>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <system_error>
 #include <utility>
 
 namespace Prism::Http11
@@ -18,33 +16,11 @@ namespace Prism::Http11
 
     namespace detail
     {
-        auto ToLower(const char Character) noexcept
-            -> char
-        {
-            return static_cast<char>(std::tolower(static_cast<unsigned char>(Character)));
-        }
-
-        auto Iequals(const std::string_view Left, const std::string_view Right) noexcept
-            -> bool
-        {
-            if (Left.size() != Right.size())
-            {
-                return false;
-            }
-            for (std::size_t Index = 0; Index < Left.size(); ++Index)
-            {
-                if (ToLower(Left[Index]) != ToLower(Right[Index]))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
         auto IstartsWith(const std::string_view Value, const std::string_view Prefix) noexcept
             -> bool
         {
-            return Value.size() >= Prefix.size() && Iequals(Value.substr(0, Prefix.size()), Prefix);
+            return Value.size() >= Prefix.size() &&
+                Prism::Text::EqualsInsensitive(Value.substr(0, Prefix.size()), Prefix);
         }
 
         constexpr auto MakeTokenCharTable() noexcept
@@ -84,22 +60,6 @@ namespace Prism::Http11
         {
             const auto Byte = static_cast<unsigned char>(Character);
             return Byte == '\t' || (Byte >= 0x20U && Byte != 0x7fU);
-        }
-
-        auto ParsePort(const std::string_view Text) noexcept
-            -> std::optional<std::uint16_t>
-        {
-            if (Text.empty())
-            {
-                return std::nullopt;
-            }
-            unsigned Value = 0;
-            const auto [Next, Error] = std::from_chars(Text.data(), Text.data() + Text.size(), Value);
-            if (Error != std::errc{} || Next != Text.data() + Text.size() || Value == 0 || Value > 65535U)
-            {
-                return std::nullopt;
-            }
-            return static_cast<std::uint16_t>(Value);
         }
 
         auto ParseAuthority(const std::string_view Authority, const std::uint16_t DefaultPort,
@@ -178,7 +138,7 @@ namespace Prism::Http11
                 {
                     return std::optional<std::uint16_t>{DefaultPort};
                 }
-                return ParsePort(PortText);
+                return Prism::Text::ParsePort(PortText);
             }();
             if (!Port)
             {
@@ -474,42 +434,6 @@ namespace Prism::Http11
         }
         Request.append("\r\n");
         return Request;
-    }
-
-    auto ParseStatusCode(std::string_view Raw)
-        -> int
-    {
-        if (!Raw.starts_with("HTTP/"))
-        {
-            return 0;
-        }
-        const auto LineEnd = Raw.find("\r\n");
-        if (LineEnd == std::string_view::npos)
-        {
-            return 0;
-        }
-        const auto FirstSpace = Raw.find(' ');
-        if (FirstSpace == std::string_view::npos || FirstSpace + 1U >= LineEnd)
-        {
-            return 0;
-        }
-        int Code = 0;
-        std::size_t Digits = 0;
-        for (std::size_t Index = FirstSpace + 1U;
-            Index < LineEnd && std::isdigit(static_cast<unsigned char>(Raw[Index])); ++Index)
-        {
-            ++Digits;
-            if (Digits > 3U)
-            {
-                return 0;
-            }
-            Code = Code * 10 + (Raw[Index] - '0');
-        }
-        if (Digits != 3U || Code < 100 || Code > 999)
-        {
-            return 0;
-        }
-        return Code;
     }
 
 } // namespace Prism::Http11

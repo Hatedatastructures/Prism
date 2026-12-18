@@ -158,14 +158,6 @@ namespace Prism::Runtime
             -> SharedSessionServices;
 
         /**
-         * @brief 设置会话使用的配置代次租约。
-         * @param Value 按值移交的租约。
-         * @return 租约非空且首次设置时为 true，否则为 false。
-         */
-        [[nodiscard]] auto SetGenerationUseLease(Prism::Foundation::GenerationUseLease Value) noexcept
-            -> bool;
-
-        /**
          * @brief 设置未排空析构时负责清理的 owner。
          * @param Value 按值移交的共享关闭资源，可为空。
          */
@@ -288,8 +280,6 @@ namespace Prism::Runtime
         SharedSessionServices Services_;
         /** @brief 会话注册表中的注册凭据。 */
         SessionRegistry::Registration Registration_;
-        /** @brief 会话持有的配置代次使用租约。 */
-        Prism::Foundation::GenerationUseLease GenerationUse_;
         /** @brief 流数据面移交的账户租约。 */
         Prism::Account::AccountLease AccountLease_;
         /** @brief 会话控制与取消入口。 */

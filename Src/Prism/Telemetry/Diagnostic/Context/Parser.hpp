@@ -69,21 +69,6 @@ namespace Prism::Diagnose::Detail
         }
 
         /**
-         * @brief 将上下文和消息拼成人类可读正文。
-         * @param Context 已捕获的前缀和扩展字段。
-         * @param Message 消息正文。
-         * @return 按前缀、字段、正文顺序组合的字符串；不添加时间戳或级别。
-         */
-        [[nodiscard]] static auto RenderHuman(const CapturedContext& Context, const std::string_view Message)
-            -> std::string
-        {
-            std::string Result;
-            Result.reserve(Context.Prefix.View().size() + Message.size() + 32U);
-            AppendHuman(Result, Context, Message);
-            return Result;
-        }
-
-        /**
          * @brief 将一条记录渲染为单行 JSON。
          * @param Record 含时间、序号、级别、提交类型、身份、字段和消息的记录。
          * @return 以换行符结尾的 UTF-8 JSON 文本；顶层 JSON 键使用大驼峰。
@@ -132,21 +117,6 @@ namespace Prism::Diagnose::Detail
             }
             Output.append("}\n");
             return Output;
-        }
-
-        /**
-         * @brief 根据记录的渲染模式选择人类或结构化输出。
-         * @param Record 待渲染的拥有型记录。
-         * @return 格式化后的消息正文。
-         */
-        [[nodiscard]] static auto Render(const SubmissionRecord& Record)
-            -> std::string
-        {
-            if (Record.Context.Mode == RenderMode::Structured)
-            {
-                return RenderStructured(Record);
-            }
-            return RenderHuman(Record.Context, Record.Message);
         }
 
     private:

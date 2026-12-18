@@ -19,6 +19,7 @@ set(PrismConfigurationPrivateHeaders
     "${CMAKE_CURRENT_SOURCE_DIR}/Check/Secrets.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Capability.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Transport.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/AdminAuth.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Rule.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Orchestrator.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Protocol.hpp"

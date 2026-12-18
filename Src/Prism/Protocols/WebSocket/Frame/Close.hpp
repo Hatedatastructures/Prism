@@ -194,16 +194,6 @@ namespace Prism::Ws::Detail
             return Session_.Release();
         }
 
-        /**
-         * @brief 查询连接是否具备已握手的上游。
-         * @return 同时持有上游且握手完成时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsValid() const noexcept
-            -> bool
-        {
-            return Session_.HasUpstream() && Session_.IsHandshaken();
-        }
-
     private:
         /** @brief 借用且不拥有的 WebSocket 会话状态。 */
         Session<Memory>& Session_;

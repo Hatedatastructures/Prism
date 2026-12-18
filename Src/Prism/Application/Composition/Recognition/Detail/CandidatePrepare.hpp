@@ -177,17 +177,6 @@ namespace Prism::Composition::Recognition
             Core::ProbeSnapshot Snapshot{};
         };
 
-        /** @brief 保存 AnyTLS 候选准备所需的密码和预读快照。 */
-        struct AnytlsPrepareRequest
-        {
-            /** @brief 候选标识。 */
-            Core::CandidateId Id{Core::InvalidCandidate};
-            /** @brief 用于候选认证的拥有型密码。 */
-            std::string Password;
-            /** @brief 按值持有的预读快照。 */
-            Core::ProbeSnapshot Snapshot{};
-        };
-
         /**
          * @brief 解析 VLESS 请求并检查候选凭据及 UDP 开关。
          * @param RequestData 按值接收的候选、认证器和快照。
@@ -283,23 +272,6 @@ namespace Prism::Composition::Recognition
          * @note 已解析请求且绑定存在时，结果还持有准备好的入站状态。
          */
         [[nodiscard]] auto PrepareVmess(VmessPrepareRequest RequestData)
-            -> Core::PrepareResult;
-
-        /**
-         * @brief 检查 AnyTLS 首部中的密码摘要。
-         * @param Snapshot 调用期间借用的预读快照。
-         * @param Password 调用期间借用的候选密码。
-         * @return 摘要不足返回 NeedMore，验证失败返回 Rejected，验证成功返回 Authenticated。
-         */
-        [[nodiscard]] auto InspectAnytls(const Core::ProbeSnapshot& Snapshot, std::string_view Password)
-            -> Core::MatchState;
-
-        /**
-         * @brief 使用候选密码准备 AnyTLS 认证结果。
-         * @param RequestData 按值接收的候选、密码和快照。
-         * @return 摘要不足返回带 NeedMore 标志的 NoMatch，验证失败返回 NoMatch，验证成功返回 Accepted。
-         */
-        [[nodiscard]] auto PrepareAnytls(AnytlsPrepareRequest RequestData)
             -> Core::PrepareResult;
 
         /**

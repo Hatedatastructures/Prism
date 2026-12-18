@@ -11,7 +11,6 @@
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
 #include <Prism/Protocols/Proxy/Vless/Packet/LengthFrame.hpp>
-#include <Prism/Protocols/Proxy/Vless/Packet/Packet.hpp>
 #include <Prism/Protocols/Proxy/Vless/Packet/Tunnel.hpp>
 #include <Prism/Protocols/Proxy/Vless/Session.hpp>
 #include <Prism/Protocols/Proxy/Vless/Types.hpp>
@@ -38,15 +37,6 @@ namespace Prism::Vless
         RequestHeader Request;
         /** @brief 共享持有的协议连接。 */
         SharedConn Connection;
-    };
-
-    /** @brief 服务端 UDP 命令接受结果。 */
-    struct AcceptedDatagram final
-    {
-        /** @brief 已解析的 UDP 请求头。 */
-        RequestHeader Request;
-        /** @brief 共享持有的包连接。 */
-        SharedDgram Connection;
     };
 
     /** @brief VLESS 客户端认证配置。 */
@@ -100,15 +90,5 @@ namespace Prism::Vless
      */
     [[nodiscard]] auto Accept(SharedIoTransport Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 接收服务端 UDP 包连接（udp 命令）
-     * @param Upstream 共享持有的上游载体。
-     * @param Config 服务端配置，须保持有效至协程完成。
-     * @return 等待握手结束；成功返回请求与包连接，失败返回完整 Failure。
-     * @note 非 UDP 请求会关闭连接并尝试排空，然后返回错误。
-     */
-    [[nodiscard]] auto AcceptPacket(SharedIoTransport Upstream, const ServerConfig& Config)
-        -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>;
 
 } // namespace Prism::Vless

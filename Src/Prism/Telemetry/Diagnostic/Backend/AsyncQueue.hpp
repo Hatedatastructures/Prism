@@ -13,7 +13,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -21,63 +20,6 @@
 
 namespace Prism::Diagnose::Detail
 {
-    /** @brief 在异步后端无法使用时同步输出经处理的诊断记录。 */
-    class EmergencyWriter final
-    {
-    public:
-        /**
-         * @brief 设置应急输出目标。
-         * @param Destination 写入目标；默认使用标准错误流，传入 nullptr 会使后续写入失败。
-         */
-        explicit EmergencyWriter(std::FILE* Destination = stderr) noexcept : Destination_(Destination)
-        {
-        }
-
-        /**
-         * @brief 对一条记录执行脱敏、限长并同步写入目标文件流。
-         * @param Record 已拥有消息和上下文的记录；单次输出最多 MaxFallbackBytes 字节，包含换行。
-         * @return 完整写入并 flush 成功时返回 true；目标为空、门闩竞争、写入失败或异常时返回 false，
-         *         不等待其他应急写入完成。
-         */
-        auto Write(const SubmissionRecord& Record)
-            -> bool
-        {
-            if (Destination_ == nullptr || Gate_.test_and_set(std::memory_order_acquire))
-            {
-                return false;
-            }
-
-            /** @brief 离开应急写入范围时释放写入门。 */
-            struct GateRelease final
-            {
-                /** @brief 外部拥有的应急写入门。 */
-                std::atomic_flag& Gate;
-
-                /** @brief 释放门闩并允许后续应急写入。 */
-                ~GateRelease()
-                {
-                    Gate.clear(std::memory_order_release);
-                }
-            } Release{Gate_};
-
-            auto Payload = Text::RedactSensitiveText(BuildPayload(Record));
-            auto [Bounded, Unused] = TruncateUtf8(Payload, MaxFallbackBytes - 1U);
-            (void)Unused;
-            Bounded.push_back('\n');
-            return std::fwrite(Bounded.data(), 1U, Bounded.size(), Destination_) == Bounded.size() &&
-                std::fflush(Destination_) == 0;
-        }
-
-        /** @brief 单条应急输出的最大字节数，包含换行。 */
-        static constexpr std::size_t MaxFallbackBytes = 2048U;
-
-    private:
-        /** @brief 防止多个调用同时写入同一文件流。 */
-        std::atomic_flag Gate_ = ATOMIC_FLAG_INIT;
-        /** @brief 非拥有输出指针，生命周期由构造方保证。 */
-        std::FILE* Destination_{nullptr};
-    };
-
     /** @brief 门闩持有期间独占 producer；释放与归还不分配。 */
     class SubmissionGate final
     {
@@ -246,7 +188,6 @@ namespace Prism::Diagnose::Detail
             {
                 if (Acquired.error() == SnapshotAcquireFailure::Capacity)
                     return QueueFailure(State, Request);
-                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
             auto Record = std::move(*Acquired);
@@ -256,13 +197,11 @@ namespace Prism::Diagnose::Detail
             if (Captured.Failed())
             {
                 State.Snapshots_.Recycle(std::move(Record));
-                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Failed, 0U, Captured};
             }
             if (!Request.Context || !Record->Context.Capture(*Request.Context, EpochSettings.Mode))
             {
                 State.Snapshots_.Recycle(std::move(Record));
-                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
             Record->Epoch = Request.Epoch;
@@ -295,7 +234,6 @@ namespace Prism::Diagnose::Detail
             if (Write == UINT64_MAX || Sequence == UINT64_MAX)
             {
                 State.Snapshots_.Recycle(std::move(Record));
-                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
             Record->Sequence = Sequence;
@@ -496,10 +434,6 @@ namespace Prism::Diagnose::Detail
             -> SubmitAck
         {
             State.Dropped_[static_cast<std::size_t>(Request.Level)].fetch_add(1U, std::memory_order_relaxed);
-            if (Request.Kind == SubmissionKind::Audit)
-            {
-                State.TerminalFailures_.fetch_add(1U, std::memory_order_relaxed);
-            }
             return {SubmissionStatus::Dropped, 0U, {Prism::Fault::Code::ResourceUnavailable}};
         }
     };

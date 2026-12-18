@@ -1,4 +1,4 @@
-/** @file Readings.cpp @brief 严格解析控制台历史、公开目录和当前额度参数。 */
+/** @file Readings.cpp @brief 严格解析管理 API 历史、公开目录和当前额度参数。 */
 #include <Prism/Application/Admin/Routes/Admin.hpp>
 #include <Prism/Application/Admin/Routes/RequestParser.hpp>
 #include <Prism/Telemetry/Statistics/Analysis/HistogramSeries.hpp>
@@ -75,7 +75,7 @@ namespace Prism::Operations::RouteDispatch
             return Result;
         }
 
-        /** @brief 校验前端生成的毫秒精度 UTC 时间格式。 */
+        /** @brief 校验管理 API 请求中的毫秒精度 UTC 时间格式。 */
         [[nodiscard]] auto IsUtcTime(const std::string_view Input) noexcept
             -> bool
         {

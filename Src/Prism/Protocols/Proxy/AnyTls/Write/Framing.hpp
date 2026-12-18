@@ -32,51 +32,6 @@ namespace Prism::Anytls::Detail
      */
     class FrameWrite final : public std::enable_shared_from_this<FrameWrite>
     {
-        /** @brief 持有构建帧的字节预约并在结束时归还。 */
-        struct EncodedReservation final
-        {
-            /**
-             * @brief 登记一次构建帧的预算预约。
-             * @param Value 保活到预约结束的写入器。
-             * @param Count 尚未归还的批预算字节数。
-             */
-            EncodedReservation(std::shared_ptr<FrameWrite> Value, const std::size_t Count)
-                : Owner(std::move(Value)), Bytes(Count)
-            {
-            }
-
-            /**
-             * @brief 禁止复制预算预约。
-             * @param 1 被拒绝复制的预约。
-             */
-            EncodedReservation(const EncodedReservation&) = delete;
-
-            /**
-             * @brief 禁止复制赋值预算预约。
-             * @param 1 被拒绝赋值的预约。
-             * @return 声明保留引用返回类型，但删除定义使调用无效。
-             */
-            auto operator=(const EncodedReservation&) -> EncodedReservation& = delete;
-            /** @brief 预约结束前保活的写入器。 */
-            std::shared_ptr<FrameWrite> Owner;
-            /** @brief 尚未由批次接管的预算字节数。 */
-            std::size_t Bytes;
-
-            /** @brief 未移交时把预算归还写入器。 */
-            ~EncodedReservation()
-            {
-                if (Bytes != 0U)
-                    Owner->ReleaseEncodedReservation(Bytes);
-            }
-
-            /** @brief 把预算所有权移交给批次并禁用析构归还。 */
-            auto Transfer() noexcept
-                -> void
-            {
-                Bytes = 0U;
-            }
-        };
-
     public:
         /**
          * @brief 使用下层传输、任务注册表和可选观察者创建写入器。
@@ -128,44 +83,6 @@ namespace Prism::Anytls::Detail
         [[nodiscard]] auto QueueWindow(FrameView Value, bool FlushNow,
             std::shared_ptr<const bool> FinSent = {})
             -> Net::awaitable<WriteResult>;
-
-        /** @brief 同步复制借用帧并等待写入底层。
-         * @param Value 借用的帧；载荷须保持有效且不变至本次调用返回。
-         * @return 写出后返回载荷字节数；超限、容量不足或写入失败时返回失败值。
-         * @note 构建或预约所需内存分配失败可能直接抛出异常。
-         */
-        [[nodiscard]] auto SendView(FrameView Value)
-            -> Net::awaitable<WriteResult>
-        {
-            const auto PayloadBytes = Value.Payload.size();
-            if (PayloadBytes > 65535U)
-                return RejectSend({Prism::Fault::Code::InvalidArgument});
-            const auto Bytes = PayloadBytes + 7U;
-            if (!TryReserve(Bytes))
-                return RejectSend({Prism::Fault::Code::ResourceUnavailable});
-            std::shared_ptr<EncodedReservation> Reservation;
-            try
-            {
-                Reservation = std::make_shared<EncodedReservation>(shared_from_this(), Bytes);
-            }
-            catch (...)
-            {
-                ReleaseEncodedReservation(Bytes);
-                throw;
-            }
-            auto Wire = EncodeView(Value);
-            return SendEncoded(std::move(Wire), PayloadBytes, std::move(Reservation));
-        }
-
-        /** @brief 复制借用帧到批次并请求冲刷。
-         * @param Value 借用的帧；载荷须保持有效且不变至等待结束。
-         * @return 入批成功时返回载荷字节数；失败时返回失败值，不等待物理写出。
-         */
-        [[nodiscard]] auto QueueView(FrameView Value)
-            -> Net::awaitable<WriteResult>
-        {
-            co_return co_await QueueWindow(Value, true);
-        }
 
         /**
          * @brief 等待到达写入执行域时已接纳的字节写出。
@@ -248,17 +165,6 @@ namespace Prism::Anytls::Detail
 
     private:
         /**
-         * @brief 把已构建 wire 入批并等待累计目标写出。
-         * @param Wire 按值移交并在入批后释放的构建字节。
-         * @param PayloadBytes 本次返回的非构建载荷字节数。
-         * @param Reservation 构建期间保活的批预算预约。
-         * @return 目标写出后返回载荷字节数；关闭、已有首因或交付失败返回 failure。
-         */
-        [[nodiscard]] auto SendEncoded(std::vector<std::byte> Wire, std::size_t PayloadBytes,
-            std::shared_ptr<EncodedReservation> Reservation)
-            -> Net::awaitable<WriteResult>;
-
-        /**
          * @brief 只保留首个写入失败。
          * @param Failure 候选 failure。
          */
@@ -333,17 +239,6 @@ namespace Prism::Anytls::Detail
         };
 
         /**
-         * @brief 构造立即返回失败结果的发送协程。
-         * @param Failure 要返回的发送失败。
-         * @return 携带指定 failure 且零载荷字节的结果。
-         */
-        [[nodiscard]] static auto RejectSend(Prism::Fault::Failure Failure)
-            -> Net::awaitable<WriteResult>
-        {
-            co_return WriteResult{.Failure = Failure};
-        }
-
-        /**
          * @brief 分批预算在硬顶内时原子预约字节。
          * @param Bytes 要预约的批预算字节数。
          * @return 预约成功时返回 true，超过剩余硬顶时返回 false 且不占用预算。
@@ -370,26 +265,6 @@ namespace Prism::Anytls::Detail
         {
             if (Bytes != 0U)
                 (void)TotalReserved_.fetch_sub(Bytes, std::memory_order_acq_rel);
-        }
-
-        /**
-         * @brief 归还构建预约并异步唤醒容量等待者。
-         * @param Bytes 要归还的预约字节数。
-         * @details post 失败时阻断任务注册表。
-         */
-        auto ReleaseEncodedReservation(const std::size_t Bytes) noexcept
-            -> void
-        {
-            ReleaseBudget(Bytes);
-            try
-            {
-                auto Owner = shared_from_this();
-                Net::post(Tasks_->Executor(), [Owner] { Owner->NotifyWaiters(); });
-            }
-            catch (...)
-            {
-                Tasks_->Block();
-            }
         }
 
         /** @brief 按累计写出、关闭或失败状态唤醒全部等待者。 */

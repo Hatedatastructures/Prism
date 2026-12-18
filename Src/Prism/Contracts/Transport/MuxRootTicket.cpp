@@ -151,19 +151,6 @@ namespace Prism::Contract
         GenerationUseState_.reset();
     }
 
-    auto MuxRootTicket::AdoptByRootRetirement() noexcept
-        -> bool
-    {
-        if (!Owner_ || Transferred_ || !SessionAttached_ || !ParentStreamLeaseTaken_)
-        {
-            return false;
-        }
-        Transferred_ = true;
-        Owner_.reset();
-        GenerationUseState_.reset();
-        return true;
-    }
-
     MuxRootTicket::MuxRootTicket(std::shared_ptr<MuxRootCreateOwner> Owner,
         std::shared_ptr<Prism::Foundation::GenerationUseState> GenerationUseState) noexcept
         : Owner_(std::move(Owner)), GenerationUseState_(std::move(GenerationUseState))

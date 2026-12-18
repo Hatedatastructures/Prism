@@ -137,20 +137,7 @@ namespace Prism::Recognition
     auto TrialPrepare::RemainingBudget() const
         -> RecognitionBudget
     {
-        auto Result = Profile_->Budget();
-        if (Deadline_ != RecognitionControl::Clock::time_point::max())
-        {
-            const auto Now = RecognitionControl::Clock::now();
-            if (Now >= Deadline_)
-            {
-                Result.Timeout = std::chrono::milliseconds{0};
-            }
-            else
-            {
-                Result.Timeout = std::chrono::duration_cast<std::chrono::milliseconds>(Deadline_ - Now);
-            }
-        }
-        return Result;
+        return detail::RemainingBudget(Profile_->Budget(), Deadline_);
     }
 
     auto TrialPrepare::SetControlTerminal(MixedTrialAttemptResult& Outcome) const

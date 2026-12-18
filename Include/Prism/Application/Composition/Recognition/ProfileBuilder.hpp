@@ -27,22 +27,6 @@ namespace Prism::Composition::Recognition
     {
 
         /**
-         * @brief 规范化协议名称中的 ASCII 字母。
-         * @param Value 调用期间借用的协议名称。
-         * @return 小写名称；输入为空或包含不支持的字符时返回空字符串。
-         */
-        [[nodiscard]] auto NormalizeProtocol(std::string_view Value)
-            -> std::string;
-
-        /**
-         * @brief 规范化载体 scheme 中的 ASCII 字母。
-         * @param Value 调用期间借用的 scheme。
-         * @return 小写名称；输入为空或包含不支持的字符时返回空字符串。
-         */
-        [[nodiscard]] auto NormalizeScheme(std::string_view Value)
-            -> std::string;
-
-        /**
          * @brief 解析受支持的协议名称。
          * @param Value 调用期间借用的协议名称。
          * @return 已识别时返回协议类型，否则返回空值。
@@ -174,15 +158,5 @@ namespace Prism::Composition::Recognition
         [[nodiscard]] static auto Build(const RecognitionDefinition& Definition, CandidateBuilder Factory)
             -> std::expected<ProfileBuildResult, Core::ProfileError>;
     };
-
-    /**
-     * @brief 从候选绑定构造识别配置和接入器查询函数。
-     * @param Bindings 按值接收的候选绑定。
-     * @param Options 按值接收的模式、路由和预算。
-     * @return 成功返回编译结果；候选或配置无效时返回错误。
-     */
-    [[nodiscard]] auto BuildProfile(std::vector<CandidateBinding> Bindings,
-        ProfileBuilderOptions Options = {})
-        -> std::expected<ProfileBuildResult, Core::ProfileError>;
 
 } // namespace Prism::Composition::Recognition

@@ -122,17 +122,6 @@ namespace Prism::Composition::Provider
             -> std::shared_ptr<Prism::Contract::StreamFactory>;
 
         /**
-         * @brief 监听前从唯一 provider material 派生正式 wire factory。
-         * @param Mux 按值接收的 cold RootBind view；WithMux 注册后由共享 binding state 关闭。
-         * @return S5/SS2022 返回共享 material 的 typed stream view；其他协议或注册失败返回空。
-         * @note 这是监听前的冷派生 view；每次调用都可登记一个 factory，共享同一 material，
-         *       不消费 Prepared/lease 的唯一机会。它不查运行期字符串模式、不复制认证/lease，
-         *       也不把空槽当作 fallback；分配异常不在此处转成 typed failure。
-         */
-        [[nodiscard]] auto MuxStream(std::shared_ptr<Prism::Mux::RootBind> Mux) const
-            -> std::shared_ptr<Prism::Contract::StreamFactory>;
-
-        /**
          * @brief 返回 QUIC owner 的 typed view；TCP binding 返回空值。
          * @return shared view 不复制 prepared；后续 Close/Drain 仍归具体 QUIC binding。
          * @note 冷路径查询，不执行网络操作或 half-close。
@@ -209,8 +198,8 @@ namespace Prism::Composition::Provider
         }
 
         /**
-         * @brief 冷路径读取已绑定的 QUIC listener factory，不进入 CID 热路径。
-         * @return 恰有一个时返回绑定，没有时返回空值；多个可用绑定时返回 AmbiguousListener。
+         * @brief 冷路径读取已绑定的 QUIC listener factory 列表，不进入 CID 热路径。
+         * @return 所有可用 QUIC 监听绑定；无可用绑定时返回空列表，参数或配置错误返回失败。
          */
         [[nodiscard]] auto QuicIngressBinding() const
             -> std::expected<std::vector<Prism::Contract::QuicIngressBindingSnapshot::Binding>,

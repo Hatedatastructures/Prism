@@ -51,10 +51,6 @@ namespace Prism::Diagnose::Detail
                 Value_ = Context.Auxiliary_.Get();
                 Value_.Rebind();
             }
-            for (std::size_t Index = 0U; Index < Context.InlineCount_; ++Index)
-            {
-                Value_.Set(Context.Inline_[Index]);
-            }
             return true;
         }
 

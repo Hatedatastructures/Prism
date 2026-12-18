@@ -300,12 +300,6 @@ namespace Prism::Runtime
         return Net::any_io_executor(Scheduler_);
     }
 
-    auto Worker::IsOnExecutor() const noexcept
-        -> bool
-    {
-        return Scheduler_.running_in_this_thread();
-    }
-
     auto Worker::IsRunning() const noexcept
         -> bool
     {
@@ -498,37 +492,6 @@ namespace Prism::Runtime
             return;
         Prism::Memory::ResourceScope Scope(Resources_.MemoryResource);
         ContextOwner_->Io.run();
-    }
-
-    auto Worker::Pump()
-        -> std::size_t
-    {
-        /** @brief 在作用域内统计正在驱动工作线程的调用。 */
-        struct DriverScope final
-        {
-            /**
-             * @brief 增加正在驱动 worker 的调用计数。
-             * @param Count 借用的计数器，须保持有效至守卫析构。
-             */
-            explicit DriverScope(std::atomic<std::size_t>& Count) noexcept : Value(Count)
-            {
-                Value.fetch_add(1, std::memory_order_release);
-            }
-
-            /** @brief 作用域退出时减少驱动调用计数。 */
-            ~DriverScope()
-            {
-                Value.fetch_sub(1, std::memory_order_release);
-            }
-
-            /** @brief 借用的驱动调用计数器。 */
-            std::atomic<std::size_t>& Value;
-        } Driver(DriverCount_);
-
-        if (!IsRunning())
-            return 0;
-        Prism::Memory::ResourceScope Scope(Resources_.MemoryResource);
-        return ContextOwner_->Io.poll();
     }
 
     auto Worker::Stop() noexcept

@@ -86,41 +86,7 @@ namespace Prism::Quic::Detail
         auto Recycle(std::vector<std::byte>&& Datagram) noexcept
             -> void;
 
-        /**
-         * @brief 查询待处理包数量。
-         * @return 当前队列中的包数。
-         */
-        [[nodiscard]] auto PendingCount() const noexcept
-            -> std::size_t
-        {
-            return Datagrams_.size();
-        }
-
-        /**
-         * @brief 查询待处理载荷大小。
-         * @return 当前队列中的载荷字节总数。
-         */
-        [[nodiscard]] auto PendingBytes() const noexcept
-            -> std::size_t
-        {
-            return PendingBytes_;
-        }
-
-        /**
-         * @brief 查询丢弃的包数量。
-         * @return 因预算或分配失败丢弃的累计数量；达到 uint64 上限后保持不变。
-         */
-        [[nodiscard]] auto DroppedCount() const noexcept
-            -> std::uint64_t
-        {
-            return DroppedCount_;
-        }
-
     private:
-        /** @brief 饱和累加一次丢弃计数。 */
-        auto CountDrop() noexcept
-            -> void;
-
         /** @brief 队列使用的容量预算。 */
         Limits Limits_;
         /** @brief 按到达顺序持有待处理包。 */
@@ -129,8 +95,6 @@ namespace Prism::Quic::Detail
         std::vector<std::vector<std::byte>> Recycled_;
         /** @brief 队列内待处理载荷的字节总数。 */
         std::size_t PendingBytes_{0};
-        /** @brief 饱和累计的丢弃包数。 */
-        std::uint64_t DroppedCount_{0};
     };
 } // namespace Prism::Quic::Detail
 

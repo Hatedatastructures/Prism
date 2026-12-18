@@ -149,7 +149,6 @@ namespace Prism::Mux
             {
                 Session->RemoveStream(Id_);
             }
-            NotifyClosed();
         }
 
         /**
@@ -187,7 +186,6 @@ namespace Prism::Mux
             Closed_ = true;
             DropRx();
             Notify_.try_send(boost::system::error_code{});
-            NotifyClosed();
             auto Session = std::move(Session_);
             if (Session)
             {
@@ -266,65 +264,6 @@ namespace Prism::Mux
             -> bool
         {
             return Closed_;
-        }
-
-        /**
-         * @brief 等待流的关闭状态转换。
-         * @param Owner 按值持有流句柄，直到等待回执完成。
-         * @details 对端 FIN 只代表半关闭。
-         * @return 关闭时成功；空句柄、取消或通知失败时返回相应错误。
-         * @note 这是状态转换回执，不替代 RST 写入、TaskRegistry drain 或根任务完成回执。
-         */
-        [[nodiscard]] static auto WaitUntilClosed(std::shared_ptr<StreamHandle<Memory>> Owner)
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-        {
-            if (!Owner)
-            {
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            }
-            co_await Net::this_coro::throw_if_cancelled(false);
-            co_await Net::dispatch(Owner->Ex_, Net::use_awaitable);
-            if (Owner->Closed_)
-            {
-                co_return std::expected<void, Prism::Fault::Failure>{};
-            }
-            const auto Cancellation = co_await Net::this_coro::cancellation_state;
-            if (!!Cancellation.cancelled())
-            {
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
-            }
-            if (!Owner->CloseNotify_)
-            {
-                Owner->CloseNotify_ = std::make_shared<Net::steady_timer>(Owner->Ex_);
-                Owner->CloseNotify_->expires_at((Net::steady_timer::time_point::max)());
-            }
-            const auto Notification = Owner->CloseNotify_;
-            boost::system::error_code Error;
-            co_await Notification->async_wait(Net::redirect_error(Net::use_awaitable, Error));
-            if (Owner->Closed_)
-            {
-                co_return std::expected<void, Prism::Fault::Failure>{};
-            }
-            const auto WaitCancellation = co_await Net::this_coro::cancellation_state;
-            if (!!WaitCancellation.cancelled())
-            {
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
-            }
-            if (Error)
-            {
-                co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
-            }
-            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-        }
-
-        /**
-         * @brief 本端是否已请求 FIN。
-         * @return true 表示 Shutdown 已置位，不保证 FIN 成功写出。
-         */
-        [[nodiscard]] auto IsFinSent() const
-            -> bool
-        {
-            return FinSent_;
         }
 
         /**
@@ -425,17 +364,6 @@ namespace Prism::Mux
             Notify_.try_send(boost::system::error_code{});
             Session_.reset();
             CancelPending_ = false;
-            NotifyClosed();
-        }
-
-        /**
-         * @brief 当前接收队列中尚未被消费的字节数。
-         * @return 未消费的字节数。
-         */
-        [[nodiscard]] auto QueuedRxBytes() const noexcept
-            -> std::size_t
-        {
-            return RxBytes_;
         }
 
         /** @brief 移除流或会话退休时解除反向 owner；由会话流表在所属 executor 调用。 */
@@ -486,16 +414,6 @@ namespace Prism::Mux
         auto ReleaseRx(std::size_t Bytes)
             -> void;
 
-        /** @brief 广播关闭状态给正在等待的接收者。 */
-        auto NotifyClosed()
-            -> void
-        {
-            if (CloseNotify_)
-            {
-                (void)CloseNotify_->cancel();
-            }
-        }
-
         /** @brief 丢弃全部接收队列并归还预算（关流/RST 路径）。 */
         auto DropRx()
             -> void;
@@ -516,8 +434,6 @@ namespace Prism::Mux
         Net::experimental::channel<void(boost::system::error_code)> Notify_;
         /** @brief 读取超时使用的定时器。 */
         Net::steady_timer Timer_;
-        /** @brief 延迟创建的关闭状态广播定时器。 */
-        std::shared_ptr<Net::steady_timer> CloseNotify_;
         /** @brief 读取超时时长。 */
         std::chrono::milliseconds Timeout_{0};
         /** @brief 读取方向是否观察到 EOF。 */

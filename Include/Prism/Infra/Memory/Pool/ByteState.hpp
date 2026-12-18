@@ -225,13 +225,6 @@ namespace Prism::Memory::Detail
             -> void;
 
         /**
-         * @brief 用单次 CAS 更新已分配块的高水位。
-         * @param Current 本次观察到的已分配块数。
-         */
-        auto RecordPeakCapacity(std::size_t Current) noexcept
-            -> void;
-
-        /**
          * @brief 为新块状态递增代次，避免旧 CAS 跨回收和重建命中。
          * @param Observed 原块状态及其代次。
          * @param State 新的块种类及槽位状态。
@@ -403,10 +396,6 @@ namespace Prism::Memory::Detail
         std::atomic<std::size_t> AllocatedBlocks_{0};
         /** @brief 可扫描范围的末端；中间未提交空洞始终保持不可预约状态。 */
         std::atomic<std::size_t> CommittedBlocks_{0};
-        /** @brief 已分配物理块数的近似高水位。 */
-        std::atomic<std::size_t> PeakCommittedBlocks_{0};
-        /** @brief 成功提交存储段的累计次数。 */
-        std::atomic<std::uint64_t> GrowthCount_{0};
         /** @brief 当前被整块或分片占用的物理块数。 */
         alignas(64) std::atomic<std::size_t> ActiveBlocks_{0};
         /** @brief 活动物理块数的近似高水位。 */

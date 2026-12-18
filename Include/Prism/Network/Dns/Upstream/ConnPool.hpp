@@ -45,13 +45,11 @@ namespace Prism::Network::Dns
     class ConnPool
     {
     public:
-        /** @brief 从池中取出的连接及来源标记。 */
+        /** @brief 从池中取出的连接。 */
         struct Lease
         {
             /** @brief 取得的连接；未命中时为空。 */
             std::shared_ptr<Link> Conn;
-            /** @brief 是否从池中取得连接。 */
-            bool FromPool{false};
         };
 
         /**
@@ -84,7 +82,7 @@ namespace Prism::Network::Dns
                 --TotalIdle_;
                 if (std::chrono::steady_clock::now() - EntryValue.Since < Options_.IdleTtl)
                 {
-                    return {std::move(EntryValue.Conn), true};
+                    return {std::move(EntryValue.Conn)};
                 }
                 // 过期时释放本池持有的连接 owner。
             }
@@ -127,16 +125,6 @@ namespace Prism::Network::Dns
             -> std::size_t
         {
             return TotalIdle_;
-        }
-
-        /**
-         * @brief 全池闲置连接总量上限
-         * @return 构造时冻结的 MaxTotal
-         */
-        [[nodiscard]] auto Capacity() const
-            -> std::size_t
-        {
-            return Options_.MaxTotal;
         }
 
         /**

@@ -137,20 +137,6 @@ namespace Prism::Restls
         ToServer,
     };
 
-    /**
-     * @struct Handover
-     * @brief 保存 Restls 握手阶段使用的记录数据。
-     */
-    struct Handover final
-    {
-        /** @brief TLS ServerHello 随机数。 */
-        std::array<std::uint8_t, 32> ServerRandom{};
-        /** @brief 首个客户端加密记录。 */
-        std::vector<std::uint8_t> ClientFinished;
-        /** @brief 首个服务端加密记录。 */
-        std::vector<std::uint8_t> FirstEncrypted;
-    };
-
     /** @brief Restls 服务端握手配置，由冷路径按值拥有。 */
     struct ServerConfig final
     {

@@ -1,5 +1,6 @@
 /** @file QuicConnection.cpp @brief QUIC owner lease 与代次预约实现。 */
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 
 #include <expected>
 #include <memory>
@@ -86,73 +87,11 @@ namespace Prism::Contract
 
     namespace
     {
-        [[nodiscard]] auto FoldAsciiLower(const unsigned char Byte) noexcept
-            -> unsigned char
-        {
-            if (Byte >= 'A' && Byte <= 'Z')
-            {
-                return static_cast<unsigned char>(Byte + ('a' - 'A'));
-            }
-            return Byte;
-        }
-
-        [[nodiscard]] auto StripTrailingDots(std::string_view Value) noexcept
-            -> std::string_view
-        {
-            while (!Value.empty() && Value.back() == '.')
-            {
-                Value.remove_suffix(1);
-            }
-            return Value;
-        }
-
-        [[nodiscard]] auto EqualsIgnoreAsciiCase(const std::string_view Left,
-            const std::string_view Right) noexcept
-            -> bool
-        {
-            if (Left.size() != Right.size())
-            {
-                return false;
-            }
-            for (std::size_t Index = 0; Index < Left.size(); ++Index)
-            {
-                if (FoldAsciiLower(static_cast<unsigned char>(Left[Index])) !=
-                    FoldAsciiLower(static_cast<unsigned char>(Right[Index])))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
         [[nodiscard]] auto MatchesQuicServerName(const std::string_view Host,
             const std::string_view Pattern) noexcept
             -> bool
         {
-            const auto CleanHost = StripTrailingDots(Host);
-            const auto CleanPattern = StripTrailingDots(Pattern);
-            if (CleanHost.empty() || CleanPattern.empty())
-            {
-                return false;
-            }
-            if (EqualsIgnoreAsciiCase(CleanHost, CleanPattern))
-            {
-                return true;
-            }
-            if (CleanPattern.size() > 2U && CleanPattern[0] == '*' && CleanPattern[1] == '.')
-            {
-                const auto Suffix = CleanPattern.substr(1U);
-                if (CleanHost.size() > Suffix.size())
-                {
-                    const auto PrefixLen = CleanHost.size() - Suffix.size();
-                    if (CleanHost.substr(0, PrefixLen).find('.') == std::string_view::npos &&
-                        EqualsIgnoreAsciiCase(CleanHost.substr(PrefixLen), Suffix))
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
+            return Prism::Text::MatchesDomainPattern(Pattern, Host);
         }
 
         [[nodiscard]] auto ContainsAlpn(const std::span<const std::string_view> Offered,

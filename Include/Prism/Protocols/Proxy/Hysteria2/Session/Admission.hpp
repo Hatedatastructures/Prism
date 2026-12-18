@@ -54,25 +54,6 @@ namespace Prism::Hysteria2
     /** @brief QUIC 包对应的子会话。 */
     class DatagramSession;
 
-    /** @brief 连接准入阶段记录的错误分类。 */
-    enum class AdmissionError : std::uint8_t
-    {
-        /** @brief 准入已关闭。 */
-        Closed,
-        /** @brief 认证未通过或仍需认证。 */
-        AuthenticationRequired,
-        /** @brief 请求格式无效。 */
-        InvalidRequest,
-        /** @brief 待处理流或流配额达到限制。 */
-        StreamQuota,
-        /** @brief 待处理包或会话配额达到限制。 */
-        DatagramQuota,
-        /** @brief 准入操作已取消。 */
-        Canceled,
-        /** @brief 所需服务发生失败。 */
-        ServiceFailure,
-    };
-
     /** @brief 向出站服务提交的拨号请求。 */
     struct DialRequest final
     {
@@ -231,9 +212,6 @@ namespace Prism::Hysteria2
         /** @brief 请求在原 executor 上关闭；去重标志置位不代表关闭或排空已完成。 */
         auto Close()
             -> void;
-        /** @brief 收到连接关闭通知时请求准入关闭。 */
-        auto OnClosed()
-            -> void;
         /**
          * @brief 在原执行域关闭并等待流和包子任务。
          * @return 排空结束且资源已归还、无记录失败时成功；否则返回失败或排空错误。
@@ -243,23 +221,11 @@ namespace Prism::Hysteria2
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         /**
-         * @brief 查询当前认证状态。
-         * @return 准入和认证会话均已认证时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto Authenticated() const noexcept
-            -> bool;
-        /**
          * @brief 查询是否已执行准入关闭。
          * @return 已关闭返回 true，否则返回 false。
          */
         [[nodiscard]] auto Closed() const noexcept
             -> bool;
-        /**
-         * @brief 查询最近记录的准入错误。
-         * @return 有记录时返回错误分类，否则返回空值。
-         */
-        [[nodiscard]] auto LastError() const noexcept
-            -> std::optional<AdmissionError>;
 
     private:
         /**
@@ -350,14 +316,6 @@ namespace Prism::Hysteria2
         [[nodiscard]] auto RequestOwnerClose() noexcept
             -> std::expected<void, Prism::Fault::Failure>;
 
-        /**
-         * @brief 将认证错误映射为准入错误。
-         * @param Error 认证错误。
-         * @return 流配额、关闭或无效请求分别映射对应分类，其余映射 AuthenticationRequired。
-         */
-        [[nodiscard]] static auto MapAuthError(AuthError Error) noexcept
-            -> AdmissionError;
-
         /** @brief 串行执行认证、准入和关闭的执行域。 */
         Net::any_io_executor Executor_;
         /** @brief 准入选项及 owner 关闭回调。 */
@@ -392,8 +350,6 @@ namespace Prism::Hysteria2
         std::size_t PendingDatagrams_{0};
         /** @brief 下一个流子任务的本地编号。 */
         std::uint64_t NextChildId_{1};
-        /** @brief 最近一次准入错误分类。 */
-        std::optional<AdmissionError> LastError_;
         /** @brief 保存的首个持久故障。 */
         Prism::Fault::FailState Failure_;
         /** @brief Close 请求的投递去重标志；置位不表示关闭动作已执行。 */

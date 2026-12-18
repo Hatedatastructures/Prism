@@ -12,7 +12,7 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 
 ## 启动路径
 
-进程入口是 `Src/Prism/Application/PrismMain.cpp`。入口从命令行第一个参数取得配置路径；没有参数时，读取可执行文件同目录的 `Prism.json`。入口还设置环境变量密钥解析器和默认 Web 资源目录。
+进程入口是 `Src/Prism/Application/PrismMain.cpp`。入口从命令行第一个参数取得配置路径；没有参数时，读取可执行文件同目录的 `Prism.json`。入口还设置环境变量密钥解析器。
 
 公开的 `App::Start()` 声明位于 `Include/Prism/Application/App.hpp`，实现位于 `Src/Prism/Application/Startup/Start.cpp`。启动流程构造并校验配置代次，准备进程服务、协议 provider 与承载绑定，启动网络入口和 Operations 服务，最后发布 readiness。`StartTxn` 位于 `Src/Prism/Application/Startup/StartTransaction.hpp`，是 Application 的私有启动回滚实现；启动中途失败时由该事务回滚已创建的资源。
 
@@ -40,7 +40,7 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 
 Composition 的 [`ProtocolCatalog`](../Include/Prism/Application/Composition/ProtocolCatalog.hpp) 是内建协议和承载的静态身份及能力目录；启动注册表从该目录派生。目录负责描述和查找，实际准备、绑定与协议行为仍由各自的 provider 和协议模块完成。
 
-运行统计由数据面按数值身份提交，控制线程聚合并维护当前代次有界的资源历史。管理 API 仅查询已归集的窗口。额度执行由传输前的账户授权与实际写入后的结算负责，独立于观察队列。持久化请求交给存储执行域。[管理控制台与统计口径](Tutorial/Operations.md)
+运行统计由数据面按数值身份提交，控制线程聚合并维护当前代次有界的资源历史。管理 API 仅查询已归集的窗口。额度执行由传输前的账户授权与实际写入后的结算负责，独立于观察队列。持久化请求交给存储执行域。[管理 API 与统计口径](Tutorial/Operations.md)
 
 ## 请求与关闭
 

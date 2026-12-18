@@ -11,7 +11,6 @@ set(PrismProtocolRealityPrivateHeaders
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Crypto/SessionId.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Crypto/Tls13.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Session/TlsRecord.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Session/TlsSeal.hpp"
 )
 PrismAddStaticTarget(PrismProtocolReality
     SOURCES

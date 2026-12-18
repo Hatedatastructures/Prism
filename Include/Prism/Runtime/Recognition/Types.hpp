@@ -198,17 +198,6 @@ namespace Prism::Recognition
         }
 
         /**
-         * @brief 与另一个位图求交集
-         * @param Other 右侧位图
-         */
-        auto Intersect(const CandidateBitmap& Other) noexcept
-            -> void
-        {
-            Words[0] &= Other.Words[0];
-            Words[1] &= Other.Words[1];
-        }
-
-        /**
          * @brief 与另一个位图求并集
          * @param Other 右侧位图
          */

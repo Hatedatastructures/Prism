@@ -3,6 +3,7 @@
  * @brief HTTP/1.1 正向代理请求序列化实现。
  */
 
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Protocols/Http/V1/Forward.hpp>
 #include <Prism/Protocols/Http/V1/HeaderParse.hpp>
 #include <Prism/Protocols/Http/V1/Parser.hpp>
@@ -14,33 +15,6 @@ namespace Prism::Http11
 {
     namespace
     {
-        [[nodiscard]] auto Iequals(std::string_view Left, std::string_view Right) noexcept
-            -> bool
-        {
-            if (Left.size() != Right.size())
-            {
-                return false;
-            }
-            for (std::size_t Index = 0; Index < Left.size(); ++Index)
-            {
-                auto A = static_cast<unsigned char>(Left[Index]);
-                auto B = static_cast<unsigned char>(Right[Index]);
-                if (A >= 'A' && A <= 'Z')
-                {
-                    A = static_cast<unsigned char>(A + ('a' - 'A'));
-                }
-                if (B >= 'A' && B <= 'Z')
-                {
-                    B = static_cast<unsigned char>(B + ('a' - 'A'));
-                }
-                if (A != B)
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
         auto AppendField(std::string& Output, std::string_view Name, std::string_view RawValue)
             -> void
         {
@@ -61,8 +35,10 @@ namespace Prism::Http11
         [[nodiscard]] auto IsAlwaysHopByHop(std::string_view Name) noexcept
             -> bool
         {
-            return Iequals(Name, "proxy-authorization") || Iequals(Name, "proxy-connection") ||
-                Iequals(Name, "keep-alive") || Iequals(Name, "te");
+            return Prism::Text::EqualsInsensitive(Name, "proxy-authorization") ||
+                Prism::Text::EqualsInsensitive(Name, "proxy-connection") ||
+                Prism::Text::EqualsInsensitive(Name, "keep-alive") ||
+                Prism::Text::EqualsInsensitive(Name, "te");
         }
     } // namespace
 
@@ -131,7 +107,7 @@ namespace Prism::Http11
         bool UpgradeConnectionWritten = false;
         for (const auto& Field : Request.Headers.Fields)
         {
-            if (Iequals(Field.Name, "connection"))
+            if (Prism::Text::EqualsInsensitive(Field.Name, "connection"))
             {
                 if (UpgradeRequested && !UpgradeConnectionWritten)
                 {
@@ -140,7 +116,7 @@ namespace Prism::Http11
                 }
                 continue;
             }
-            if (Iequals(Field.Name, "host"))
+            if (Prism::Text::EqualsInsensitive(Field.Name, "host"))
             {
                 if (!HostWritten)
                 {
@@ -167,7 +143,7 @@ namespace Prism::Http11
             {
                 continue;
             }
-            if (Iequals(Field.Name, "upgrade"))
+            if (Prism::Text::EqualsInsensitive(Field.Name, "upgrade"))
             {
                 if (UpgradeRequested)
                 {

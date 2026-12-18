@@ -72,28 +72,4 @@ namespace Prism::Http3::Qpack
     [[nodiscard]] auto EncodeLiteral(std::string_view Name, std::string_view Value,
         std::span<std::uint8_t> Output)
         -> std::size_t;
-
-    /** @brief 当前配置下禁用的动态表能力。 */
-    class DynamicTable final
-    {
-    public:
-        /** @brief 当前未启用动态表。 */
-        static constexpr bool Enabled = false;
-
-        /**
-         * @brief 查询动态表插入计数。
-         * @return 动态表未启用，始终返回零。
-         */
-        [[nodiscard]] constexpr auto InsertCount() const noexcept
-            -> std::size_t
-        {
-            return 0;
-        }
-
-        /** @brief 清空动态表；当前未启用动态表，不执行操作。 */
-        constexpr auto Clear() noexcept
-            -> void
-        {
-        }
-    };
 } // namespace Prism::Http3::Qpack

@@ -40,15 +40,6 @@ namespace Prism::Trojan
         SharedConn Connection;
     };
 
-    /** @brief 服务端 UDP_ASSOCIATE 接受结果。 */
-    struct AcceptedDatagram final
-    {
-        /** @brief 已解析的请求。 */
-        RequestHeader Request;
-        /** @brief 包连接的共享 owner。 */
-        SharedDgram Connection;
-    };
-
     /**
      * @struct ClientConfig
      * @brief Trojan 客户端配置
@@ -113,15 +104,5 @@ namespace Prism::Trojan
      */
     [[nodiscard]] auto Accept(SharedIoTransport Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 接收服务端连接并包装包接口。
-     * @param Upstream 按值接收的底层承载共享 owner。
-     * @param Config 服务端配置，须保持有效至协程结束。
-     * @return 等待握手结束；成功返回请求和包连接，失败返回错误。
-     * @details 此函数不单独校验请求命令。
-     */
-    [[nodiscard]] auto AcceptPacket(SharedIoTransport Upstream, const ServerConfig& Config)
-        -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>;
 
 } // namespace Prism::Trojan

@@ -26,7 +26,7 @@
 - `.agents/skills/` 保存技能正文、检查步骤和示例。
 - `.claude/skills/` 保存 Claude Code 入口。技能名和 frontmatter 与对应技能一致，正文链接到该技能。
 
-技能清单、frontmatter、路径引用和退役技能名由 `Scripts/Skills.ps1` 校验。
+技能清单、frontmatter、路径引用和退役技能名由 `Scripts/Docs/AgentSkills.mjs` 校验。
 
 ### 模块所有权
 
@@ -57,15 +57,12 @@
 
 ## 构建
 
-默认生产 target 是 `Prism`，配置源为 `Include/Prism/Application/Configuration/Prism.json`。构建后 CMake 会把配置复制到可执行文件目录；Windows 入口是 `build/src/Prism.exe`，Linux 入口是 `build/src/Prism`。
-
-`PrismWeb` 是独立的 opt-in target，不属于默认 `all`，也不是 `Prism` 的依赖。需要 Web 资源时显式构建 `PrismWeb`，结果及 `catalog.json` 生成在 `build/Web/`；`Operations.WebDirectory` 可覆盖运行目录。
+默认生产 target 是 `Prism`，配置源为 `Include/Prism/Application/Configuration/Prism.json`。构建后 CMake 会把配置复制到可执行文件目录；Windows 入口是 `build/src/Prism.exe`，Linux 入口是 `build/src/Prism`。`Prism` 仅提供代理服务与可选的纯回环 HTTP 管理 API。
 
 构建统一使用全部逻辑核 `-j 32`，不因白天、夜间或其他当前时间条件降低并行度：
 
 ```powershell
 cmake --build build --config Release --target Prism -j 32
-cmake --build build --config Release --target PrismWeb -j 32
 ```
 
 全量功能验收先构建当前测试 target，再运行：
@@ -83,7 +80,7 @@ ctest --test-dir build --output-on-failure -j 32
 
 - `PRISM_ENABLE_COVERAGE=ON`：启用覆盖率插桩
 - `PRISM_ENABLE_ASAN=ON`：启用 AddressSanitizer
-- `PRISM_ENABLE_BENCHMARK=ON`：启用已接入的 benchmark target，默认 OFF
+- `PRISM_ENABLE_BENCHMARK=ON`：启用已接入的 benchmark target，默认 ON（可在配置时传入 `OFF` 关闭）
 - `PRISM_ENABLE_STRESS=ON`：启用已接入的 stress target，默认 OFF
 - `PRISM_ENABLE_INTEROP=ON`：启用外部互操作 runner，默认 OFF
 - `PRISM_DEPS_CACHE=<dir>`：复用已有 `_deps/` 源码缓存
@@ -109,14 +106,10 @@ Prism 功能测试和组件微基准位于 `Test/Prism/`。性能和压力源码
 
 项目提供以下当前检查工具：
 
-- `Scripts/Skills.ps1`：仓库技能清单、frontmatter、过期引用和技能内路径
-- `Scripts/CheckCtr.ps1`、`Scripts/CheckHeads.ps1`：接口/实现/测试布局与头文件唯一归属
-- `Scripts/CheckStyle.mjs`、`Scripts/CheckRules.mjs`：结构、格式、命名、参数和源码约定
-- `Scripts/CheckEdges.mjs`、`Scripts/CheckReach.mjs`：target 边界、源码可达性和源码清单
-- `Scripts/CheckDocs.mjs`、`Scripts/CheckCites.mjs`：文档路径和行号引用；检查 `Docs/` 时加 `--include-docs`
-- `Scripts/CheckDoxy.mjs` 检查 Git 改动中新增或修改的 Doxygen `@details` 是否超长。
-- `Scripts/CheckHooks.mjs` 校验技能声明的代码锚点。每个权威技能至少声明一个锚点，格式见脚本头部。源码重构时同步受影响的锚点。
-- `Scripts/Workflow.ps1`、`Scripts/AuditAsync.sh`：workflow 命令和 detached 协程资源审计
+- 架构与构建门禁（`Scripts/Architecture/`）：`SourceContracts.mjs`、`HeaderOwnership.mjs`、`TargetBoundaries.mjs`、`Reachability.mjs`
+- 语法、规范与协程审计（`Scripts/Quality/`）：`SyntaxStyle.mjs`、`CodeConventions.mjs`、`DoxygenDetails.mjs`、`CoroutineAudit.mjs`
+- 文档与技能校验（`Scripts/Docs/`）：`PathLinks.mjs`、`LineCitations.mjs`（检查 `Docs/` 时加 `--include-docs`）、`AgentSkills.mjs`、`SkillAnchors.mjs`（校验技能代码锚点，源码重构时同步受影响的锚点）
+- CI 工作流校验（`Scripts/Ci/`）：`WorkflowGate.mjs`
 
 需要手工运行 clang-tidy 时使用现有 `.clang-tidy` 或 `.tidy-safe`，并先生成 `compile_commands.json`。不要伪造或省略无法执行的检查结果。
 

@@ -271,21 +271,42 @@ namespace Prism::Application::Configuration
         std::uint32_t Interval{1000};
     };
 
+    /** @brief 管理服务管理员认证与防暴力破解策略配置。 */
+    struct AdminAuthConfig final
+    {
+        /** @brief 规范 scrypt 密码哈希（格式为 scrypt$N$r$p$salt_hex$hash_hex）。 */
+        std::string PasswordHash;
+        /** @brief 通过外部秘密解析器注入的密码或哈希引用名，不得写在 JSON Secrets 中。 */
+        std::string PasswordSecretRef;
+        /** @brief 管理会话空闲过期时长，单位为秒。 */
+        std::uint32_t SessionIdleSeconds{900};
+        /** @brief 管理会话绝对过期时长，单位为秒。 */
+        std::uint32_t SessionMaxSeconds{28800};
+        /** @brief 允许同时存在的最大活跃管理会话数。 */
+        std::uint32_t MaxActiveSessions{8};
+        /** @brief 触发源 IP 封禁的连续认证失败次数。 */
+        std::uint32_t MaxAuthFailures{5};
+        /** @brief 源 IP 基础封禁时长，单位为秒。 */
+        std::uint32_t AuthBanSeconds{60};
+        /** @brief 全局认证失败锁定阈值。 */
+        std::uint32_t GlobalLockThreshold{20};
+        /** @brief 全局认证失败锁定冷却时长，单位为秒。 */
+        std::uint32_t GlobalLockSeconds{300};
+    };
+
     /** @brief 管理服务配置。 */
     struct OperationsConfiguration final
     {
         /** @brief 是否启用管理服务。 */
         bool Enabled{false};
-        /** @brief 管理服务监听地址及端口。 */
+        /** @brief 管理服务监听地址及端口（仅允许回环地址）。 */
         std::string Endpoint{"127.0.0.1:9090"};
         /** @brief 管理服务超时配置，单位为毫秒。 */
         std::uint32_t Timeout{1000};
         /** @brief 管理服务允许的最大并发连接数；0 表示不限。 */
         std::uint32_t MaxConnections{32};
-        /** @brief 是否允许读取 /Operations/Bootstrap 中的命令凭据。 */
-        bool ExposeBootstrapToken{false};
-        /** @brief Web 目录；未指定使用宿主默认值，空字符串禁用，相对路径相对配置文件。 */
-        std::optional<std::string> WebDirectory{};
+        /** @brief 管理员密码认证、会话期限与防攻击策略配置。 */
+        AdminAuthConfig Auth{};
     };
 
     /** @brief 空目录使用配置旁 data/配置名；显式路径按配置目录解析。 */

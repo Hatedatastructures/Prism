@@ -107,22 +107,6 @@ namespace Prism::Shadowsocks2022
             return Ok;
         }
 
-        [[nodiscard]] auto AeadSeal(const AeadInput Input)
-            -> std::vector<std::uint8_t>
-        {
-            std::vector<std::uint8_t> Out;
-            (void)AeadSeal(Input, Out);
-            return Out;
-        }
-
-        [[nodiscard]] auto AeadOpen(const AeadInput Input)
-            -> std::vector<std::uint8_t>
-        {
-            std::vector<std::uint8_t> Out;
-            (void)AeadOpen(Input, Out);
-            return Out;
-        }
-
         [[nodiscard]] auto CryptSeparate(std::span<const std::uint8_t> Key,
             std::span<const std::uint8_t, SeparateHdrLen> Input, bool Encrypt)
             -> std::optional<std::array<std::uint8_t, SeparateHdrLen>>
@@ -194,21 +178,6 @@ namespace Prism::Shadowsocks2022
             if (!AeadSealSpan(AeadInput{Input.key, Input.Nonce, Input.plain}, Input.aad, Output))
             {
                 return {};
-            }
-            return Output;
-        }
-
-        [[nodiscard]] auto UdpOpen(const UdpOpenInput& Input)
-            -> std::optional<std::vector<std::uint8_t>>
-        {
-            if (Input.cipher.size() < AeadTagLen)
-            {
-                return std::nullopt;
-            }
-            std::vector<std::uint8_t> Output(Input.cipher.size() - AeadTagLen);
-            if (!AeadOpenSpan(AeadInput{Input.key, Input.Nonce, Input.cipher}, Input.aad, Output))
-            {
-                return std::nullopt;
             }
             return Output;
         }
@@ -654,46 +623,6 @@ namespace Prism::Shadowsocks2022
         return Output;
     }
 
-    [[nodiscard]] auto ParseVarHeader(std::span<const std::uint8_t> Data, Address& Output,
-        std::span<const std::uint8_t>& Payload)
-        -> Error
-    {
-        if (Data.size() < 2)
-        {
-            return Error::NeedMore;
-        }
-        std::size_t Off = 0;
-        const auto AddressError = ParseAddress(Data, Output, Off);
-        if (AddressError != Error::None)
-        {
-            return AddressError;
-        }
-        if (Data.size() - Off < 2)
-        {
-            return Error::NeedMore;
-        }
-        const auto PaddingLength = static_cast<std::size_t>(Data[Off]) << 8 | Data[Off + 1];
-        Off += 2;
-        if (Data.size() - Off < PaddingLength)
-        {
-            return Error::NeedMore;
-        }
-        Off += PaddingLength;
-        Payload = Data.subspan(Off);
-        return Error::None;
-    }
-
-    [[nodiscard]] auto BuildUdpPacket(const UdpBuildInput& Input)
-        -> std::vector<std::uint8_t>
-    {
-        std::vector<std::uint8_t> Output;
-        if (!BuildUdpPacket(Input, Output))
-        {
-            return {};
-        }
-        return Output;
-    }
-
     [[nodiscard]] auto detail::ParseDecodedUdpPacket(const UdpParseInput& Input, UdpParseState& State)
         -> Error
     {
@@ -722,22 +651,6 @@ namespace Prism::Shadowsocks2022
         if (Input.Timestamp)
             *Input.Timestamp = State.Timestamp;
         return Error::None;
-    }
-
-    [[nodiscard]] auto ParseUdpPacket(const UdpParseInput& Input)
-        -> Error
-    {
-        if (!Input.Target || !Input.Payload)
-            return Error::BadLength;
-        Input.Payload->clear();
-        if (Input.Packet.size() < MinUdpPacketSize || Input.Packet.size() > MaxUdpPacketSize)
-            return Error::BadLength;
-        detail::UdpParseState State;
-        const auto ErrorValue = detail::DecodeSeparateHeaderCached(
-            detail::SeparateHeaderDecodeInput<>{Input.SessionKey, Input.HeaderKey, Input.Packet}, State);
-        if (ErrorValue != Error::None)
-            return ErrorValue;
-        return detail::ParseDecodedUdpPacket(Input, State);
     }
 
 } // namespace Prism::Shadowsocks2022

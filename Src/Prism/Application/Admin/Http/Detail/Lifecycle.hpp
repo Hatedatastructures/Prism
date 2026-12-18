@@ -37,24 +37,8 @@ namespace Prism::Operations::HttpConnection
     [[nodiscard]] inline auto StateFailureFromException(std::exception_ptr Failure) noexcept
         -> Prism::Fault::Failure
     {
-        try
-        {
-            if (Failure)
-                std::rethrow_exception(Failure);
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error& Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
+        return Prism::Fault::FromException(std::move(Failure), Prism::Fault::Code::IoError,
+            Prism::Fault::Code::IoError);
     }
 
     /** @brief 保存单个管理 HTTP 连接的 socket、执行域和关闭状态。 */

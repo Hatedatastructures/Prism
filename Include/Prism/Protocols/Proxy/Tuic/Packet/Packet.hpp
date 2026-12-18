@@ -301,7 +301,7 @@ namespace Prism::Tuic
             auto Owner = std::static_pointer_cast<Dgram>(IoTransport::shared_from_this());
             auto Awaitable = Owner->ReadPartial(Buffer);
             Net::co_spawn(Executor(), std::move(Awaitable),
-                Prism::Protocols::PartialIoCompletion<Dgram>{std::move(Owner), std::move(Handler)});
+                Prism::Transport::IoCompletion<Dgram>{std::move(Owner), std::move(Handler)});
         }
 
         /**
@@ -315,7 +315,7 @@ namespace Prism::Tuic
             auto Owner = std::static_pointer_cast<Dgram>(IoTransport::shared_from_this());
             auto Awaitable = Owner->WritePartial(Buffer);
             Net::co_spawn(Executor(), std::move(Awaitable),
-                Prism::Protocols::PartialIoCompletion<Dgram>{std::move(Owner), std::move(Handler)});
+                Prism::Transport::IoCompletion<Dgram>{std::move(Owner), std::move(Handler)});
         }
 
         /**

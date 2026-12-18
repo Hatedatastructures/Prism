@@ -439,19 +439,6 @@ namespace Prism::Transport::Detail
             return !(*this == Value);
         }
 
-        /**
-         * @brief 交换两个分配器的状态。
-         * @param[in,out] Other 与当前对象交换的分配器。
-         */
-        auto Swap(CompletionAllocator& Other) noexcept
-            -> void
-        {
-            using std::swap;
-            swap(Mode_, Other.Mode_);
-            swap(RecyclingAllocator_, Other.RecyclingAllocator_);
-            Material_.swap(Other.Material_);
-        }
-
     private:
         template <class>
         friend class CompletionAllocator;

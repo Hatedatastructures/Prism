@@ -30,7 +30,9 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <stop_token>
 #include <string>
+#include <type_traits>
 
 namespace Prism::Protocols
 {
@@ -107,6 +109,134 @@ namespace Prism::Protocols
             Prism::Quic::AttachServerConnectionId(Input.Generation, Request.ServerConnectionId);
         return QuicPrep{std::move(Listener), std::move(Request), std::move(Lifetime), std::move(Generation),
             Network.Traffic};
+    }
+
+    /**
+     * @brief 为 QUIC provider binding 准备接入、构建会话并纳入生命周期跟踪。
+     * @tparam SessionType 具体协议 QUIC 会话类型，须提供 Build() 与 (SharedPrepared, QuicPrep) 构造。
+     * @tparam PreparedType 已校验绑定材料类型。
+     * @param PreparedAtomic 原子保存的当前已准备材料指针。
+     * @param Lifetime 所属绑定的生命周期状态。
+     * @param Request 本次 QUIC 接入请求。
+     * @return 成功返回连接租约，否则返回 provider 错误。
+     */
+    template <typename SessionType, typename PreparedType>
+    [[nodiscard]] inline auto CreateQuicBindingSession(
+        const std::atomic<std::shared_ptr<const PreparedType>>& PreparedAtomic,
+        const std::shared_ptr<QuicState>& Lifetime, Prism::Contract::QuicAcceptRequest Request)
+        -> std::expected<Prism::Contract::QuicConnectionLease, Prism::Contract::ProviderFailure>
+    {
+        auto Value = PreparedAtomic.load();
+        if (!Value)
+        {
+            return std::unexpected(Prism::Contract::ProviderFailure{
+                Prism::Contract::ProviderError::DispatchUnavailable, {}, "Quic.Accept"});
+        }
+        auto Prep = PrepareQuicAccept(
+            QuicAcceptPrepContext{Value->Input, Value->Services.Network, Lifetime}, std::move(Request));
+        if (!Prep)
+        {
+            return std::unexpected(Prep.error());
+        }
+        auto Owner = std::make_shared<SessionType>(Value, std::move(*Prep));
+        if constexpr (std::is_void_v<decltype(Owner->Build())>)
+        {
+            Owner->Build();
+        }
+        else
+        {
+            if (const auto Built = Owner->Build(); !Built)
+            {
+                return std::unexpected(Built.error());
+            }
+        }
+        if (!Lifetime->Track(Owner))
+        {
+            return std::unexpected(Prism::Contract::ProviderFailure{
+                Prism::Contract::ProviderError::Cancelled, Value->Input.Instance, "Quic.Accept"});
+        }
+        return Prism::Contract::QuicConnectionLease(std::move(Owner));
+    }
+
+    /**
+     * @brief 读取 QUIC provider binding 当前生效的 ALPN/SNI 路由提示。
+     * @tparam PreparedType 已校验绑定材料类型。
+     * @param PreparedAtomic 原子保存的当前已准备材料指针。
+     * @return 路由提示副本；绑定已释放材料时返回空提示。
+     */
+    template <typename PreparedType>
+    [[nodiscard]] inline auto QuicRouteHintsOf(
+        const std::atomic<std::shared_ptr<const PreparedType>>& PreparedAtomic)
+        -> Prism::Contract::QuicRouteHints
+    {
+        const auto State = PreparedAtomic.load(std::memory_order_acquire);
+        if (!State)
+        {
+            return {};
+        }
+        return Prism::Contract::QuicRouteHints{State->Input.Config.Alpn, State->Input.Config.ServerName,
+            false};
+    }
+
+    /**
+     * @brief 关闭并排空 QUIC provider binding，并在完全退休后释放准备材料。
+     * @tparam PreparedType 已校验绑定材料类型。
+     * @param PreparedAtomic 原子保存的当前已准备材料指针。
+     * @param Lifetime 所属绑定的生命周期状态。
+     * @return 等待排空结束；成功无值，失败返回首个错误。
+     */
+    template <typename PreparedType>
+    [[nodiscard]] inline auto DrainQuicBinding(
+        std::atomic<std::shared_ptr<const PreparedType>>& PreparedAtomic,
+        const std::shared_ptr<QuicState>& Lifetime)
+        -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        Lifetime->Close();
+        const auto Drained = co_await Lifetime->Drain();
+        if (Lifetime->IsRetired())
+        {
+            PreparedAtomic.store({}, std::memory_order_release);
+        }
+        if (!Drained)
+        {
+            co_return std::unexpected(Drained.error());
+        }
+        co_return std::expected<void, Prism::Fault::Failure>{};
+    }
+
+    /**
+     * @brief 在停止令牌保护下复核准备材料并构造 QUIC provider binding。
+     * @tparam BindingType 具体绑定类型。
+     * @tparam PreparedType 已校验绑定材料类型。
+     * @tparam PrepareFn 接收 (QuicInput, BindingServices) 返回 expected<PreparedType, ProviderFailure> 的校验函数。
+     * @param Value 按值移交的已准备材料。
+     * @param Stop 取消令牌。
+     * @param PrepareFunction 重新校验输入与服务的函数。
+     * @return 成功返回共享绑定，取消或校验失败返回 provider 错误。
+     */
+    template <typename BindingType, typename PreparedType, typename PrepareFn>
+    [[nodiscard]] inline auto BindQuicProvider(PreparedType Value, std::stop_token Stop,
+        PrepareFn PrepareFunction)
+        -> std::expected<std::shared_ptr<BindingType>, Prism::Contract::ProviderFailure>
+    {
+        if (Stop.stop_requested())
+        {
+            return std::unexpected(Prism::Contract::ProviderFailure{
+                Prism::Contract::ProviderError::Cancelled, Value.Input.Instance, "Bind"});
+        }
+        auto Verified = PrepareFunction(std::move(Value.Input), std::move(Value.Services));
+        if (!Verified)
+        {
+            return std::unexpected(Verified.error());
+        }
+        auto Result = std::make_shared<BindingType>(std::move(*Verified));
+        if (Stop.stop_requested())
+        {
+            Result->Close();
+            return std::unexpected(
+                Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled, {}, "Bind"});
+        }
+        return Result;
     }
 
     /**

@@ -1,6 +1,7 @@
 /** @file Run.hpp @brief VMess 连接写入、读取和关闭操作定义。 */
 #pragma once
 
+#include <Prism/Network/Transport/Io/Completion.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Chunk/Action.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Session/Session.hpp>
@@ -23,7 +24,7 @@ namespace Prism::Vmess
         }
         auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
         Net::co_spawn(Executor(), Chunk_.ReadSome(Buffer),
-            Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
+            Prism::Transport::IoCompletion<Conn>{std::move(Owner), std::move(Handler)});
     }
 
     template <Prism::Memory::Restrict Memory>
@@ -37,7 +38,7 @@ namespace Prism::Vmess
         }
         auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
         Net::co_spawn(Executor(), Chunk_.WriteSome(Buffer),
-            Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
+            Prism::Transport::IoCompletion<Conn>{std::move(Owner), std::move(Handler)});
     }
 
     template <Prism::Memory::Restrict Memory>

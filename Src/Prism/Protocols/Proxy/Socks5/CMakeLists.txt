@@ -16,7 +16,6 @@ PrismAddStaticTarget(PrismProtocolSocks5
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/Handshake.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/HandshakeRead.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/Io.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Packet/Packet.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Reply.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Socks5.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Types.hpp

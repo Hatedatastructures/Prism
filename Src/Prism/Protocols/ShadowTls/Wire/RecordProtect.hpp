@@ -425,43 +425,6 @@ namespace Prism::Shadowtls::Detail
                 std::copy_n(Full.begin(), HmacSize, Digest.begin());
                 return Error::None;
             }
-
-            /**
-             * @brief 采纳已验证的快照并将认证码并入链。
-             * @param Advanced 已并入载荷且通过认证的内层状态。
-             * @param Digest 要并入链的认证码。
-             * @return 当前实现返回 None。
-             */
-            [[nodiscard]] auto AdoptStaged(SHA_CTX& Advanced, std::span<const std::uint8_t, HmacSize> Digest)
-                -> Error
-            {
-                Inner = Advanced;
-                SHA1_Update(&Inner, Digest.data(), Digest.size());
-                return Error::None;
-            }
-
-            /**
-             * @brief 在快照上计算认证码，不推进当前链。
-             * @param Payload 参与计算的记录载荷。
-             * @param[out] Digest 接收截断后的认证码。
-             * @return 当前实现返回 None。
-             */
-            [[nodiscard]] auto Compute(std::span<const std::uint8_t> Payload,
-                std::array<std::uint8_t, HmacSize>& Digest) const
-                -> Error
-            {
-                SHA_CTX Snapshot = Inner;
-                SHA1_Update(&Snapshot, Payload.data(), Payload.size());
-                SHA_CTX FinalInner = Snapshot;
-                std::array<std::uint8_t, 20> InnerDigest{};
-                SHA1_Final(InnerDigest.data(), &FinalInner);
-                SHA_CTX FinalOuter = Outer;
-                SHA1_Update(&FinalOuter, InnerDigest.data(), InnerDigest.size());
-                std::array<std::uint8_t, 20> Full{};
-                SHA1_Final(Full.data(), &FinalOuter);
-                std::copy_n(Full.begin(), HmacSize, Digest.begin());
-                return Error::None;
-            }
         };
 
         /**

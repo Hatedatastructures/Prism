@@ -98,7 +98,18 @@
     "Enabled": false,
     "Endpoint": "127.0.0.1:9090",
     "Timeout": 1000,
-    "WebDirectory": null
+    "MaxConnections": 32,
+    "Auth": {
+      "PasswordHash": "",
+      "PasswordSecretRef": "",
+      "SessionIdleSeconds": 900,
+      "SessionMaxSeconds": 28800,
+      "MaxActiveSessions": 8,
+      "MaxAuthFailures": 5,
+      "AuthBanSeconds": 60,
+      "GlobalLockThreshold": 20,
+      "GlobalLockSeconds": 300
+    }
   },
   "HotReload": {
     "Enabled": false,

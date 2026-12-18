@@ -9,25 +9,21 @@
 - CMake 3.23 或更高版本。
 - C++23 编译器；Windows 使用项目支持的 MinGW 工具链，Linux 使用 GCC 13 或更高版本。
 - 首次配置需要网络，以便 CMake FetchContent 获取核心依赖。
-- Node.js 和 npm 只用于可选的 Web 控制台资源，不是构建 `Prism` 的前置条件。
 
 在仓库根目录配置并构建：
 
 ```powershell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
-# 上海时间 08:00–22:00：
 cmake --build build --config Release --target Prism -j 32
-# 上海时间 22:00–08:00：将上一条命令的线程数改成 -j 1。
 ```
 
-第一条让 CMake 检查源码、编译器和依赖，并把生成文件放入 `build/`；第二条检查当前时间；最后一条只构建名为 `Prism` 的服务端程序。每次构建前都要检查上海时间：08:00–22:00 使用 16 个线程，22:00–08:00 使用 1 个线程。第一次配置可能需要下载依赖，所以需要网络并可能花一些时间。CMake 或编译器报错时，先从输出中第一条 `error` 开始处理；后续错误有时只是前一条错误引起的。
+第一条让 CMake 检查源码、编译器和依赖，并把生成文件放入 `build/`；第二条使用 `-j 32` 构建名为 `Prism` 的服务端程序。第一次配置可能需要下载依赖，所以需要网络并可能花一些时间。CMake 或编译器报错时，先从输出中第一条 `error` 开始处理；后续错误有时只是前一条错误引起的。
 
-Windows 产物为 `build/src/Prism.exe`，Linux 为 `build/src/Prism`，macOS 为 `build/bin/Prism`。仓库维护者的时间、线程和 CTest 规则见[构建与测试](../Testing.md)。
+Windows 产物为 `build/src/Prism.exe`，Linux 为 `build/src/Prism`，macOS 为 `build/bin/Prism`。完整的构建与 CTest 规则见[构建与测试](../Testing.md)。
 
 ## 启动示例配置
 
-示例配置位于 [`Examples/Socks5.json`](Examples/Socks5.json)。它只开启 `127.0.0.1:1080` 上的 SOCKS5 TCP，不启用 UDP、QUIC、Operations 或 Web 页面。日志会输出到控制台并写入当前工作目录下的 `logs/prism.log`。
+示例配置位于 [`Examples/Socks5.json`](Examples/Socks5.json)。它只开启 `127.0.0.1:1080` 上的 SOCKS5 TCP，不启用 UDP、QUIC 或 Operations 管理 API。日志会输出到控制台并写入当前工作目录下的 `logs/prism.log`。
 
 PowerShell：
 

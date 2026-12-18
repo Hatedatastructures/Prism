@@ -309,13 +309,6 @@ namespace Prism::Mux::H2Mux
         }
     }
 
-    auto H2State::IsIncoming(const std::int32_t StreamId) const
-        -> bool
-    {
-        return std::any_of(Incoming.begin(), Incoming.end(),
-            [StreamId](const auto& Stream) { return Stream->StreamId() == StreamId; });
-    }
-
     auto H2State::StartRetirementPump()
         -> std::expected<void, Failure>
     {

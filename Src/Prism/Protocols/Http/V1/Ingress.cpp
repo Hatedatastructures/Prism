@@ -5,9 +5,9 @@
 
 #include <Prism/Account/Auth/Retry.hpp>
 #include <Prism/Infra/Crypto/Base64.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Protocols/Http/V1/BasicAuth.hpp>
 #include <Prism/Protocols/Http/V1/Binding.hpp>
-#include <Prism/Protocols/Http/V1/HeaderParse.hpp>
 #include <Prism/Protocols/Http/V1/Ingress.hpp>
 
 #include <atomic>
@@ -172,7 +172,7 @@ namespace Prism::Http11
         {
             constexpr std::string_view BasicPrefix = "Basic ";
             if (Authorization.size() <= BasicPrefix.size() ||
-                !Prism::Http11::detail::Iequals(Authorization.substr(0, BasicPrefix.size()), BasicPrefix))
+                !Prism::Text::EqualsInsensitive(Authorization.substr(0, BasicPrefix.size()), BasicPrefix))
             {
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::AuthFailed});
             }

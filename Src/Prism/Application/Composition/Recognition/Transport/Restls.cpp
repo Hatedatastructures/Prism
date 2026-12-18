@@ -2,6 +2,7 @@
 
 #include <Prism/Application/Composition/Recognition/Transport/Restls.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Network/Target.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
@@ -9,7 +10,6 @@
 
 #include <boost/asio/awaitable.hpp>
 
-#include <charconv>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -25,13 +25,6 @@ namespace Prism::Composition::Recognition
 
     namespace
     {
-
-        /** @brief 保存 Restls 握手目标的主机与端口。 */
-        struct RestlsHostPort final
-        {
-            std::string Host;
-            std::uint16_t Port{0};
-        };
 
         /** @brief 持有 Restls 握手目标及拨号函数。 */
         struct RestlsDialTarget final
@@ -73,71 +66,6 @@ namespace Prism::Composition::Recognition
             [[nodiscard]] auto operator()(Core::CarrierAcceptInput Input) const
                 -> boost::asio::awaitable<Prism::Recognition::TransportAcceptResult>;
         };
-
-        [[nodiscard]] auto ParseRestlsPort(std::string_view Value)
-            -> std::optional<std::uint16_t>
-        {
-            std::uint32_t Port = 0;
-            const auto [End, Error] = std::from_chars(Value.data(), Value.data() + Value.size(), Port);
-            if (Value.empty() || Error != std::errc{} || End != Value.data() + Value.size() || Port == 0U ||
-                Port > 65535U)
-            {
-                return std::nullopt;
-            }
-            return static_cast<std::uint16_t>(Port);
-        }
-
-        [[nodiscard]] auto ParseRestlsHostPort(const std::string_view Value)
-            -> std::optional<RestlsHostPort>
-        {
-            if (Value.empty())
-            {
-                return std::nullopt;
-            }
-            if (Value.front() == '[')
-            {
-                const auto Close = Value.find(']');
-                if (Close == std::string_view::npos)
-                {
-                    return std::nullopt;
-                }
-                const auto Host = Value.substr(1U, Close - 1U);
-                if (Close + 1U == Value.size())
-                {
-                    return RestlsHostPort{std::string(Host), 443};
-                }
-                if (Value[Close + 1U] != ':')
-                {
-                    return std::nullopt;
-                }
-                const auto Port = ParseRestlsPort(Value.substr(Close + 2U));
-                if (Host.empty())
-                {
-                    return std::nullopt;
-                }
-                if (!Port)
-                {
-                    return std::nullopt;
-                }
-                return RestlsHostPort{std::string(Host), *Port};
-            }
-
-            const auto Colon = Value.rfind(':');
-            if (Colon == std::string_view::npos)
-            {
-                return RestlsHostPort{std::string(Value), 443};
-            }
-            if (Colon == 0U || Value.find(':') != Colon)
-            {
-                return std::nullopt;
-            }
-            const auto Port = ParseRestlsPort(Value.substr(Colon + 1U));
-            if (!Port)
-            {
-                return std::nullopt;
-            }
-            return RestlsHostPort{std::string(Value.substr(0, Colon)), *Port};
-        }
 
         auto RestlsDialTarget::Run(Request Value)
             -> boost::asio::awaitable<std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>>
@@ -194,7 +122,7 @@ namespace Prism::Composition::Recognition
         {
             return std::unexpected(RestlsCarrierBuildError::MissingDial);
         }
-        const auto Destination = ParseRestlsHostPort(Options.Host);
+        const auto Destination = Prism::Text::ParseHostPort(Options.Host, 443U);
         if (!Destination)
         {
             return std::unexpected(RestlsCarrierBuildError::InvalidDestination);

@@ -227,21 +227,6 @@ namespace Prism::Ws::Detail
         }
 
         /**
-         * @brief 读取下一条可交付消息。
-         * @param[out] Payload 接收完整消息的载荷，须保持有效至协程结束。
-         * @param[out] ErrorCode 接收错误码，须保持有效至协程结束。
-         * @return 等待读取结束；有可交付消息时返回 true，否则返回 false。
-         * @details Ping 自动回 Pong，Close 转为读 EOF。
-         * @note 对端 Close 不在读路径退休连接。
-         */
-        [[nodiscard]] auto ReadNextDataFrame(std::vector<std::byte>& Payload, std::error_code& ErrorCode)
-            -> Net::awaitable<bool>
-        {
-            std::size_t UnusedDirect = 0;
-            co_return co_await ReadNextDataFrameInto(FrameReadTarget{{}, UnusedDirect, Payload}, ErrorCode);
-        }
-
-        /**
          * @brief 构建并完整发送一帧。
          * @param Op 帧的操作码。
          * @param Payload 借用的帧载荷，须保持有效至协程结束。

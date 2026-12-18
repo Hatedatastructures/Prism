@@ -147,34 +147,7 @@ namespace Prism::Recognition
     auto TrialPick::InitializeResult(RecognizeResult& Result, const CandidateHandle& Handle)
         -> void
     {
-        Result.Candidate = Handle.Id();
-        Result.CandidateName = Handle.Name();
-        Result.detected = Handle.Protocol();
-        Result.scheme = Handle.Scheme();
-        if (Result.scheme.empty())
-        {
-            Result.scheme = Result.CandidateName;
-        }
-    }
-
-    auto TrialPick::NormalizeCommit(RecognizeResult& Result, CommitResult& Committed,
-        const CandidateHandle& Handle)
-        -> void
-    {
-        detail::NormalizeCandidateStatus(Committed);
-        Committed.Candidate = Handle.Id();
-        Result.Candidate = Handle.Id();
-        if (Committed.Polluted || Committed.Status == RecognitionStatus::Polluted)
-        {
-            Committed.Status = RecognitionStatus::Polluted;
-            Result.Polluted = true;
-        }
-        detail::SetResultStatus(
-            ResultStatusRequest{&Result, Committed.Status, Committed.Error, Committed.Polluted});
-        Result.transport = Committed.Transport;
-        Result.FaultCode = Committed.FaultCode;
-        Result.NativeError = Committed.NativeError;
-        Result.Carrier = Committed.Metadata;
+        detail::InitializeCandidateResult(Result, Handle);
     }
 
     auto TrialPlan::AllCandidates() const

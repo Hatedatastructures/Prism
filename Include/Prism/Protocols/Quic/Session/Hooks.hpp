@@ -223,15 +223,6 @@ namespace Prism::Quic::Detail
         static int AckDatagram(ngtcp2_conn* Conn, std::uint64_t DatagramId, void* UserData);
 
         /**
-         * @brief 接收 ngtcp2 Retry 包事件。
-         * @param Conn 触发回调的 ngtcp2 连接；实现不读取。
-         * @param Header Retry 包头；实现不读取。
-         * @param UserData 借用的连接上下文；实现不读取。
-         * @return 始终返回 0。
-         */
-        static int RecvRetry(ngtcp2_conn* Conn, const ngtcp2_pkt_hd* Header, void* UserData);
-
-        /**
          * @brief 接收 ngtcp2 版本协商事件。
          * @param Conn 触发回调的 ngtcp2 连接；实现不读取。
          * @param Data 对端版本和客户端初始连接标识；处理函数不读取。

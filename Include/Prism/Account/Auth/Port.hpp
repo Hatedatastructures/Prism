@@ -90,33 +90,6 @@ namespace Prism
         Account::CredentialIndexView View_;
     };
 
-    /** @brief 始终拒绝认证请求的认证器。 */
-    class RejectAuthenticator final : public AuthPort
-    {
-    public:
-        /**
-         * @brief 拒绝匹配任意凭据。
-         * @param 1 被检查的凭据。
-         * @return 始终返回 false。
-         */
-        [[nodiscard]] auto InspectCredential(const Account::CredentialView&) const noexcept
-            -> std::expected<bool, Fault::Failure> override
-        {
-            return false;
-        }
-
-        /**
-         * @brief 拒绝认证请求。
-         * @param 1 被拒绝的请求。
-         * @return 始终返回认证失败。
-         */
-        [[nodiscard]] auto Authenticate(const AuthenticationRequest&) const noexcept
-            -> AuthenticationResult override
-        {
-            return std::unexpected(Fault::Failure{Fault::Code::AuthFailed});
-        }
-    };
-
     /** @brief 共享持有的认证器。 */
     using SharedAuthenticator = std::shared_ptr<AuthPort>;
 } // namespace Prism

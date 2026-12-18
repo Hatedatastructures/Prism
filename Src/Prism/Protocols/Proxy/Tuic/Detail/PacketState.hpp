@@ -7,6 +7,7 @@
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 #include <Prism/Network/Host.hpp>
+#include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Common/QuicInput.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/PacketSession.hpp>
@@ -73,24 +74,7 @@ namespace Prism::Tuic
         [[nodiscard]] inline auto NetworkTarget(const Address& Input)
             -> std::expected<Prism::Network::Target, Prism::Fault::Failure>
         {
-            auto Encoding = Prism::Network::HostEncoding::Domain;
-            switch (Input.Type)
-            {
-            case AddressType::Ipv4:
-                Encoding = Prism::Network::HostEncoding::Ipv4Text;
-                break;
-            case AddressType::Ipv6:
-                Encoding = Prism::Network::HostEncoding::Ipv6Text;
-                break;
-            case AddressType::Domain:
-                break;
-            default:
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            }
-            auto Host = Prism::Network::DecodeHost(Encoding, Input.Host);
-            if (!Host)
-                return std::unexpected(Host.error());
-            return Prism::Network::Target{std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
+            return Prism::Protocol::Common::ToNetworkTarget<Prism::Network::HostEncoding::Ipv6Text>(Input);
         }
 
     } // namespace Detail

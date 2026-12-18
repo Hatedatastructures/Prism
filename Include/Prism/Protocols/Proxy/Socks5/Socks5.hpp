@@ -12,7 +12,6 @@
 #include <Prism/Protocols/Proxy/Socks5/Address.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Messages.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Packet/Association.hpp>
-#include <Prism/Protocols/Proxy/Socks5/Packet/Packet.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Reply.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Session/Session.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Types.hpp>
@@ -55,15 +54,6 @@ namespace Prism::Socks5
         SharedConn Connection;
     };
 
-    /** @brief 保存 UDP 关联请求和包连接。 */
-    struct AcceptedDatagram final
-    {
-        /** @brief 服务端解析出的 SOCKS5 请求。 */
-        Request RequestValue;
-        /** @brief 握手完成的共享包连接。 */
-        SharedDgram Connection;
-    };
-
     /**
      * @brief 创建客户端流连接并等待服务端握手应答。
      * @param Params 按值接收的装配参数；其中配置和目标借用至协程结束。
@@ -81,14 +71,5 @@ namespace Prism::Socks5
      */
     [[nodiscard]] auto Accept(SharedIoTransport Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 接收服务端 UDP_ASSOCIATE 请求并创建包连接。
-     * @param Upstream 按值接收的共享上游传输。
-     * @param Config 服务端配置，借用至协程结束。
-     * @return 等待握手结束；成功返回请求和包连接，失败返回错误。
-     */
-    [[nodiscard]] auto AcceptPacket(SharedIoTransport Upstream, const ServerConfig& Config)
-        -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>;
 
 } // namespace Prism::Socks5

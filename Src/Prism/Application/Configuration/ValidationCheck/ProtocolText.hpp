@@ -96,45 +96,6 @@ namespace Prism::Application::Configuration::Validation
     }
 
     /**
-     * @brief 将 ASCII 大写字母转换为小写。
-     * @param Character 待转换字符。
-     * @return 大写 ASCII 字母的小写形式；其余字符原样返回。
-     */
-    [[nodiscard]] inline auto ToAsciiLower(const char Character) noexcept
-        -> char
-    {
-        if (Character >= 'A' && Character <= 'Z')
-        {
-            return static_cast<char>(Character + ('a' - 'A'));
-        }
-        return Character;
-    }
-
-    /**
-     * @brief 按 ASCII 规则比较两个文本且忽略字母大小写。
-     * @param Left 左侧待比较文本。
-     * @param Right 右侧待比较文本。
-     * @return 长度相同且每个 ASCII 大写字母归一后均相等时为 true，否则为 false。
-     */
-    [[nodiscard]] inline auto EqualAsciiInsensitive(const std::string_view Left,
-        const std::string_view Right) noexcept
-        -> bool
-    {
-        if (Left.size() != Right.size())
-        {
-            return false;
-        }
-        for (std::size_t Index = 0; Index < Left.size(); ++Index)
-        {
-            if (ToAsciiLower(Left[Index]) != ToAsciiLower(Right[Index]))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
      * @brief 检查服务端名称模式是否符合当前配置规则。
      * @param Name 待检查的服务端名称模式。
      * @param AllowWildcard 是否允许单个前导星号点号通配符。

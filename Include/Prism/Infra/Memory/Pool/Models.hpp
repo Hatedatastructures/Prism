@@ -19,8 +19,6 @@ namespace Prism::Memory
         std::size_t CapacityBytes{0};
         /** @brief 已占用块的总容量；同一块内的多个分片只计一次。 */
         std::size_t UsedBytes{0};
-        /** @brief 当前容量减去占用量的观察值，最小为零。 */
-        std::size_t AvailableBytes{0};
         /** @brief 块由空闲变为占用的累计次数，不逐个统计共享块的分片。 */
         std::uint64_t AllocationCount{0};
         /** @brief 块由占用恢复空闲的累计次数，最后一个分片归还时计一次。 */
@@ -29,10 +27,6 @@ namespace Prism::Memory
         std::size_t PeakUsedBytes{0};
         /** @brief 配置允许的最大块容量，单位为字节。 */
         std::size_t LimitBytes{0};
-        /** @brief 记录的已分配容量峰值，竞争时可能低估。 */
-        std::size_t PeakCapacityBytes{0};
-        /** @brief 成功分配存储段的累计次数，包含首次分配和回收后的再次分配。 */
-        std::uint64_t GrowthCount{0};
     };
 
     /**

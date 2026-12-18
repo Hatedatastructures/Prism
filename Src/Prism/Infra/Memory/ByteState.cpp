@@ -346,10 +346,7 @@ namespace Prism::Memory::Detail
             ClearRange(Range);
             const auto Committed = CommittedBlocks_.load(std::memory_order_acquire);
             CommittedBlocks_.store((std::max)(Committed, Range.End), std::memory_order_release);
-            const auto Allocated =
-                AllocatedBlocks_.fetch_add(BlocksToAdd, std::memory_order_acq_rel) + BlocksToAdd;
-            GrowthCount_.fetch_add(1, std::memory_order_relaxed);
-            RecordPeakCapacity(Allocated);
+            AllocatedBlocks_.fetch_add(BlocksToAdd, std::memory_order_acq_rel);
             return true;
         }
         return false;
@@ -625,16 +622,9 @@ namespace Prism::Memory::Detail
         const auto Committed = AllocatedBlocks_.load(std::memory_order_acquire);
         const auto Capacity = Committed * BlockSizeValue;
         const auto UsedBytesValue = Used * BlockSizeValue;
-        std::size_t AvailableBytesValue = 0;
-        if (Capacity > UsedBytesValue)
-        {
-            AvailableBytesValue = Capacity - UsedBytesValue;
-        }
-        const auto PeakCommitted = PeakCommittedBlocks_.load(std::memory_order_relaxed);
-        return BytePoolMetrics{Capacity, UsedBytesValue, AvailableBytesValue,
+        return BytePoolMetrics{Capacity, UsedBytesValue,
             AllocationCount_.load(std::memory_order_relaxed), ReleaseCount_.load(std::memory_order_relaxed),
-            PeakAtLeastUsed * BlockSizeValue, Options_.BlockSize * Options_.BlockCount,
-            PeakCommitted * BlockSizeValue, GrowthCount_.load(std::memory_order_relaxed)};
+            PeakAtLeastUsed * BlockSizeValue, Options_.BlockSize * Options_.BlockCount};
     }
 
     auto ByteState::RecordPeak(const std::size_t Current) noexcept
@@ -644,17 +634,6 @@ namespace Prism::Memory::Detail
         if (Current > Peak)
         {
             (void)PeakUsedBlocks_.compare_exchange_strong(Peak, Current, std::memory_order_relaxed,
-                std::memory_order_relaxed);
-        }
-    }
-
-    auto ByteState::RecordPeakCapacity(const std::size_t Current) noexcept
-        -> void
-    {
-        auto Peak = PeakCommittedBlocks_.load(std::memory_order_relaxed);
-        if (Current > Peak)
-        {
-            (void)PeakCommittedBlocks_.compare_exchange_strong(Peak, Current, std::memory_order_relaxed,
                 std::memory_order_relaxed);
         }
     }

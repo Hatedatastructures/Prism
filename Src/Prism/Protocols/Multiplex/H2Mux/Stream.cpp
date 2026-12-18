@@ -474,8 +474,8 @@ namespace Prism::Mux::H2Mux
     auto Http2Stream::SetRemoteReset(const std::uint32_t ErrorCode)
         -> void
     {
+        (void)ErrorCode;
         const auto Unaccepted = IncomingPending_;
-        RemoteResetCode_ = ErrorCode;
         RemoteClosed_ = true;
         ResetByPeer_ = true;
         LocalTerminal_ = true;

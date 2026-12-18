@@ -188,13 +188,6 @@ namespace Prism::Hysteria2
          */
         [[nodiscard]] static auto DrainOwned(std::shared_ptr<DatagramSession> Owner)
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>;
-        /**
-         * @brief 累加待报告流量，达到 64 次或 64 KiB 时尝试冲刷。
-         * @param Uploaded 新增上行字节数。
-         * @param Downloaded 新增下行字节数。
-         */
-        auto ReportBytes(std::uint64_t Uploaded, std::uint64_t Downloaded) noexcept
-            -> void;
         /** @brief 清零并报告非零流量增量；回调缺失或抛异常时不保留该批次。 */
         auto FlushReportBytes() noexcept
             -> void;

@@ -56,17 +56,6 @@ namespace Prism::Ws::Detail
         std::array<std::uint8_t, MaskLen> MaskKey{};
     };
 
-    /** @brief 构建未掩码帧所需的输入。 */
-    struct FrameInput final
-    {
-        /** @brief 待构建帧的操作码。 */
-        Opcode op{Opcode::Binary};
-        /** @brief 是否设置最后一帧标志。 */
-        bool Fin{true};
-        /** @brief 待构建的借用载荷。 */
-        std::span<const std::byte> payload;
-    };
-
     /** @brief 带掩码相位的复制输入。 */
     struct MaskCopyInput final
     {
@@ -111,13 +100,4 @@ namespace Prism::Ws::Detail
      */
     auto ApplyMaskCopy(MaskCopyInput Input)
         -> void;
-
-    /**
-     * @brief 构建未掩码的 WebSocket 帧。
-     * @param FrameValue 帧操作码、标志和载荷。
-     * @param[out] Output 接收帧的缓冲区。
-     * @return 返回写入字节数；帧参数无效或缓冲区不足时返回零。
-     */
-    [[nodiscard]] auto EncodeFrame(const FrameInput& FrameValue, std::span<std::byte> Output)
-        -> std::size_t;
 } // namespace Prism::Ws::Detail

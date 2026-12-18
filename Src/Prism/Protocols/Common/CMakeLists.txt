@@ -1,6 +1,7 @@
 set(PrismProtocolsCommonHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Address.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ChainRetirement.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ClientConnect.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/CredentialPin.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/BindLifecycle.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Packet/Binding.hpp"
@@ -37,7 +38,6 @@ PrismAddStaticTarget(PrismProtocolsCommon
         Provider/BindLifecycle.cpp
         BoundTransport.cpp
         Packet/Binding.cpp
-        Packet/Deadline.cpp
         Packet/Failure.cpp
         Packet/Observer.cpp
         ExactIo.cpp

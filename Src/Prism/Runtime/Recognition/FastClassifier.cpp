@@ -440,7 +440,6 @@ namespace Prism::Recognition
         MinOpaqueBytes_ = 0;
         TlsSlotMask_ = 0;
         OpaqueSlotMask_ = 0;
-        HasTls_ = false;
         FirstByteSlotMask_.fill(0);
         SlotById_.fill(255U);
         PriorityBySlot_.fill(0);
@@ -483,7 +482,6 @@ namespace Prism::Recognition
             else if (IsTls)
             {
                 Flags |= FlagTlsCarrier;
-                HasTls_ = true;
                 if (Slot < 64U)
                 {
                     TlsSlotMask_ |= (std::uint64_t{1} << Slot);

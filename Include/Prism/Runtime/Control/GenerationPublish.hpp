@@ -143,13 +143,6 @@ namespace Prism::Runtime
             -> bool;
 
         /**
-         * @brief 统计当前及仍被引用的旧代次数量。
-         * @return 当前代次与检查时尚未过期的旧代次总数；返回后可能变化。
-         */
-        [[nodiscard]] auto RetainedCount() const noexcept
-            -> std::size_t;
-
-        /**
          * @brief 账户模块单次读取与 generation 同一发布记录中的不可变准入快照。
          * @return 当前发布记录的账户准入快照共享句柄。
          */

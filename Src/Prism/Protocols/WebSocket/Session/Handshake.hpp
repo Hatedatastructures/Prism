@@ -8,6 +8,8 @@
 #include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Http/RequestFields.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Protocols/WebSocket/Framing.hpp>
 #include <Prism/Protocols/WebSocket/Session/Session.hpp>
 #include <Prism/Protocols/WebSocket/Session/Transport.hpp>
@@ -141,7 +143,8 @@ namespace Prism::Ws::Detail
                 co_return ProtocolFailure(Error::BadMagic);
             }
             const auto Expected = ComputeAccept(KeyValue);
-            const auto AcceptValue = HeaderValue(Response, "Sec-WebSocket-Accept");
+            const auto AcceptValue =
+                Prism::Http11::HeaderFields::FindHeaderValue(Response, "Sec-WebSocket-Accept");
             if (!AcceptValue || *AcceptValue != Expected)
             {
                 co_return ProtocolFailure(Error::BadAuth);
@@ -216,15 +219,17 @@ namespace Prism::Ws::Detail
                 co_return ProtocolFailure(Error::BadMagic);
             }
 
-            const auto Upgrade = HeaderValue(Header, "Upgrade");
-            const auto Connection = HeaderValue(Header, "Connection");
-            const auto Host = HeaderValue(Header, "Host");
-            const auto KeyHeader = HeaderValue(Header, "Sec-WebSocket-Key");
-            const auto Version = HeaderValue(Header, "Sec-WebSocket-Version");
+            const auto Upgrade = Prism::Http11::HeaderFields::FindHeaderValue(Header, "Upgrade");
+            const auto Connection = Prism::Http11::HeaderFields::FindHeaderValue(Header, "Connection");
+            const auto Host = Prism::Http11::HeaderFields::FindHeaderValue(Header, "Host");
+            const auto KeyHeader = Prism::Http11::HeaderFields::FindHeaderValue(Header, "Sec-WebSocket-Key");
+            const auto Version =
+                Prism::Http11::HeaderFields::FindHeaderValue(Header, "Sec-WebSocket-Version");
             if (!Upgrade || !ContainsToken(*Upgrade, "websocket") || !Connection ||
                 !ContainsToken(*Connection, "upgrade") || !KeyHeader || KeyHeader->empty() || !Version ||
                 *Version != "13" ||
-                (!ExpectedHost.empty() && (!Host || !EqualInsensitive(Trim(*Host), ExpectedHost))))
+                (!ExpectedHost.empty() &&
+                    (!Host || !Prism::Text::EqualsInsensitive(Prism::Text::TrimAscii(*Host), ExpectedHost))))
             {
                 co_return ProtocolFailure(Error::BadMagic);
             }
@@ -270,88 +275,6 @@ namespace Prism::Ws::Detail
         }
 
         /**
-         * @brief 去除字符串视图首尾空格和制表符。
-         * @param Value 仅在调用期间借用的输入视图。
-         * @return 引用 Value 原缓冲的裁剪视图。
-         */
-        [[nodiscard]] static auto Trim(std::string_view Value) noexcept
-            -> std::string_view
-        {
-            while (!Value.empty() && (Value.front() == ' ' || Value.front() == '\t'))
-            {
-                Value.remove_prefix(1);
-            }
-            while (!Value.empty() && (Value.back() == ' ' || Value.back() == '\t'))
-            {
-                Value.remove_suffix(1);
-            }
-            return Value;
-        }
-
-        /**
-         * @brief 忽略 ASCII 大小写比较两个字符串。
-         * @param Left 左侧视图，仅本次调用期间借用。
-         * @param Right 右侧视图，仅本次调用期间借用。
-         * @return 忽略 ASCII 大小写后相同时返回 true，否则返回 false。
-         */
-        [[nodiscard]] static auto EqualInsensitive(std::string_view Left, std::string_view Right) noexcept
-            -> bool
-        {
-            if (Left.size() != Right.size())
-            {
-                return false;
-            }
-            for (std::size_t Index = 0; Index < Left.size(); ++Index)
-            {
-                const auto Lower = [](char Character) noexcept -> char
-                {
-                    if (Character >= 'A' && Character <= 'Z')
-                    {
-                        return static_cast<char>(Character + ('a' - 'A'));
-                    }
-                    return Character;
-                };
-                if (Lower(Left[Index]) != Lower(Right[Index]))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        /**
-         * @brief 查找 HTTP 头字段值。
-         * @param Header 仅在调用期间借用的完整头文本。
-         * @param Name 仅在调用期间借用的字段名，比较时忽略大小写。
-         * @return 找到时返回 Header 内的裁剪视图，否则返回空值。
-         */
-        [[nodiscard]] static auto HeaderValue(std::string_view Header, std::string_view Name) noexcept
-            -> std::optional<std::string_view>
-        {
-            std::size_t Begin = 0;
-            while (Begin < Header.size())
-            {
-                const auto End = Header.find("\r\n", Begin);
-                if (End == std::string_view::npos)
-                {
-                    return std::nullopt;
-                }
-                const auto Line = Header.substr(Begin, End - Begin);
-                if (Line.empty())
-                {
-                    return std::nullopt;
-                }
-                const auto Colon = Line.find(':');
-                if (Colon != std::string_view::npos && EqualInsensitive(Trim(Line.substr(0, Colon)), Name))
-                {
-                    return Trim(Line.substr(Colon + 1));
-                }
-                Begin = End + 2;
-            }
-            return std::nullopt;
-        }
-
-        /**
          * @brief 检查逗号分隔的 HTTP 令牌列表中是否包含目标。
          * @param Value 仅在调用期间借用的令牌列表。
          * @param Token 仅在调用期间借用的目标令牌。
@@ -367,13 +290,13 @@ namespace Prism::Ws::Detail
                 std::string_view Part;
                 if (End == std::string_view::npos)
                 {
-                    Part = Trim(Value.substr(Begin));
+                    Part = Prism::Text::TrimAscii(Value.substr(Begin));
                 }
                 else
                 {
-                    Part = Trim(Value.substr(Begin, End - Begin));
+                    Part = Prism::Text::TrimAscii(Value.substr(Begin, End - Begin));
                 }
-                if (EqualInsensitive(Part, Token))
+                if (Prism::Text::EqualsInsensitive(Part, Token))
                 {
                     return true;
                 }

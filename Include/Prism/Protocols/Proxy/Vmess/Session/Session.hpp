@@ -301,16 +301,6 @@ namespace Prism::Vmess
         }
 
         /**
-         * @brief 获取会话使用的内存资源。
-         * @return 非拥有资源指针；资源须由实际 owner 保持有效。
-         */
-        [[nodiscard]] auto Arena() noexcept
-            -> Prism::Memory::ResourcePointer
-        {
-            return Session_.Arena();
-        }
-
-        /**
          * @brief 写入请求并完成客户端握手。
          * @param Upstream 共享持有的上游载体。
          * @param Target 借用的目标地址，须保持有效至协程结束。

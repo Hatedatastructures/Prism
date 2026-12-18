@@ -195,20 +195,20 @@ git mv tmp_a.hpp A.hpp
 
 | 检查 | 用途 |
 | --- | --- |
-| `node Scripts/CheckStyle.mjs` | 语法树驱动的文件、函数、lambda 和参数等检查。可用 `--scope` 指定实际受影响的源码或测试目录。 |
-| `node Scripts/CheckRules.mjs` | 检查依赖与管理接口约定。命名、参数候选和 `[[nodiscard]]` 从报告项逐条确认。 |
-| `node Scripts/CheckEdges.mjs` | 检查 include 与 CMake target 的边界。 |
-| `node Scripts/CheckReach.mjs` | 检查移动或拆分后源码是否仍纳入所属 target。 |
-| `node Scripts/CheckDocs.mjs --include-docs` 与 `node Scripts/CheckCites.mjs --include-docs` | 改名或拆分后验证文档路径和行号。 |
+| `node Scripts/Quality/SyntaxStyle.mjs` | 语法树驱动的文件、函数、lambda 和参数等检查。可用 `--scope` 指定实际受影响的源码或测试目录。 |
+| `node Scripts/Quality/CodeConventions.mjs` | 检查依赖与管理接口约定。命名、参数候选和 `[[nodiscard]]` 从报告项逐条确认。 |
+| `node Scripts/Architecture/TargetBoundaries.mjs` | 检查 include 与 CMake target 的边界。 |
+| `node Scripts/Architecture/Reachability.mjs` | 检查移动或拆分后源码是否仍纳入所属 target。 |
+| `node Scripts/Docs/PathLinks.mjs --include-docs` 与 `node Scripts/Docs/LineCitations.mjs --include-docs` | 改名或拆分后验证文档路径和行号。 |
 
-判定误报时先定位报告项和原声明，再验证上游签名或文件归属。参数的外部 ABI 例外按 `Scripts/AbiRules.mjs` 核对。对涉及依赖和资源归属的重构，先确定 owner 和调用关系，再调整声明体量。行为验证保留原有断言，并按仓库授权执行。
+判定误报时先定位报告项和原声明，再验证上游签名或文件归属。参数的外部 ABI 例外按 `Scripts/Quality/Support/ForeignAbi.mjs` 核对。对涉及依赖和资源归属的重构，先确定 owner 和调用关系，再调整声明体量。行为验证保留原有断言，并按仓库授权执行。
 
 报告实际执行的检查及范围。人工发现写明文件、行号、规则依据与修改方向。工具缺失、解析失败和已有差异分别记录实际状态。
 
 <!-- prism-anchor:style-gate-scripts
 type=path-set
 -->
-Docs/Standards/Coding.md, .clang-format, Scripts/CheckStyle.mjs, Scripts/CheckRules.mjs, Scripts/CheckEdges.mjs, Scripts/CheckReach.mjs, Scripts/CheckDocs.mjs, Scripts/CheckCites.mjs, Scripts/AbiRules.mjs
+Docs/Standards/Coding.md, .clang-format, Scripts/Quality/SyntaxStyle.mjs, Scripts/Quality/CodeConventions.mjs, Scripts/Architecture/TargetBoundaries.mjs, Scripts/Architecture/Reachability.mjs, Scripts/Docs/PathLinks.mjs, Scripts/Docs/LineCitations.mjs, Scripts/Quality/Support/ForeignAbi.mjs
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:signature-and-declaration-examples

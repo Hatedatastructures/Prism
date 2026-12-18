@@ -83,26 +83,7 @@ namespace Prism::Network
         [[nodiscard]] auto CurrentFailure() noexcept
             -> Prism::Fault::Failure
         {
-            try
-            {
-                throw;
-            }
-            catch (const std::bad_alloc&)
-            {
-                return {Prism::Fault::Code::ResourceUnavailable};
-            }
-            catch (const boost::system::system_error& Error)
-            {
-                return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-            }
-            catch (const std::system_error& Error)
-            {
-                return Prism::Fault::FromNative(Error.code());
-            }
-            catch (...)
-            {
-                return {Prism::Fault::Code::IoError};
-            }
+            return Prism::Fault::CurrentException(Prism::Fault::Code::IoError);
         }
 
         [[nodiscard]] auto FromDatagramError(const boost::system::error_code& Error) noexcept

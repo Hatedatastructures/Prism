@@ -139,16 +139,6 @@ namespace Prism::Recognition
         }
 
         /**
-         * @brief 读取所有不透明回落候选的最小字节边界。
-         * @return 存在不透明候选时返回最小边界，否则返回零。
-         */
-        [[nodiscard]] auto MinOpaqueBytes() const noexcept
-            -> std::size_t
-        {
-            return MinOpaqueBytes_;
-        }
-
-        /**
          * @brief 零分配同步执行协议分类、SNI 路由与同步认证准备。
          * @param ProfileRef 调用期间借用的所属已编译 Profile。
          * @param Data 调用期间借用的首包字节视图。
@@ -229,8 +219,6 @@ namespace Prism::Recognition
         std::uint32_t MinOpaqueBytes_{0};
         /** @brief 是否启用了 SNI 路由。 */
         bool HasRoutes_{false};
-        /** @brief 是否包含 TLS 候选。 */
-        bool HasTls_{false};
         /** @brief 是否已编译完成。 */
         bool Compiled_{false};
     };

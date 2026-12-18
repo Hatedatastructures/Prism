@@ -150,12 +150,6 @@ namespace Prism::Network::Dns
         LiveCount_ = 0;
     }
 
-    auto Cache::MakeKey(const std::string& Domain, const std::uint16_t QTypeValue)
-        -> std::string
-    {
-        return Domain + ':' + std::to_string(QTypeValue);
-    }
-
     auto Cache::Unlink(const std::size_t Slot) noexcept
         -> void
     {

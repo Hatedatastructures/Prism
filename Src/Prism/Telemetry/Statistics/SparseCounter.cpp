@@ -237,12 +237,6 @@ namespace Prism::Statistics
         return Values_[Index].Value;
     }
 
-    auto SparseCnt::CanAdd(CounterKey Key, std::uint64_t Delta) const noexcept
-        -> bool
-    {
-        return Delta <= std::numeric_limits<std::uint64_t>::max() - Get(Key);
-    }
-
     auto SparseCnt::Snapshot() const
         -> std::vector<CounterEntry>
     {

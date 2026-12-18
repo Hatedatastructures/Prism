@@ -6,6 +6,7 @@ set(PrismProtocolMuxHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/Retirement.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/Session.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/Endpoint.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/Session.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/FlowControl.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/Frames.hpp"
@@ -41,10 +42,8 @@ PrismAddStaticTarget(PrismProtocolMux
         H2Mux/StreamControl.cpp
         RootChild.cpp
         RootLife.cpp
-        Wire/Sing.cpp
         Wire/SingRequest.cpp
         SingMux/ServerStream.cpp
-        WriteLoop.cpp
         StreamTransfer.cpp
         Wire/Smux.cpp
         Wire/Yamux.cpp

@@ -35,22 +35,10 @@ namespace Prism::Network::Dns::Detail
         Servers_ = Servers;
     }
 
-    auto UpstreamState::SetMode(const Mode QueryMode)
-        -> void
-    {
-        Mode_ = QueryMode;
-    }
-
     auto UpstreamState::SetTimeout(const std::chrono::milliseconds Timeout)
         -> void
     {
         Query_.SetTimeout(Timeout);
-    }
-
-    auto UpstreamState::ServerCount() const
-        -> std::size_t
-    {
-        return Servers_.size();
     }
 
     auto UpstreamState::IdleConnCount() const
@@ -81,22 +69,10 @@ namespace Prism::Network::Dns
         State_->SetServers(Servers);
     }
 
-    auto Upstream::SetMode(const Mode QueryMode)
-        -> void
-    {
-        State_->SetMode(QueryMode);
-    }
-
     auto Upstream::SetTimeout(const std::chrono::milliseconds Timeout)
         -> void
     {
         State_->SetTimeout(Timeout);
-    }
-
-    auto Upstream::ServerCount() const
-        -> std::size_t
-    {
-        return State_->ServerCount();
     }
 
     auto Upstream::IdleConnCount() const

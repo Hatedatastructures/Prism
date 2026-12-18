@@ -68,25 +68,11 @@ namespace Prism::Network::Dns
             -> void;
 
         /**
-         * @brief 设置查询策略；须在同一串行域调用。
-         * @param QueryMode Fallback、First 或 Fastest 策略。
-         */
-        auto SetMode(const Mode QueryMode)
-            -> void;
-
-        /**
          * @brief 设置后续上游尝试的默认超时；须在同一串行域调用。
          * @param Timeout 默认超时时长。
          */
         auto SetTimeout(const std::chrono::milliseconds Timeout)
             -> void;
-
-        /**
-         * @brief 读取服务器数量。
-         * @return 当前配置的服务器数。
-         */
-        [[nodiscard]] auto ServerCount() const
-            -> std::size_t;
 
         /**
          * @brief 读取连接池的空闲连接数。

@@ -13,7 +13,6 @@ PrismAddStaticTarget(PrismProtocolShadowsocks2022
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/Chunk.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/Session.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/RelayStream.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Record/PacketIo.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/Handshake.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/State.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Record/Session.hpp

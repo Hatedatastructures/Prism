@@ -119,8 +119,8 @@ namespace Prism::Application::StorageLifecycle
                 "storage requires an account identity owner"));
         }
         const auto& Configured = Runtime->Generation->Configuration().Storage;
-        auto Opened = Detail::RunBlocking(Storage::StoreRun::Open(Storage::StorageOptions{
-            ResolveDirectory(Configured, ConfigurationPath), {}, Configured.HistoryMaxBytes}));
+        auto Opened = Detail::RunBlocking(
+            Storage::StoreRun::Open(Storage::StorageOptions{ResolveDirectory(Configured, ConfigurationPath), {}}));
         if (!Opened)
         {
             return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime, "Storage",

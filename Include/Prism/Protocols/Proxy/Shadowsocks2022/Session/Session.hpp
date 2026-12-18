@@ -1,12 +1,8 @@
 /**
  * @file Session.hpp
  * @brief Shadowsocks 2022 客户端/服务端流连接公共聚合入口。
- * @details 握手、记录和包由专用对象处理。
- * @note 实例非线程安全，应在同一协程或线程内使用。每个 Conn 只能使用
- *       chunk 加密流 API（StartRead/StartWrite/StartWriteShutdown）或长度帧
- *       datagram API（AsyncSendDatagram/AsyncReceiveDatagram）中的一种；两者
- *       共享上游，不得混用或交错读写。标准 UDP 包使用独立 Dgram 的
- *       AsyncSendTo/AsyncReceiveFrom 入口。
+ * @details 握手和 chunk 记录由专用对象处理。
+ * @note 实例非线程安全，应在同一协程或线程内使用。
  */
 #pragma once
 #include <Prism/Infra/Error.hpp>
@@ -16,7 +12,6 @@
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Common/FramedRelayStream.hpp>
-#include <Prism/Protocols/Proxy/Shadowsocks2022/Record/PacketIo.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Record/Session.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Session/Handshake.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Session/State.hpp>
@@ -203,7 +198,7 @@ namespace Prism::Shadowsocks2022
          */
         explicit Conn(ConnOpts Options)
             : Prism::IoTransport(Options.Executor), Session_(std::move(Options)), Record_(Session_),
-              Handshake_(Session_, Record_), Datagram_(Session_, Record_)
+              Handshake_(Session_, Record_)
         {
         }
 
@@ -360,26 +355,6 @@ namespace Prism::Shadowsocks2022
         }
 
         /**
-         * @brief 获取下层载体的共享句柄。
-         * @return 当前下层载体句柄；没有载体时为空。
-         */
-        [[nodiscard]] auto Underlying() noexcept
-            -> Prism::SharedIoTransport
-        {
-            return Session_.NextLayer_;
-        }
-
-        /**
-         * @brief 获取会话拥有的内存资源。
-         * @return 会话内存分配器提供的资源指针；有效期随会话。
-         */
-        [[nodiscard]] auto Arena() noexcept
-            -> Prism::Memory::ResourcePointer
-        {
-            return Session_.Mem_.Arena();
-        }
-
-        /**
          * @brief 执行客户端握手。
          * @param Upstream 共享持有的上游载体。
          * @param Target 借用的目标地址，须保持有效至协程结束。
@@ -390,31 +365,6 @@ namespace Prism::Shadowsocks2022
         {
             BindCloseActivity(Upstream);
             co_return co_await Handshake_.WriteHandshake(std::move(Upstream), Target);
-        }
-
-        /**
-         * @brief 发送一条流式包。
-         * @param Target 借用的目标地址，须保持有效至协程结束。
-         * @param Payload 借用的载荷，须保持有效且不变至协程结束。
-         * @return 等待发送结束；成功返回 None，否则返回协议或 I/O 错误。
-         */
-        [[nodiscard]] auto AsyncSendDatagram(const ss::Address& Target, std::span<const std::uint8_t> Payload)
-            -> Net::awaitable<Error>
-        {
-            co_return co_await Datagram_.AsyncSendDatagram(Target, Payload);
-        }
-
-        /**
-         * @brief 接收并认证一条流式包。
-         * @param[out] Target 借用的目标输出，须保持有效至协程结束。
-         * @param[out] Payload 借用的载荷输出，须保持有效至协程结束。
-         * @return 等待接收结束；成功返回 None，否则返回协议或 I/O 错误。
-         * @note 输出仅在解析成功时更新。
-         */
-        [[nodiscard]] auto AsyncReceiveDatagram(ss::Address& Target, std::vector<std::uint8_t>& Payload)
-            -> Net::awaitable<Error>
-        {
-            co_return co_await Datagram_.AsyncReceiveDatagram(Target, Payload);
         }
 
         /**
@@ -476,8 +426,6 @@ namespace Prism::Shadowsocks2022
         using Record = detail::ConnRecord<Memory>;
         /** @brief 执行 SS2022 客户端或服务端握手的类型。 */
         using Handshake = detail::ConnHs<Memory>;
-        /** @brief 发送和接收 SS2022 流式包的类型。 */
-        using Datagram = detail::DgramIo<Memory>;
 
         /**
          * @brief 绑定本层与握手上游的联合活动。
@@ -500,8 +448,6 @@ namespace Prism::Shadowsocks2022
         Record Record_;
         /** @brief 处理客户端或服务端握手的对象。 */
         Handshake Handshake_;
-        /** @brief 处理 SS2022 流式包的对象。 */
-        Datagram Datagram_;
         /** @brief 握手后组合本层与上游的活动所有者。 */
         std::shared_ptr<Prism::Transport::ActivityOwner> CloseActivity_;
         /** @brief relay 流是否已借出。 */

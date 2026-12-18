@@ -273,20 +273,6 @@ namespace Prism::Transport
                 { Owner->StartShutdown(std::move(Owner), std::move(Completion)); });
         }
 
-        /**
-         * @brief 发送本端 close_notify，成功后反向读取仍可继续。
-         * @tparam Token Asio 完成令牌类型。
-         * @param Handler 接收错误码的完成令牌。
-         * @return 完成令牌产生的异步结果。
-         */
-        template <class Token>
-        auto AsyncWriteShutdown(Token&& Handler)
-        {
-            return InitiateAsio<false>(std::forward<Token>(Handler),
-                [](std::shared_ptr<TlsStream> Owner, Prism::IoTransport::Completion Completion)
-                { Owner->StartWriteShutdown(std::move(Owner), std::move(Completion)); });
-        }
-
     private:
         friend class RelaySession;
         friend class Encrypted;

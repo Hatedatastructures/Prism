@@ -16,8 +16,6 @@ namespace Prism::Cancellation
     {
         /** @brief 未声明取消协作要求。 */
         None,
-        /** @brief 声明协作式取消。 */
-        Cooperative,
         /** @brief 声明必须支持取消。 */
         Required,
     };

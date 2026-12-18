@@ -44,32 +44,6 @@ namespace Prism::Http3
      */
     struct HeaderBlock final
     {
-        /** @brief 字段名和值在预留字节区中的位置。 */
-        struct FieldRange final
-        {
-            /** @brief 字段名的起始偏移。 */
-            std::size_t NameOffset{0};
-            /** @brief 字段名的字节数。 */
-            std::size_t NameLength{0};
-            /** @brief 字段值的起始偏移。 */
-            std::size_t ValueOffset{0};
-            /** @brief 字段值的字节数。 */
-            std::size_t ValueLength{0};
-        };
-
-        /** @brief 头块预留的字节和字段索引存储。 */
-        struct ReservedStorage final
-        {
-            /** @brief 字段名和值的预留字节区。 */
-            std::array<std::byte, HeaderLimits::MaxHeaderSectionBytes> Bytes{};
-            /** @brief 预留的字段位置索引。 */
-            std::array<FieldRange, HeaderLimits::MaxHeaderFields> Fields{};
-            /** @brief 已使用的预留字节数。 */
-            std::size_t ByteCount{0};
-            /** @brief 已使用的字段索引数。 */
-            std::size_t FieldCount{0};
-        };
-
         /** @brief 字段容器使用的共享内存资源。 */
         std::shared_ptr<Prism::Memory::SessionResource<>> Owner;
         /** @brief 已解析或待发送的拥有型头字段。 */
@@ -113,13 +87,12 @@ namespace Prism::Http3
          * @param Name 字段名，调用期间保持有效。
          * @param Value 字段值，调用期间保持有效。
          * @return 追加成功时返回成功；超限、分配失败或其他异常时返回相应错误。
-         * @warning 直接缩减 Fields 不重置追加索引；反复缩减并追加可能越界。
-         * @note 复用头块时应调用 Clear 重置预留区。
+         * @note 复用头块时应调用 Clear 重置字节累计。
          */
         [[nodiscard]] auto TryAppend(const std::string_view Name, const std::string_view Value) noexcept
             -> std::expected<void, Prism::Fault::Failure>;
 
-        /** @brief 清空头字段并重置预留区，不释放其固定容量。 */
+        /** @brief 清空头字段并重置字节累计。 */
         auto Clear() noexcept
             -> void;
 
@@ -129,20 +102,6 @@ namespace Prism::Http3
          */
         [[nodiscard]] auto ByteSize() const noexcept
             -> std::size_t;
-
-        /**
-         * @brief 查询预留字节区容量。
-         * @return 预留区的字节数；没有预留区时返回零。
-         */
-        [[nodiscard]] auto ReservedBytes() const noexcept
-            -> std::size_t
-        {
-            if (!Storage_)
-            {
-                return 0;
-            }
-            return Storage_->Bytes.size();
-        }
 
         /**
          * @brief 检查字段数量、大小和总量是否符合额度。
@@ -161,8 +120,8 @@ namespace Prism::Http3
         [[nodiscard]] static auto RequireOwner(std::shared_ptr<Prism::Memory::SessionResource<>> Value)
             -> std::shared_ptr<Prism::Memory::SessionResource<>>;
 
-        /** @brief 独占持有的字段字节区和索引。 */
-        std::unique_ptr<ReservedStorage> Storage_;
+        /** @brief 已追加字段名和值的累计字节数。 */
+        std::size_t ByteCount_{0};
     };
 
     /** @brief HTTP/3 请求头和请求流 FIN。 */

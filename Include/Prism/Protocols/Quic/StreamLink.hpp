@@ -326,7 +326,4 @@ namespace Prism::Quic
         const std::optional<Prism::Fault::Failure> InitialReadTerminal_;
     };
 
-    /** @brief 流适配器共享指针。 */
-    using SharedStreamLink = std::shared_ptr<StreamLink>;
-
 } // namespace Prism::Quic

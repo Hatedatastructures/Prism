@@ -430,8 +430,7 @@ namespace Prism::Transport::Detail
     }
 
     IoActivity::Operation::Operation(Operation&& Other) noexcept
-        : Owner_(std::move(Other.Owner_)), Index_(Other.Index_), Returned_(Other.Returned_),
-          Deferred_(Other.Deferred_)
+        : Owner_(std::move(Other.Owner_)), Index_(Other.Index_), Returned_(Other.Returned_)
     {
     }
 
@@ -455,7 +454,7 @@ namespace Prism::Transport::Detail
                 Owner_->Fail();
             return;
         }
-        if (!Deferred_ && IsRunningOnExecutor(Owner_->Reclaimer->Executor()))
+        if (IsRunningOnExecutor(Owner_->Reclaimer->Executor()))
         {
             Owner_->RetireSlotNow(Index_);
             return;
@@ -464,10 +463,7 @@ namespace Prism::Transport::Detail
         {
             auto Task = boost::asio::bind_allocator(Owner_->CleanupMemory,
                 [Item = Retirement(Owner_, Index_)]() mutable { Item(boost::system::error_code{}); });
-            if (Deferred_)
-                boost::asio::post(Owner_->Reclaimer->Executor(), std::move(Task));
-            else
-                boost::asio::dispatch(Owner_->Reclaimer->Executor(), std::move(Task));
+            boost::asio::dispatch(Owner_->Reclaimer->Executor(), std::move(Task));
         }
         catch (...)
         {
@@ -485,12 +481,6 @@ namespace Prism::Transport::Detail
         if (Owner_ && !Returned_)
             Owner_->ReturnedOperations.fetch_add(1, std::memory_order_release);
         Returned_ = true;
-    }
-
-    auto IoActivity::Operation::DeferRetirement() noexcept
-        -> void
-    {
-        Deferred_ = true;
     }
 
     auto IoActivity::Operation::RetainHandler(IoCallback Handler) noexcept

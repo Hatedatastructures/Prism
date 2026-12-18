@@ -427,16 +427,6 @@ namespace Prism::Transport
             }
 
             /**
-             * @brief 重置 TCP 即时读取的字节预算。
-             * @param[in,out] Stream 待读取的 TCP 流。
-             */
-            static auto PrepareRead(TcpStream& Stream) noexcept
-                -> void
-            {
-                Stream.DirectReadBytes_ = 0;
-            }
-
-            /**
              * @brief 重置预算并重新允许即时读取。
              * @param[in,out] Stream 待读取的 TCP 流。
              */

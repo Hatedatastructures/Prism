@@ -225,12 +225,6 @@ namespace Prism::Transport
         return *Stream_;
     }
 
-    auto Encrypted::StreamOwner() const noexcept
-        -> SharedStream
-    {
-        return Stream_;
-    }
-
     auto Encrypted::ReleaseStream()
         -> std::expected<SharedStream, Fault::Failure>
     {

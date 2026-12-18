@@ -11,7 +11,6 @@
 #include <Prism/Protocols/Reality/Crypto/Record.hpp>
 #include <Prism/Protocols/Reality/Crypto/SessionId.hpp>
 #include <Prism/Protocols/Reality/Crypto/Tls13.hpp>
-#include <Prism/Protocols/Reality/Session/TlsSeal.hpp>
 
 #include <openssl/aead.h>
 

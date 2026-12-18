@@ -9,6 +9,7 @@ PrismAddStaticTarget(PrismLifecycle
         Task/State.cpp
     HEADERS
         "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/CancelTree.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/DrainAttempt.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/DrainFence.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/RetirementAck.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/TaskRegistry.hpp"

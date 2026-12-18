@@ -34,10 +34,6 @@ namespace Prism::Diagnose::Detail
         std::atomic<CurrentContextFunction> CaptureContext{nullptr};
         /** @brief 无上下文日志使用的默认级别阈值。 */
         std::atomic<std::uint8_t> Level{static_cast<std::uint8_t>(LogLevel::Info)};
-        /** @brief 进程范围内格式化失败的累计次数。 */
-        alignas(64) std::atomic<std::uint64_t> FormatFailures{0U};
-        /** @brief 进程范围内提交预约竞争被拒绝的累计次数。 */
-        std::atomic<std::uint64_t> AdmissionFailures{0U};
     };
 
     /** @brief 只标识实际安装，不转移 backend 的最终关闭责任。 */
@@ -197,24 +193,4 @@ namespace Prism::Diagnose::Detail
      */
     [[nodiscard]] auto CaptureCurrentContext() noexcept
         -> LogContext;
-
-    /**
-     * @brief 读取进程范围的格式化失败计数。
-     * @return 当前累计失败次数。
-     */
-    [[nodiscard]] inline auto FormatFailures() noexcept
-        -> std::uint64_t
-    {
-        return GetSubmissionSlot().FormatFailures.load(std::memory_order_relaxed);
-    }
-
-    /**
-     * @brief 读取进程范围的提交预约竞争拒绝计数。
-     * @return 当前累计拒绝次数。
-     */
-    [[nodiscard]] inline auto AdmissionFailures() noexcept
-        -> std::uint64_t
-    {
-        return GetSubmissionSlot().AdmissionFailures.load(std::memory_order_relaxed);
-    }
 } // namespace Prism::Diagnose::Detail

@@ -2,6 +2,7 @@
 
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Network/HostText.hpp>
 #include <Prism/Network/Target.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
@@ -9,7 +10,6 @@
 #include <Prism/Protocols/Reality.hpp>
 
 #include <algorithm>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -25,57 +25,20 @@ namespace Prism::Composition::Recognition
 {
     namespace
     {
-        [[nodiscard]] auto ParseRealityPort(const std::string_view Value) noexcept
-            -> std::optional<std::uint16_t>
-        {
-            std::uint32_t Port = 0;
-            const auto [End, Error] = std::from_chars(Value.data(), Value.data() + Value.size(), Port);
-            if (Value.empty() || Error != std::errc{} || End != Value.data() + Value.size() || Port == 0U ||
-                Port > 65535U)
-            {
-                return std::nullopt;
-            }
-            return static_cast<std::uint16_t>(Port);
-        }
-
         [[nodiscard]] auto ParseRealityTarget(const std::string_view Value)
             -> std::optional<Prism::Network::Target>
         {
-            std::string_view HostText;
-            std::string_view PortText;
-            if (!Value.empty() && Value.front() == '[')
-            {
-                const auto Close = Value.find(']');
-                if (Close == std::string_view::npos || Close + 2U > Value.size() ||
-                    Value[Close + 1U] != ':')
-                {
-                    return std::nullopt;
-                }
-                HostText = Value.substr(1U, Close - 1U);
-                PortText = Value.substr(Close + 2U);
-            }
-            else
-            {
-                const auto Colon = Value.rfind(':');
-                if (Colon == std::string_view::npos || Colon == 0U || Colon + 1U >= Value.size() ||
-                    Value.find(':') != Colon)
-                {
-                    return std::nullopt;
-                }
-                HostText = Value.substr(0, Colon);
-                PortText = Value.substr(Colon + 1U);
-            }
-            const auto Port = ParseRealityPort(PortText);
-            if (HostText.empty() || !Port)
+            const auto Parsed = Prism::Text::ParseHostPort(Value);
+            if (!Parsed)
             {
                 return std::nullopt;
             }
-            auto Host = Prism::Network::ParseHost(HostText);
+            auto Host = Prism::Network::ParseHost(Parsed->Host);
             if (!Host)
             {
                 return std::nullopt;
             }
-            return Prism::Network::Target{std::move(*Host), *Port};
+            return Prism::Network::Target{std::move(*Host), Parsed->Port};
         }
 
         [[nodiscard]] auto WrapDialedStream(Prism::Network::DialStream Dialed)

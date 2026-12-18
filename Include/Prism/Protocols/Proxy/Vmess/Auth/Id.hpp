@@ -21,14 +21,6 @@ namespace Prism::Vmess
     {
 
         /**
-         * @brief 解析一个十六进制字符。
-         * @param Character 待解析的字符。
-         * @return 数值 0 至 15；字符无效时返回 -1。
-         */
-        [[nodiscard]] auto HexNibble(const char Character) noexcept
-            -> int;
-
-        /**
          * @brief CRC32-IEEE 校验
          * @param Data 输入数据
          * @return CRC32 值

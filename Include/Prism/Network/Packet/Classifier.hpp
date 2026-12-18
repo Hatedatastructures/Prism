@@ -58,8 +58,6 @@ namespace Prism::Boundary
         UnsupportedVersion,
         /** @brief QUIC 包类型无效。 */
         PacketType,
-        /** @brief QUIC 保留位无效。 */
-        ReservedBits,
         /** @brief 连接 ID 长度无效。 */
         ConnectionIdLength,
         /** @brief 包在所需字段结束前截断。 */

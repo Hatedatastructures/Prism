@@ -94,13 +94,6 @@ namespace Prism::Transport::Detail
         std::move(Handler_)(std::move(Result));
     }
 
-    auto IoCallback::Swap(IoCallback& Other) noexcept
-        -> void
-    {
-        Allocator_.Swap(Other.Allocator_);
-        Handler_.swap(Other.Handler_);
-    }
-
     NativeCompletion::NativeCompletion(IoCallback Handler) : AssociatedCompletion(std::move(Handler))
     {
     }

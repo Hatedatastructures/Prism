@@ -212,13 +212,6 @@ namespace Prism::Runtime
             -> bool;
 
         /**
-         * @brief 查询监听器是否已记录不可恢复失败。
-         * @return 已记录失败时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsFailed() const noexcept
-            -> bool;
-
-        /**
          * @brief 获取活动会话注册表
          * @return 此 listener 资源 owner 持有的注册表引用；可能由多个 listener 共用，有效期不超过资源 owner。
          */

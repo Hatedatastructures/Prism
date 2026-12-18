@@ -249,30 +249,7 @@ namespace Prism::Account
     auto AccountRuntime::FailureFromException(const std::exception_ptr& ExceptionValue) noexcept
         -> Failure
     {
-        if (!ExceptionValue)
-        {
-            return Failure{Code::Blocked};
-        }
-        try
-        {
-            std::rethrow_exception(ExceptionValue);
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            return Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error& Error)
-        {
-            return Fault::FromNative(Error.code());
-        }
-        catch (const std::bad_alloc&)
-        {
-            return Failure{Code::ResourceUnavailable};
-        }
-        catch (...)
-        {
-            return Failure{Code::Blocked};
-        }
+        return Fault::FromException(ExceptionValue, Code::Blocked, Code::Blocked);
     }
 
     auto AccountRuntime::WaitUntil(const LeaseDrainDeadline Limit)

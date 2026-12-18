@@ -97,21 +97,6 @@ namespace Prism::Application
         return Receipt;
     }
 
-    [[nodiscard]] auto DiagRun::Audit(const Prism::Diagnose::LogContext& Context,
-        std::string_view Message) noexcept
-        -> Prism::Diagnose::SubmitAck
-    {
-        DirectCallGuard Call(*this);
-        if (!Lifecycle_.IsInstalled())
-        {
-            return {Prism::Diagnose::SubmissionStatus::Stopped, 0U};
-        }
-        Prism::Diagnose::Detail::SubmitRequest Request{Prism::Diagnose::LogLevel::Access, &Context, Message,
-            Prism::Diagnose::SubmissionKind::Audit};
-        const auto Receipt = Lifecycle_.Submit(Request);
-        return Receipt;
-    }
-
     auto DiagRun::Flush() noexcept
         -> void
     {
@@ -183,42 +168,6 @@ namespace Prism::Application
         -> std::size_t
     {
         return Lifecycle_.QueueHighWatermark();
-    }
-
-    [[nodiscard]] auto DiagRun::DroppedAudits() const noexcept
-        -> std::uint64_t
-    {
-        return Lifecycle_.TerminalFailures();
-    }
-
-    [[nodiscard]] auto DiagRun::CaptureFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Lifecycle_.CaptureFailures();
-    }
-
-    [[nodiscard]] auto DiagRun::SinkFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Lifecycle_.SinkFailures();
-    }
-
-    [[nodiscard]] auto DiagRun::FormatFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Prism::Diagnose::Detail::FormatFailures();
-    }
-
-    [[nodiscard]] auto DiagRun::AdmissionFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Prism::Diagnose::Detail::AdmissionFailures();
-    }
-
-    [[nodiscard]] auto DiagRun::RenderFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Lifecycle_.RenderFailures();
     }
 
     [[nodiscard]] auto DiagRun::Written() const noexcept

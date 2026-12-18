@@ -202,16 +202,6 @@ namespace Prism::Trojan
         }
 
         /**
-         * @brief 获取底层载体的共享句柄。
-         * @return 底层载体的共享句柄；没有载体时为空。
-         */
-        [[nodiscard]] auto Underlying() noexcept
-            -> SharedIoTransport
-        {
-            return NextLayer_;
-        }
-
-        /**
          * @brief 获取会话级内存资源。
          * @return 非拥有资源指针，其有效期不超过本对象。
          * @note 使用该资源的对象须在资源失效前销毁。

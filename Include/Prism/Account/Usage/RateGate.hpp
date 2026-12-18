@@ -119,15 +119,6 @@ namespace Prism::Account
             -> std::expected<void, Fault::Failure>;
 
         /**
-         * @brief 复用账本准备新的策略视图。
-         * @param Policy 新的速率策略。
-         * @return 成功返回新限制器；准备失败时返回原因。
-         * @note 未到期使用量由账本转入新视图；内存分配异常不转换为 Failure。
-         */
-        [[nodiscard]] auto Reconfigure(RatePolicy Policy) const
-            -> std::expected<std::shared_ptr<const RateGate>, Fault::Failure>;
-
-        /**
          * @brief 查询构造或策略准备时保存的失败。
          * @return 失败值；成功时为无错误。
          */
@@ -142,12 +133,6 @@ namespace Prism::Account
             -> std::uint64_t;
 
     private:
-        /**
-         * @brief 基于先前视图构造新的限制器。
-         * @param Request 按值接收的新策略和共享账本。
-         * @param Previous 用于继承使用量的先前视图。
-         */
-        RateGate(CreateRequest Request, const std::shared_ptr<Detail::RateView>& Previous);
         /** @brief 与同一账户其他视图共享的速率账本。 */
         std::shared_ptr<Detail::RateLedger> Ledger_;
         /** @brief 本限制器使用的冻结策略视图。 */

@@ -2,36 +2,13 @@
 #include <Prism/Application/Admin/Http/Limits.hpp>
 #include <Prism/Application/Admin/Http/Request.hpp>
 #include <Prism/Application/Admin/Routes/RequestParser.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 
-#include <cctype>
 #include <cstddef>
 #include <string_view>
 
 namespace Prism::Operations::RequestParserDetail
 {
-    auto ToLower(const char Value) noexcept
-        -> char
-    {
-        return static_cast<char>(std::tolower(static_cast<unsigned char>(Value)));
-    }
-
-    auto EqualsInsensitive(const std::string_view Left, const std::string_view Right) noexcept
-        -> bool
-    {
-        if (Left.size() != Right.size())
-        {
-            return false;
-        }
-        for (std::size_t Index = 0; Index < Left.size(); ++Index)
-        {
-            if (ToLower(Left[Index]) != ToLower(Right[Index]))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     auto IsTokenCharacter(const char Value) noexcept
         -> bool
     {
@@ -49,21 +26,6 @@ namespace Prism::Operations::RequestParserDetail
     {
         const auto Byte = static_cast<unsigned char>(Value);
         return Byte == '\t' || (Byte >= 0x20U && Byte != 0x7fU);
-    }
-
-    auto Trim(const std::string_view Value) noexcept
-        -> std::string_view
-    {
-        auto Result = Value;
-        while (!Result.empty() && (Result.front() == ' ' || Result.front() == '\t'))
-        {
-            Result.remove_prefix(1);
-        }
-        while (!Result.empty() && (Result.back() == ' ' || Result.back() == '\t'))
-        {
-            Result.remove_suffix(1);
-        }
-        return Result;
     }
 
     auto ReadRequestLine(std::string_view RequestLine, HttpReq& Request)
@@ -132,8 +94,8 @@ namespace Prism::Operations::RequestParserDetail
                 return ParseStatus::Malformed;
             }
         }
-        const auto Value = RequestParserDetail::Trim(RawValue);
-        if (RequestParserDetail::EqualsInsensitive(Name, "host"))
+        const auto Value = Prism::Text::TrimAscii(RawValue);
+        if (Prism::Text::EqualsInsensitive(Name, "host"))
         {
             if (HostSeen || Value.empty())
             {
@@ -142,7 +104,7 @@ namespace Prism::Operations::RequestParserDetail
             HostSeen = true;
             Request.Host = Value;
         }
-        else if (RequestParserDetail::EqualsInsensitive(Name, "origin"))
+        else if (Prism::Text::EqualsInsensitive(Name, "origin"))
         {
             if (OriginSeen || Value.empty())
             {
@@ -151,7 +113,7 @@ namespace Prism::Operations::RequestParserDetail
             OriginSeen = true;
             Request.Origin = Value;
         }
-        else if (RequestParserDetail::EqualsInsensitive(Name, "authorization"))
+        else if (Prism::Text::EqualsInsensitive(Name, "authorization"))
         {
             if (AuthorizationSeen || Value.empty())
             {
@@ -160,7 +122,7 @@ namespace Prism::Operations::RequestParserDetail
             AuthorizationSeen = true;
             Request.Authorization = Value;
         }
-        else if (RequestParserDetail::EqualsInsensitive(Name, "content-length"))
+        else if (Prism::Text::EqualsInsensitive(Name, "content-length"))
         {
             if (ContentLengthSeen || !RequestParserDetail::ParseUnsigned(Value, Request.ContentLength))
             {
@@ -173,7 +135,7 @@ namespace Prism::Operations::RequestParserDetail
             ContentLengthSeen = true;
             Request.ContentLengthSeen = true;
         }
-        else if (RequestParserDetail::EqualsInsensitive(Name, "content-type"))
+        else if (Prism::Text::EqualsInsensitive(Name, "content-type"))
         {
             if (ContentTypeSeen || Value.empty())
             {
@@ -182,11 +144,11 @@ namespace Prism::Operations::RequestParserDetail
             ContentTypeSeen = true;
             Request.ContentType = Value;
         }
-        else if (RequestParserDetail::EqualsInsensitive(Name, "transfer-encoding"))
+        else if (Prism::Text::EqualsInsensitive(Name, "transfer-encoding"))
         {
             TransferEncodingSeen = true;
         }
-        else if (RequestParserDetail::EqualsInsensitive(Name, "idempotency-key"))
+        else if (Prism::Text::EqualsInsensitive(Name, "idempotency-key"))
         {
             if (!Request.IdempotencyKey.empty() || Value.empty())
             {
@@ -194,8 +156,16 @@ namespace Prism::Operations::RequestParserDetail
             }
             Request.IdempotencyKey = Value;
         }
-        else if (RequestParserDetail::EqualsInsensitive(Name, "x-correlation-id") ||
-            RequestParserDetail::EqualsInsensitive(Name, "correlation-id"))
+        else if (Prism::Text::EqualsInsensitive(Name, "x-prism-incarnation"))
+        {
+            if (!Request.Incarnation.empty() || Value.empty())
+            {
+                return ParseStatus::Malformed;
+            }
+            Request.Incarnation = Value;
+        }
+        else if (Prism::Text::EqualsInsensitive(Name, "x-correlation-id") ||
+            Prism::Text::EqualsInsensitive(Name, "correlation-id"))
         {
             if (CorrelationSeen || Value.empty())
             {
@@ -299,16 +269,33 @@ namespace Prism::Operations::RequestParserDetail
             return HeaderStatus;
         }
 
-        // 仅允许配置重载请求携带请求体。
+        // 按目标路径严格限制允许携带 JSON 正文的路由与最大字节上限。
         if (Request.ContentLength != 0U)
         {
             const auto QueryStart = Request.Target.find('?');
             const auto Path = Request.Target.substr(0, QueryStart);
-
-            const bool Supported = Path == "/Operations/Reload" || Path == "/Operations/UsageAdjustments";
-            if (Request.Method != "POST" || !Supported || Request.ContentType != "application/json")
+            const bool IsJsonContent = Prism::Text::EqualsInsensitive(Request.ContentType, "application/json") ||
+                Prism::Text::EqualsInsensitive(Request.ContentType, "application/json; charset=utf-8");
+            std::size_t MaxBody = 0U;
+            if (Path == "/Operations/Reload")
+            {
+                MaxBody = MaxReloadBodyBytes;
+            }
+            else if (Path == "/Operations/UsageAdjustments")
+            {
+                MaxBody = MaxAdjustmentBodyBytes;
+            }
+            else if (Path == "/Operations/Auth/Login")
+            {
+                MaxBody = MaxLoginBodyBytes;
+            }
+            if (Request.Method != "POST" || MaxBody == 0U || !IsJsonContent)
             {
                 return ParseStatus::Malformed;
+            }
+            if (Request.ContentLength > MaxBody)
+            {
+                return ParseStatus::Oversized;
             }
         }
 

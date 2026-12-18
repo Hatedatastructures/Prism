@@ -128,25 +128,6 @@ namespace Prism::Reality::Detail
     }
 
     /**
-     * @brief 由私钥派生公钥（BoringSSL 原生 API）。
-     * @param PrivateKey 私钥（32 字节）。
-     * @param PublicKey 输出公钥（32 字节）。
-     * @return 派生成功返回 false，私钥长度无效返回 true。
-     */
-    [[nodiscard]] inline auto DerivePublicKey(std::span<const std::uint8_t> PrivateKey,
-        std::array<std::uint8_t, KeyLen>& PublicKey)
-        -> bool
-    {
-        PublicKey.fill(0);
-        if (PrivateKey.size() != KeyLen)
-        {
-            return true;
-        }
-        X25519_public_from_private(PublicKey.data(), PrivateKey.data());
-        return false;
-    }
-
-    /**
      * @brief X25519 共享密钥（BoringSSL 原生 API）。
      * @param PrivateKey 私钥（32 字节）。
      * @param PublicKey 对端公钥（32 字节）。

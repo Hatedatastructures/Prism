@@ -60,9 +60,6 @@ namespace Prism::Composition::Builtin
         BuiltinCallback Callback{};
     };
 
-    /** @brief 内建项描述的别名。 */
-    using BuiltinOptions = BuiltinDescriptor;
-
     /** @brief 快照内的注册项及注册表分配的标识。 */
     struct RegisteredBuiltin
     {

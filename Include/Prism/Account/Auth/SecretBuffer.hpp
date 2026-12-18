@@ -81,16 +81,6 @@ namespace Prism::Account
             return Bytes_.size();
         }
 
-        /**
-         * @brief 获取脱敏描述。
-         * @return 指向静态字符串的脱敏视图，生命周期覆盖程序运行，不含秘密材料。
-         */
-        [[nodiscard]] auto Redacted() const noexcept
-            -> std::string_view
-        {
-            return "[redacted]";
-        }
-
     private:
         /** @brief 清理当前字节并清空存储。 */
         auto Clear() noexcept

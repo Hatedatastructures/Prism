@@ -33,8 +33,6 @@
 namespace Prism::Shadowsocks2022
 {
 
-    /// UDP 包填充类型（客户端/服务端）
-    inline constexpr std::uint8_t UdpType = HeaderTypeClient;
     /// UDP 包 AEAD 使用 AES-128-GCM，密钥固定 16 字节
     inline constexpr std::size_t AeadKeyLen = 16;
     /// SeparateHeader 总长度
@@ -70,21 +68,6 @@ namespace Prism::Shadowsocks2022
             std::span<const std::uint8_t> Nonce;
             /** @brief 调用期间借用的待加密明文。 */
             std::span<const std::uint8_t> plain;
-            /** @brief 调用期间借用的附加认证数据。 */
-            std::span<const std::uint8_t> aad;
-        };
-
-        /**
-         * @brief UDP 包 AEAD 解密输入
-         */
-        struct UdpOpenInput
-        {
-            /** @brief 调用期间借用的 AEAD 密钥。 */
-            std::span<const std::uint8_t> key;
-            /** @brief 调用期间借用的 AEAD nonce。 */
-            std::span<const std::uint8_t> Nonce;
-            /** @brief 调用期间借用的密文及认证标签。 */
-            std::span<const std::uint8_t> cipher;
             /** @brief 调用期间借用的附加认证数据。 */
             std::span<const std::uint8_t> aad;
         };
@@ -142,14 +125,6 @@ namespace Prism::Shadowsocks2022
          */
         [[nodiscard]] auto UdpSeal(const UdpSealInput& Input)
             -> std::vector<std::uint8_t>;
-
-        /**
-         * @brief UDP 包单次 AES-128-GCM 解密
-         * @param Input 解密输入
-         * @return 明文；nullopt = 校验失败或参数非法，空 vector = 合法空载荷
-         */
-        [[nodiscard]] auto UdpOpen(const UdpOpenInput& Input)
-            -> std::optional<std::vector<std::uint8_t>>;
 
     } // namespace detail
 
@@ -325,14 +300,6 @@ namespace Prism::Shadowsocks2022
         return true;
     }
 
-    /**
-     * @brief 构造 UDP 包（逐包 AEAD 无状态加密）
-     * @param Input 同步借用的构造输入。
-     * @return 完整包字节；构造失败时返回空缓冲。
-     */
-    [[nodiscard]] auto BuildUdpPacket(const UdpBuildInput& Input)
-        -> std::vector<std::uint8_t>;
-
     namespace detail
     {
 
@@ -437,14 +404,5 @@ namespace Prism::Shadowsocks2022
             -> Error;
 
     } // namespace detail
-
-    /**
-     * @brief 认证并解析 UDP 包。
-     * @param Input 同步借用的输入和输出位置；Target 与 Payload 不可为空。
-     * @return 成功返回 Error::None，失败返回相应协议错误。
-     * @note 失败时部分输出可能已经改变。
-     */
-    [[nodiscard]] auto ParseUdpPacket(const UdpParseInput& Input)
-        -> Error;
 
 } // namespace Prism::Shadowsocks2022

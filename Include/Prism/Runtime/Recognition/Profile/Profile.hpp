@@ -210,16 +210,6 @@ namespace Prism::Recognition
         }
 
         /**
-         * @brief 查询 fallback 候选。
-         * @return fallback 候选位图的副本。
-         */
-        [[nodiscard]] auto FallbackCandidates() const noexcept
-            -> CandidateBitmap
-        {
-            return Decision_.Fallback();
-        }
-
-        /**
          * @brief 查询去除 fallback 后的首字节候选。
          * @param FirstByte 输入首字节。
          * @return 索引结果去除所有 fallback 位后的位图副本。
@@ -227,16 +217,6 @@ namespace Prism::Recognition
          */
         [[nodiscard]] auto IndexedCandidates(std::uint8_t FirstByte) const noexcept
             -> CandidateBitmap;
-
-        /**
-         * @brief 查询决策表是否已发布。
-         * @return 已发布时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsDecisionSealed() const noexcept
-            -> bool
-        {
-            return Decision_.IsSealed();
-        }
 
         /**
          * @brief 按编号创建候选访问句柄。
@@ -247,21 +227,6 @@ namespace Prism::Recognition
             -> CandidateHandle
         {
             return CandidateHandle(Candidates_, Id);
-        }
-
-        /**
-         * @brief 按编号零开销借用候选规范指针。
-         * @param Id 要查询的候选编号。
-         * @return 找到时返回借用指针，否则为空；有效期不超过本 Profile。
-         */
-        [[nodiscard]] auto FindCandidateRaw(CandidateId Id) const noexcept
-            -> const CandidateSpec*
-        {
-            if (!Candidates_)
-            {
-                return nullptr;
-            }
-            return Candidates_->Find(Id);
         }
 
         /**
@@ -288,26 +253,6 @@ namespace Prism::Recognition
             -> std::optional<CandidateId>
         {
             return ProfileSupport::LookupRoute(Routes_, Sni);
-        }
-
-        /**
-         * @brief 查询精确路由数量。
-         * @return 精确路由条目数。
-         */
-        [[nodiscard]] auto ExactRouteCount() const noexcept
-            -> std::size_t
-        {
-            return Routes_.Exact.size();
-        }
-
-        /**
-         * @brief 查询通配路由数量。
-         * @return 通配路由条目数。
-         */
-        [[nodiscard]] auto WildcardRouteCount() const noexcept
-            -> std::size_t
-        {
-            return Routes_.Wildcards.size();
         }
 
         /**

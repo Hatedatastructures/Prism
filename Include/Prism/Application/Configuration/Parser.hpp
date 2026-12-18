@@ -50,14 +50,6 @@ namespace Prism::Application::Configuration
         using SerializationResult = std::expected<std::string, ConfigError>;
 
         /**
-         * @brief 使用默认选项解析并校验 JSON 配置。
-         * @param Json 同步解析期间借用的 JSON 文本。
-         * @return 成功返回配置，解析或校验失败时返回配置错误。
-         */
-        [[nodiscard]] static auto ParseJson(std::string_view Json)
-            -> Result;
-
-        /**
          * @brief 将完整配置值序列化为独立拥有的 JSON 文本。
          * @param Configuration 同步序列化期间借用的配置。
          * @return 成功返回 JSON 文本，序列化失败时返回配置错误。
@@ -91,15 +83,6 @@ namespace Prism::Application::Configuration
          */
         [[nodiscard]] static auto PrepareFile(LoadRequest Request)
             -> PreparedResult;
-
-        /**
-         * @brief 读取并校验配置文件。
-         * @param Request 文件路径及校验选项。
-         * @return 成功返回配置；文件无法打开、解析或校验失败时返回配置错误。
-         * @note 文件读取中断未被单独检查，可能由后续解析发现。
-         */
-        [[nodiscard]] static auto LoadFile(LoadRequest Request)
-            -> Result;
     };
 
 } // namespace Prism::Application::Configuration

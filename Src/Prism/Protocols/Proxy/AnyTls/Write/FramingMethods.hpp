@@ -106,38 +106,6 @@ namespace Prism::Anytls::Detail
         }
     }
 
-    inline auto FrameWrite::SendEncoded(std::vector<std::byte> Wire, std::size_t PayloadBytes,
-        std::shared_ptr<EncodedReservation> Reservation)
-        -> Net::awaitable<WriteResult>
-    {
-        co_await Net::dispatch(Tasks_->Executor(), Net::use_awaitable);
-        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        if (PayloadBytes > 65535U)
-            co_return WriteResult{.Failure = {Prism::Fault::Code::InvalidArgument}};
-        if (FirstFailure_.Failed())
-            co_return WriteResult{.Failure = FirstFailure_};
-        if (Closed_)
-            co_return WriteResult{.Failure = {Prism::Fault::Code::Canceled}};
-        try
-        {
-            Batch_.insert(Batch_.end(), Wire.begin(), Wire.end());
-            AcceptedBytes_ += Wire.size();
-            Reservation->Transfer();
-            std::vector<std::byte>{}.swap(Wire);
-            const auto Failure = co_await AwaitDelivery(AcceptedBytes_);
-            if (Failure.Failed())
-                co_return WriteResult{.Failure = Failure};
-            co_return WriteResult{.PayloadBytes = PayloadBytes};
-        }
-        catch (...)
-        {
-            const auto Failure = WriterFailureFromException(std::current_exception());
-            RecordFailure(Failure);
-            (void)Close();
-            co_return WriteResult{.Failure = Failure};
-        }
-    }
-
     inline auto FrameWrite::AwaitCapacity(std::size_t Bytes)
         -> Net::awaitable<Prism::Fault::Failure>
     {

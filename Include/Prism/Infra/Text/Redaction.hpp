@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <Prism/Infra/Text/Ascii.hpp>
+
 #include <cctype>
 #include <cstddef>
 #include <span>
@@ -20,15 +22,6 @@ namespace Prism::Text
      * @return 为 ASCII 字母、数字、下划线或连字符时返回 true，否则返回 false。
      */
     [[nodiscard]] auto IsFieldNameCharacter(char Value) noexcept
-        -> bool;
-
-    /**
-     * @brief 按 ASCII 大小写折叠逐字节比较文本。
-     * @param Left 调用期间借用的左侧文本。
-     * @param Right 调用期间借用的右侧文本。
-     * @return 折叠后长度和字节均相等时返回 true，否则返回 false。
-     */
-    [[nodiscard]] auto EqualsInsensitive(std::string_view Left, std::string_view Right) noexcept
         -> bool;
 
     /**

@@ -156,15 +156,6 @@ namespace Prism::Network::Dns
         auto Clear()
             -> void;
 
-        /**
-         * @brief 生成可由索引持有的缓存键。
-         * @param Domain 查询域名。
-         * @param QTypeValue DNS 查询类型。
-         * @return 由域名和查询类型组成的字符串。
-         */
-        [[nodiscard]] static auto MakeKey(const std::string& Domain, std::uint16_t QTypeValue)
-            -> std::string;
-
     private:
         /** @brief 缓存索引持有的拥有型键。 */
         struct CacheKey final

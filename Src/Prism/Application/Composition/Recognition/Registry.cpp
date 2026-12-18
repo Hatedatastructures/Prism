@@ -4,6 +4,7 @@
 #include <Prism/Application/Composition/Recognition/Registry.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/LayerMaker.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/TlsFactory.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 
 #include <memory>
 #include <optional>
@@ -241,37 +242,13 @@ namespace Prism::Composition::Recognition
     auto CandidateRegistry::Normalize(const std::string_view Protocol)
         -> std::string
     {
-        std::string Result;
-        Result.reserve(Protocol.size());
-        for (const auto Character : Protocol)
-        {
-            const auto Byte = static_cast<unsigned char>(Character);
-            const bool Letter = (Byte >= 'A' && Byte <= 'Z') || (Byte >= 'a' && Byte <= 'z');
-            const bool Digit = Byte >= '0' && Byte <= '9';
-            if (!Letter && !Digit && Byte != '-' && Byte != '_')
-            {
-                return {};
-            }
-            unsigned char Lower = Byte;
-            if (Byte >= 'A' && Byte <= 'Z')
-            {
-                Lower = static_cast<unsigned char>(Byte + ('a' - 'A'));
-            }
-            Result.push_back(static_cast<char>(Lower));
-        }
-        return Result;
+        return Prism::Text::NormalizeIdentifier(Protocol);
     }
 
     auto CandidateRegistry::Canonicalize(const std::string_view Protocol)
         -> std::string
     {
         return Normalize(Protocol);
-    }
-
-    auto CandidateRegistry::Has(const std::string_view Protocol) const
-        -> bool
-    {
-        return Find(Protocol) != nullptr;
     }
 
     auto CandidateRegistry::Find(const std::string_view Protocol) const

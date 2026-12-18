@@ -35,28 +35,32 @@ namespace Prism::Operations
         Result.Session = Target.Session;
     }
 
+    namespace
+    {
+        template <typename TargetType>
+        auto ApplyScopedTaskTarget(CommandResult& Result, const TargetType& Target) noexcept
+            -> void
+        {
+            Result.Process = Target.Process;
+            Result.Generation = Target.Generation;
+            Result.Worker = Target.Worker;
+            Result.Session = Target.Session;
+            Result.Stream = Target.Stream;
+            Result.ParentTask = Target.ParentTask;
+            Result.Task = Target.Task;
+        }
+    } // namespace
+
     auto ApplyCommandTarget(CommandResult& Result, const StreamTargetScope& Target) noexcept
         -> void
     {
-        Result.Process = Target.Process;
-        Result.Generation = Target.Generation;
-        Result.Worker = Target.Worker;
-        Result.Session = Target.Session;
-        Result.Stream = Target.Stream;
-        Result.ParentTask = Target.ParentTask;
-        Result.Task = Target.Task;
+        ApplyScopedTaskTarget(Result, Target);
     }
 
     auto ApplyCommandTarget(CommandResult& Result, const TaskTargetScope& Target) noexcept
         -> void
     {
-        Result.Process = Target.Process;
-        Result.Generation = Target.Generation;
-        Result.Worker = Target.Worker;
-        Result.Session = Target.Session;
-        Result.Stream = Target.Stream;
-        Result.ParentTask = Target.ParentTask;
-        Result.Task = Target.Task;
+        ApplyScopedTaskTarget(Result, Target);
     }
 
     auto ApplyCommandTarget(CommandResult& Result, const CommandTargetScope& Scope) noexcept

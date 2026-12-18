@@ -36,9 +36,11 @@ PrismAddStaticTarget(PrismTransport
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/Owner.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/IoAdapter.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/Connector.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/PendingWire.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/IoActivity.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Allocator.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Callback.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Completion.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Actions.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Request.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Traits.hpp

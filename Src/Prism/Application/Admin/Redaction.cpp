@@ -48,12 +48,6 @@ namespace Prism::Operations
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const ProcessSnapshot& Value)
-        -> ProcessSnapshot
-    {
-        return Value;
-    }
-
     [[nodiscard]] auto Redact(const WorkerSnapshot& Value)
         -> WorkerSnapshot
     {

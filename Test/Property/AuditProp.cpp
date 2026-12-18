@@ -277,17 +277,18 @@ namespace
         EXPECT_THROW((void)Prism::Account::AccountStore{MaxOptions}, std::exception);
 
         namespace Cfg = Prism::Application::Configuration;
-        auto Config = Cfg::ConfigParser::LoadFile({.Path = FindDefaultConfigPath()});
-        ASSERT_TRUE(Config.has_value()) << Config.error().Message;
-        Config->Runtime.MaxConnections = 32768U;
-        const auto AcceptedJson = Cfg::ConfigParser::SerializeJson(*Config);
+        auto Loaded = Cfg::ConfigParser::PrepareFile({.Path = FindDefaultConfigPath()});
+        ASSERT_TRUE(Loaded.has_value()) << Loaded.error().Message;
+        auto Config = Loaded->Configuration();
+        Config.Runtime.MaxConnections = 32768U;
+        const auto AcceptedJson = Cfg::ConfigParser::SerializeJson(Config);
         ASSERT_TRUE(AcceptedJson.has_value());
-        EXPECT_TRUE(Cfg::ConfigParser::ParseJson(*AcceptedJson).has_value());
+        EXPECT_TRUE(Cfg::ConfigParser::Parse({*AcceptedJson, {}}).has_value());
 
-        Config->Runtime.MaxConnections = 32769U;
-        const auto RejectedJson = Cfg::ConfigParser::SerializeJson(*Config);
+        Config.Runtime.MaxConnections = 32769U;
+        const auto RejectedJson = Cfg::ConfigParser::SerializeJson(Config);
         ASSERT_TRUE(RejectedJson.has_value());
-        const auto Rejected = Cfg::ConfigParser::ParseJson(*RejectedJson);
+        const auto Rejected = Cfg::ConfigParser::Parse({*RejectedJson, {}});
         ASSERT_FALSE(Rejected.has_value());
         EXPECT_EQ(Rejected.error().Path, "Runtime.MaxConnections");
     }
@@ -599,19 +600,20 @@ namespace
     TEST(AuditPropertyTest, F23ProtocolNameMustMatchBuiltinAndUniqueType)
     {
         namespace Cfg = Prism::Application::Configuration;
-        auto Config = Cfg::ConfigParser::LoadFile({.Path = FindDefaultConfigPath()});
-        ASSERT_TRUE(Config.has_value()) << Config.error().Message;
-        ASSERT_FALSE(Config->Protocols.empty());
+        auto Loaded = Cfg::ConfigParser::PrepareFile({.Path = FindDefaultConfigPath()});
+        ASSERT_TRUE(Loaded.has_value()) << Loaded.error().Message;
+        const auto& Config = Loaded->Configuration();
+        ASSERT_FALSE(Config.Protocols.empty());
 
-        auto BadName = *Config;
+        auto BadName = Config;
         BadName.Protocols[0].Name = "mismatched-alias";
         const auto BadJson = Cfg::ConfigParser::SerializeJson(BadName);
         ASSERT_TRUE(BadJson.has_value());
-        const auto Rejected = Cfg::ConfigParser::ParseJson(*BadJson);
+        const auto Rejected = Cfg::ConfigParser::Parse({*BadJson, {}});
         ASSERT_FALSE(Rejected.has_value());
         EXPECT_EQ(Rejected.error().Path, "Protocols[0].Name");
 
-        auto DupType = *Config;
+        auto DupType = Config;
         auto Extra = DupType.Protocols[0];
         Extra.Id = "duplicate-protocol-id";
         DupType.Protocols.push_back(std::move(Extra));

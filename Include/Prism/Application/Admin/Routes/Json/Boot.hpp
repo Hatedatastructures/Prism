@@ -1,12 +1,14 @@
 /**
  * @file Boot.hpp
- * @brief Operations bootstrap 身份与一次性缓存策略的 JSON/HTTP 边界。
+ * @brief Operations 管理员登录、会话状态与已认证元数据 JSON 边界。
  */
 #pragma once
 
 #include <Prism/Application/Admin/Models.hpp>
+#include <Prism/Application/Admin/SessionStore.hpp>
 
 #include <array>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,28 +26,47 @@ namespace Prism::Operations::HttpDetail
         "history.read", "history.batch", "accounts.usage.read", "accounts.usage.adjust", "search.read"};
 
     /**
-     * @brief 序列化真实进程身份和唯一启动期凭据；不写入日志或错误响应。
-     * @param Identity 同步借用的启动身份和命令凭据。
-     * @return 成功返回含凭据的 JSON；有界写入失败时返回空值。
+     * @brief 解析登录请求体中的严格 JSON 密码字段。
+     * @param Body 同步借用的 JSON 请求正文。
+     * @return 成功返回密码文本（调用方用后应立即擦除）；格式非法或含未知键时返回空值。
      */
-    [[nodiscard]] auto SerializeBootstrap(const BootstrapIdentity& Identity)
+    [[nodiscard]] auto ParseLoginPassword(std::string_view Body)
         -> std::optional<std::string>;
 
     /**
-     * @brief 序列化不含命令凭据的实例身份与能力清单，供只读控制台加载。
+     * @brief 序列化登录成功响应，包含一次性会话令牌、实例身份与能力清单。
      * @param Identity 同步借用的启动身份。
-     * @return 成功返回不含命令凭据的 JSON；有界写入失败时返回空值。
+     * @param Outcome 同步借用的成功登录结果。
+     * @return 成功返回 JSON 文本；写入超限时返回空值。
+     */
+    [[nodiscard]] auto SerializeLoginResponse(const BootstrapIdentity& Identity,
+        const LoginOutcome& Outcome)
+        -> std::optional<std::string>;
+
+    /**
+     * @brief 序列化已认证会话详情及实例能力清单。
+     * @param Identity 同步借用的启动身份。
+     * @param Session 同步借用的当前会话视图。
+     * @return 成功返回 JSON 文本；写入超限时返回空值。
+     */
+    [[nodiscard]] auto SerializeSessionResponse(const BootstrapIdentity& Identity,
+        const AuthSessionView& Session)
+        -> std::optional<std::string>;
+
+    /**
+     * @brief 序列化已认证管理员的实例身份与完整可用能力清单。
+     * @param Identity 同步借用的启动身份。
+     * @return 成功返回不含任何凭据的 JSON；有界写入失败时返回空值。
      */
     [[nodiscard]] auto SerializeMetadata(const BootstrapIdentity& Identity)
         -> std::optional<std::string>;
 
     /**
-     * @brief 对包含命令凭据的成功 Bootstrap 响应禁止缓存。
-     * @param Status 写入的 HTTP 状态码。
-     * @param Body 按值接收的 JSON 响应体。
-     * @return 含 no-store 缓存头的自有 HTTP 响应。
+     * @brief 序列化全量会话吊销结果。
+     * @param RevokedCount 本次吊销的活跃会话数。
+     * @return 成功返回 JSON 文本；写入失败时返回空值。
      */
-    [[nodiscard]] auto MakeNoStoreResponse(const int Status, std::string Body)
-        -> std::string;
+    [[nodiscard]] auto SerializeRevokeAllResponse(std::size_t RevokedCount)
+        -> std::optional<std::string>;
 
 } // namespace Prism::Operations::HttpDetail

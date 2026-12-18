@@ -120,27 +120,6 @@ namespace Prism::Statistics
         HealthSnapshot Health{};
     };
 
-    /** @brief 进程资源和统计的值快照。 */
-    struct ProcessSnapshot final
-    {
-        /** @brief 进程标识。 */
-        Prism::ProcessId Id{};
-        /** @brief 关联的配置代次。 */
-        Prism::GenerationId Generation{};
-        /** @brief 进程健康状态。 */
-        HealthSnapshot Health{};
-        /** @brief 进程流量计数。 */
-        TrafficValue Traffic{};
-        /** @brief 工作线程数量。 */
-        std::uint64_t WorkerCount{0};
-        /** @brief 账户数量。 */
-        std::uint64_t AccountCount{0};
-        /** @brief 会话数量。 */
-        std::uint64_t SessionCount{0};
-        /** @brief 丢弃的事件数量。 */
-        std::uint64_t DroppedEvents{0};
-    };
-
     /** @brief 工作线程运行状态与统计的值快照。 */
     struct WorkerSnapshot final
     {

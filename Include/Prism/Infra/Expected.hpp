@@ -35,17 +35,6 @@ namespace Prism::Foundation
     };
 
     /**
-     * @brief 检查描述符错误是否表示成功。
-     * @param Value 待检查的错误值。
-     * @return 值为 None 时返回 true，否则返回 false。
-     */
-    [[nodiscard]] constexpr auto IsSuccess(const Error Value) noexcept
-        -> bool
-    {
-        return Value == Error::None;
-    }
-
-    /**
      * @brief 以描述符错误为失败值的结果。
      * @tparam Value 成功时持有的值类型。
      */
@@ -66,8 +55,5 @@ namespace Prism
      */
     template <typename Value>
     using Expected = Foundation::Expected<Value>;
-
-    /** @brief Foundation 描述符错误的公开别名。 */
-    using BuiltinError = Foundation::Error;
 
 } // namespace Prism

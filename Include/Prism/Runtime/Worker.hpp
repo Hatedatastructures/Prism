@@ -338,13 +338,6 @@ namespace Prism::Runtime
             -> Net::any_io_executor;
 
         /**
-         * @brief 查询当前线程是否正在运行此工作线程的串行执行器。
-         * @return 位于执行器内时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsOnExecutor() const noexcept
-            -> bool;
-
-        /**
          * @brief 查询工作线程是否仍允许驱动执行上下文。
          * @return 运行标志有效时返回 true，否则返回 false。
          */
@@ -408,13 +401,6 @@ namespace Prism::Runtime
         /** @brief 运行执行上下文，直到上下文退出或工作线程已停止。 */
         auto Run()
             -> void;
-
-        /**
-         * @brief 运行当前就绪的执行上下文处理器。
-         * @return 已执行的处理器数量；工作线程已停止时返回零。
-         */
-        [[nodiscard]] auto Pump()
-            -> std::size_t;
 
         /** @brief 同步封闭准入/mailbox、封止并请求取消；无 driver 线程时仅尝试退休确认为空的 root scope，
          *         不能代替完整 Drain。 */

@@ -7,9 +7,10 @@
 - [快速开始](Tutorial/Start.md)：从源码构建、启动 SOCKS5 示例并发起请求。
 - [配置](Tutorial/Config.md)：完整示例、账户凭据、环境变量和当前配置限制。
 - [协议支持](Tutorial/Protocols.md)：协议入口、binding、UDP/QUIC 和 Mihomo/Clash 互操作说明。
-- [管理 API 与 Web 控制台](Tutorial/Operations.md)：启用静态资源、配置 endpoint 和访问范围。
+- [管理 API](Tutorial/Operations.md)：配置回环管理 endpoint、Fail-Closed 认证、防爆破策略与统计口径。
+- [管理 API 详细参考](Tutorial/OperationsApi.md)：全部 36 个 HTTP/1.1 端点、传输限额、数据结构、状态码与调用示例。
 - [部署](Tutorial/Deployment.md)：服务文件布局、凭据和 Linux systemd 示例。
-- [故障排查](Tutorial/Debug.md)：监听、配置、认证、Web 资源和请求失败的排查步骤。
+- [故障排查](Tutorial/Debug.md)：监听、配置、认证、管理 API 和请求失败的排查步骤。
 - [常见问题](Tutorial/Faq.md)：配置路径、演示凭据、UDP、Routes 和验收范围。
 
 ### 第一次使用时怎么读

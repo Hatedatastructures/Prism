@@ -67,16 +67,6 @@ namespace Prism::Http3::Detail
         }
 
         /**
-         * @brief 查询预约是否已封止。
-         * @return 已封止返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsSealed() const noexcept
-            -> bool
-        {
-            return Barrier_->IsSealed();
-        }
-
-        /**
          * @brief 查询未归还的活动预约数。
          * @return 当前活动数量。
          */
@@ -84,16 +74,6 @@ namespace Prism::Http3::Detail
             -> std::size_t
         {
             return Barrier_->Active();
-        }
-
-        /**
-         * @brief 查询屏障是否被标记为阻塞。
-         * @return 已阻塞返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsBlocked() const noexcept
-            -> bool
-        {
-            return Barrier_->IsBlocked();
         }
 
         /**

@@ -97,8 +97,6 @@ namespace Prism::Application
          * @note 引用文本仅在回调期间借用；空结果、空字符串或异常视为未解析。
          */
         std::function<std::optional<std::string>(std::string_view)> SecretResolver{};
-        /** @brief 配置未覆盖时使用的管理资源目录；空值不提供静态页面。 */
-        std::filesystem::path OperationsWebDirectory;
     };
 
     /**
@@ -179,25 +177,11 @@ namespace Prism::Application
             -> bool;
 
         /**
-         * @brief 查询应用是否处于停机阶段。
-         * @return 正在停机时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsStopping() const noexcept
-            -> bool;
-
-        /**
          * @brief 查询运行时资源是否已完成最终清理。
          * @return 已完成清理时返回 true，否则返回 false。
          */
         [[nodiscard]] auto IsStopped() const noexcept
             -> bool;
-
-        /**
-         * @brief 查询保存的启动错误。
-         * @return 错误值的常量引用；没有启动错误时为空，有效期不超过本对象，后续启动调用可改变内容。
-         */
-        [[nodiscard]] auto LastError() const noexcept
-            -> const std::optional<StartupError>&;
 
     private:
         /** @brief 创建应用时提供的启动选项。 */

@@ -38,7 +38,7 @@ namespace Prism::Operations
         -> Net::awaitable<StartRes>
     {
         const auto StateValue = State_;
-        if (!StateValue->Bootstrap)
+        if (!StateValue->Bootstrap || !StateValue->Sessions || !StateValue->Sessions->IsConfigured())
         {
             co_return std::unexpected(
                 boost::system::errc::make_error_code(boost::system::errc::invalid_argument));
@@ -163,13 +163,6 @@ namespace Prism::Operations
     {
         return State_->LocalEndpoint;
     }
-
-    auto HttpServer::IsRunning() const noexcept
-        -> bool
-    {
-        return State_->Running.load(std::memory_order_acquire) &&
-            !State_->StopRequested.load(std::memory_order_acquire);
-    }
 } // namespace Prism::Operations
 
 namespace Prism::Operations::HttpDetail::RequestSecurity
@@ -194,36 +187,17 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
             return Authority;
         }
 
-        /** @brief 用 BoringSSL constant-time 比较固定长度 bearer token。 */
-        [[nodiscard]] auto HasValidCommandToken(const HttpReq& Request,
-            const BootstrapIdentity& Identity) noexcept
+        /** @brief 判断字符是否为合法小写十六进制字符。 */
+        [[nodiscard]] auto IsLowerHexChar(const char Character) noexcept
             -> bool
         {
-            constexpr std::string_view Prefix{"Bearer "};
-            constexpr auto TokenBytes = BootstrapIdentity::CommandToken{}.size();
-            if (Request.Authorization.size() != Prefix.size() + TokenBytes * 2U ||
-                !Request.Authorization.starts_with(Prefix))
-            {
-                return false;
-            }
-            BootstrapIdentity::CommandToken Candidate{};
-            bool ValidHex = true;
-            for (std::size_t Index = 0; Index < Candidate.size(); ++Index)
-            {
-                const int High = Prism::Text::HexNibble(Request.Authorization[Prefix.size() + Index * 2U]);
-                const int Low =
-                    Prism::Text::HexNibble(Request.Authorization[Prefix.size() + Index * 2U + 1U]);
-                ValidHex = ValidHex && High >= 0 && Low >= 0;
-                Candidate[Index] = static_cast<std::uint8_t>(((High & 0x0f) << 4) | (Low & 0x0f));
-            }
-            const auto Equal =
-                CRYPTO_memcmp(Candidate.data(), Identity.Token().data(), Candidate.size()) == 0;
-            return ValidHex && Equal;
+            const bool Digit = Character >= '0' && Character <= '9';
+            const bool Lower = Character >= 'a' && Character <= 'f';
+            return Digit || Lower;
         }
     } // namespace
 
-    auto Authorize(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint,
-        const BootstrapIdentity& Identity)
+    auto AuthorizeHostAndOrigin(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint)
         -> AuthorizationStatus
     {
         const auto Authority = MakeAuthority(LocalEndpoint);
@@ -235,17 +209,49 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
         {
             return AuthorizationStatus::InvalidHostOrOrigin;
         }
-        if (Request.Method == "POST" && !HasValidCommandToken(Request, Identity))
-        {
-            return AuthorizationStatus::InvalidCommandToken;
-        }
         return AuthorizationStatus::Authorized;
     }
 
-    auto IsAuthorized(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint,
-        const BootstrapIdentity& Identity)
+    auto ExtractBearerToken(const std::string_view Authorization) noexcept
+        -> std::optional<std::string_view>
+    {
+        constexpr std::string_view Prefix{"Bearer "};
+        constexpr std::size_t TokenHexLength = 64U;
+        if (Authorization.size() != Prefix.size() + TokenHexLength || !Authorization.starts_with(Prefix))
+        {
+            return std::nullopt;
+        }
+        const auto Token = Authorization.substr(Prefix.size());
+        for (const auto Character : Token)
+        {
+            if (!IsLowerHexChar(Character))
+            {
+                return std::nullopt;
+            }
+        }
+        return Token;
+    }
+
+    auto MatchesIncarnation(const std::string_view Header,
+        const BootstrapIdentity::Incarnation& Expected) noexcept
         -> bool
     {
-        return Authorize(Request, LocalEndpoint, Identity) == AuthorizationStatus::Authorized;
+        if (Header.size() != Expected.size() * 2U)
+        {
+            return false;
+        }
+        BootstrapIdentity::Incarnation Candidate{};
+        bool ValidHex = true;
+        for (std::size_t Index = 0U; Index < Candidate.size(); ++Index)
+        {
+            const char HighChar = Header[Index * 2U];
+            const char LowChar = Header[Index * 2U + 1U];
+            ValidHex = ValidHex && IsLowerHexChar(HighChar) && IsLowerHexChar(LowChar);
+            const int High = Prism::Text::HexNibble(HighChar);
+            const int Low = Prism::Text::HexNibble(LowChar);
+            Candidate[Index] = static_cast<std::uint8_t>(((High & 0x0f) << 4) | (Low & 0x0f));
+        }
+        const bool Equal = CRYPTO_memcmp(Candidate.data(), Expected.data(), Candidate.size()) == 0;
+        return ValidHex && Equal;
     }
 } // namespace Prism::Operations::HttpDetail::RequestSecurity

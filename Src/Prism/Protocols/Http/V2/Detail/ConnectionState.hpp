@@ -85,16 +85,6 @@ namespace Prism::Http2::Detail
         }
 
         /**
-         * @brief 查询本端允许接收的帧载荷上限。
-         * @return 帧载荷上限，以字节计。
-         */
-        [[nodiscard]] auto LocalMaxFrameSize() const noexcept
-            -> std::uint32_t
-        {
-            return LocalMaxFrameSize_;
-        }
-
-        /**
          * @brief 设置本端允许接收的帧载荷上限。
          * @param Value 帧载荷上限，以字节计。
          */

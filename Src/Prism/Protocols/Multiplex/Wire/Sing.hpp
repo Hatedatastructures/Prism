@@ -22,17 +22,6 @@
 namespace Prism::Mux::Detail::SingMux
 {
 
-    /** @brief 解析得到的 sing-mux 会话引导字段。 */
-    struct Bootstrap final
-    {
-        /** @brief 请求携带的版本字节。 */
-        std::uint8_t Version{0};
-        /** @brief 请求携带的协议字节。 */
-        std::uint8_t Protocol{0};
-        /** @brief 引导字段和填充占用的字节数。 */
-        std::size_t Consumed{0};
-    };
-
     /** @brief 解析得到的 sing-mux 子流请求。 */
     struct StreamRequest final
     {
@@ -47,22 +36,6 @@ namespace Prism::Mux::Detail::SingMux
         /** @brief 请求占用的字节数。 */
         std::size_t Consumed{0};
     };
-
-    /**
-     * @brief 解析会话引导字段及可选填充。
-     * @param Data 待解析的字节，调用期间保持有效。
-     * @return 成功返回解析字段；数据不足时返回 NeedMore。
-     */
-    [[nodiscard]] auto ParseBootstrap(std::span<const std::byte> Data)
-        -> std::expected<Bootstrap, Prism::Error>;
-
-    /**
-     * @brief 解析子流标志和目标地址。
-     * @param Data 待解析的字节，调用期间保持有效。
-     * @return 成功返回子流请求；数据不足或地址无效时返回对应错误。
-     */
-    [[nodiscard]] auto ParseStreamRequest(std::span<const std::byte> Data)
-        -> std::expected<StreamRequest, Prism::Error>;
 
     namespace Net = boost::asio;
 

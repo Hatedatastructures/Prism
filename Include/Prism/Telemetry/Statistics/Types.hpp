@@ -237,7 +237,4 @@ namespace Prism::Statistics
         NumericId Operation{0};
     };
 
-    /** @brief 管理面使用的详细事件值。 */
-    using EventRecord = DetailedEvent;
-
 } // namespace Prism::Statistics

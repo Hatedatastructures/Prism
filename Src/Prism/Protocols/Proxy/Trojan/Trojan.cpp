@@ -1,8 +1,7 @@
 /** @file Trojan.cpp @brief Trojan 连接工厂握手实现。 */
-#include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Protocols/Common/ClientConnect.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Trojan.hpp>
 
-#include <exception>
 #include <expected>
 #include <memory>
 #include <utility>
@@ -13,55 +12,13 @@ namespace Prism::Trojan
     [[nodiscard]] auto Connect(ConnectParameters Params)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>
     {
-        if (!Params.Upstream)
-        {
-            co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
-        }
-        /** @brief 预预约进入协议工厂的 传输 失败退休，不替代 listener 入口准入。 */
-        auto Prepared = co_await Prism::Contract::InboundAdmission::Prepare(Params.Upstream);
-        if (!Prepared)
-        {
-            co_return std::unexpected(Prepared.error());
-        }
-        auto Admission = std::move(*Prepared);
-        std::shared_ptr<Conn<>> C;
-        auto Construction = std::expected<void, Prism::Fault::Failure>{};
-        try
-        {
-            C = std::make_shared<Conn<>>(std::move(Params.Upstream), Params.Config.Password);
-        }
-        catch (...)
-        {
-            Construction = std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
-        }
-        if (!Construction)
-        {
-            const auto Failure = Construction.error();
-            co_return std::unexpected(co_await Admission.Retire(Failure));
-        }
-        if (const auto Tracked = Admission.Track(C); !Tracked)
-        {
-            const auto Failure = Tracked.error();
-            co_return std::unexpected(co_await Admission.Retire(Failure));
-        }
-        auto Handshake = std::expected<void, Prism::Fault::Failure>{};
-        try
-        {
-            Handshake = co_await C->WriteHandshake(Params.Target, Params.Cmd);
-        }
-        catch (...)
-        {
-            Handshake = std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
-        }
-        if (!Handshake)
-        {
-            const auto Failure = Handshake.error();
-            co_return std::unexpected(co_await Admission.Retire(Failure));
-        }
-        Admission.Release();
-        co_return SharedConn(std::move(C));
+        auto Password = std::move(Params.Config.Password);
+        const auto Target = std::move(Params.Target);
+        const auto Cmd = Params.Cmd;
+        co_return co_await Prism::Protocol::Common::ConnectWithAdmission<Conn<>>(std::move(Params.Upstream),
+            [&Password](SharedIoTransport Stream)
+            { return std::make_shared<Conn<>>(std::move(Stream), Password); },
+            [&Target, Cmd](Conn<>& Connection) { return Connection.WriteHandshake(Target, Cmd); });
     }
 
     [[nodiscard]] auto Accept(SharedIoTransport Upstream, const ServerConfig& Config)
@@ -78,18 +35,6 @@ namespace Prism::Trojan
             co_return std::unexpected(Handshake.error());
         }
         co_return AcceptedConnection{std::move(*Handshake), SharedConn(std::move(C))};
-    }
-
-    [[nodiscard]] auto AcceptPacket(SharedIoTransport Upstream, const ServerConfig& Config)
-        -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>
-    {
-        auto Result = co_await Accept(std::move(Upstream), Config);
-        if (!Result)
-        {
-            co_return std::unexpected(Result.error());
-        }
-        auto Connection = std::make_shared<Dgram<>>(std::move(Result->Connection));
-        co_return AcceptedDatagram{std::move(Result->Request), std::move(Connection)};
     }
 
 } // namespace Prism::Trojan

@@ -1,18 +1,15 @@
 /** @file Stream.hpp @brief 标准 HTTP/2 虚拟流的流控、双向终态和 tracked retirement。 */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Transport/Io/Completion.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Multiplex/H2Mux/State.hpp>
 
-#include <boost/asio/associated_allocator.hpp>
-#include <boost/asio/associated_cancellation_slot.hpp>
-#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
-#include <boost/system/system_error.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -336,79 +333,26 @@ namespace Prism::Mux::H2Mux
             std::uint32_t ErrorCode{Prism::Http2::ErrorNoError};
         };
 
-        /** @brief 保持流对象存活并转发原始完成回调的关联属性。 */
-        struct IoCompletion final
+        /** @brief 清除 HTTP/2 流级 ConnectionAborted 终态的底层原生错误码。 */
+        struct ClearAbortedNative final
         {
-            /** @brief 完成处理器关联执行器类型。 */
-            using executor_type = Net::associated_executor_t<Completion>;
-            /** @brief 完成处理器关联分配器类型。 */
-            using allocator_type = Net::associated_allocator_t<Completion>;
-            /** @brief 完成处理器关联取消槽类型。 */
-            using cancellation_slot_type = Net::associated_cancellation_slot_t<Completion>;
-
-            /** @brief 操作完成前保活的虚拟流对象。 */
-            std::shared_ptr<Http2Stream> Carrier;
-            /** @brief 最终接收结果的完成回调。 */
-            Completion Handler;
-
-            /** @brief 转发关联执行器。 */
-            [[nodiscard]] auto get_executor() const noexcept
-                -> executor_type
-            {
-                return Net::get_associated_executor(Handler);
-            }
-
-            /** @brief 转发关联分配器。 */
-            [[nodiscard]] auto get_allocator() const noexcept
-                -> allocator_type
-            {
-                return Net::get_associated_allocator(Handler);
-            }
-
-            /** @brief 转发关联取消槽。 */
-            [[nodiscard]] auto get_cancellation_slot() const noexcept
-                -> cancellation_slot_type
-            {
-                return Net::get_associated_cancellation_slot(Handler);
-            }
-
             /**
-             * @brief 接收协程完成结果、映射异常并交付给调用方回调。
-             * @param Failure 协程未捕获异常；为空表示正常完成。
-             * @param Result 正常完成时的字节数与错误结果。
+             * @brief 按 HTTP/2 流终态约定整理完成结果。
+             * @param Result 待交付的 I/O 结果。
              */
-            auto operator()(std::exception_ptr Failure, Prism::IoResult Result)
+            static auto Apply(Prism::IoResult& Result) noexcept
                 -> void
             {
-                Carrier.reset();
-                if (Failure)
-                {
-                    std::error_code ErrorCode;
-                    try
-                    {
-                        std::rethrow_exception(Failure);
-                    }
-                    catch (const boost::system::system_error& Exception)
-                    {
-                        ErrorCode = static_cast<std::error_code>(Exception.code());
-                    }
-                    catch (const std::system_error& Exception)
-                    {
-                        ErrorCode = Exception.code();
-                    }
-                    catch (...)
-                    {
-                        ErrorCode = std::make_error_code(std::errc::io_error);
-                    }
-                    Result = Prism::IoResult{0, Prism::Fault::FromNative(ErrorCode)};
-                }
                 // ConnectionAborted 是 H2 流级 typed 终态，不携带根连接 native cause。
                 if (Result.Failure.Code == Prism::Fault::Code::ConnectionAborted)
+                {
                     Result.Failure.Native.clear();
-                if (Handler)
-                    std::move(Handler)(Result);
+                }
             }
         };
+
+        /** @brief 保持流对象存活并转发原始完成回调的关联属性。 */
+        using IoCompletion = Prism::Transport::IoCompletion<Http2Stream, ClearAbortedNative>;
 
         /**
          * @brief 部分读取先排空已收 DATA，再交付 peer reset、连接终态或远端 EOF。
@@ -529,8 +473,6 @@ namespace Prism::Mux::H2Mux
         bool LocalReset_{false};
         /** @brief 本端正常 Close 已封止读取；与远端 EOF 区分。 */
         bool LocalClose_{false};
-        /** @brief 对端 RST_STREAM 携带的 HTTP/2 错误码。 */
-        std::uint32_t RemoteResetCode_{Prism::Http2::ErrorNoError};
         /** @brief 本端方向是否已达到终态。 */
         bool LocalTerminal_{false};
         /** @brief 本端结束控制是否已成功刷新。 */

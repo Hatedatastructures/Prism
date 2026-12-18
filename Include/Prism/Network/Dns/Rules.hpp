@@ -186,13 +186,6 @@ namespace Prism::Network::Dns
         [[nodiscard]] auto IsBlacklisted(const boost::asio::ip::address& Address) const noexcept
             -> bool;
 
-        /**
-         * @brief 读取冷装载的黑名单条目数。
-         * @return 精确地址和 IPv4、IPv6 网段的总条目数。
-         */
-        [[nodiscard]] auto BlacklistSize() const noexcept
-            -> std::size_t;
-
     private:
         /**
          * @brief 根据精确或通配模式取得规则槽，必要时创建。

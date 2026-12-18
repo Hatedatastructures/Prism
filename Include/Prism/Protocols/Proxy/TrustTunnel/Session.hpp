@@ -8,9 +8,12 @@
 #include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Http/RequestFields.hpp>
 #include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Infra/Memory/Pointer.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Stream/PendingWire.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/ForwardAction.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Types.hpp>
 
@@ -187,11 +190,11 @@ namespace Prism::Trusttunnel
                 {
                     Target = TargetLine.substr(0, Colon);
                 }
-                const auto Auth = HeaderValue(Header, "Proxy-Authorization");
+                const auto Auth = Prism::Http11::HeaderFields::FindHeaderValue(Header, "Proxy-Authorization");
                 if (!Auth || !VerifyBasicAuth(*Auth, User_, Pass_))
                     co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::AuthFailed});
                 Target_ = Target;
-                PreserveHandshakeTail(Header, HeaderEnd + 4);
+                Pending_.PreserveTail(Header, HeaderEnd + 4);
                 PendingFailure_ = ReadFailure;
                 Handshaken_ = true;
                 co_return std::expected<void, Prism::Fault::Failure>{};
@@ -212,9 +215,9 @@ namespace Prism::Trusttunnel
                         Prism::IoResult{0, Prism::Fault::FromNative(make_error_code(Error::NotOpen))});
                     return;
                 }
-                if (Buffer.empty() || PendingOffset_ < PendingWire_.size())
+                if (Buffer.empty() || Pending_.HasData())
                 {
-                    Prism::IoTransport::PostResult(Executor(), std::move(Handler), TakePending(Buffer));
+                    Prism::IoTransport::PostResult(Executor(), std::move(Handler), Pending_.Take(Buffer));
                     return;
                 }
                 if (PendingFailure_.Failed())
@@ -330,155 +333,6 @@ namespace Prism::Trusttunnel
             }
 
         private:
-            /**
-             * @brief 去除 HTTP 首部字段边缘的空格与制表符。
-             * @param Value 调用期间借用的字段文本。
-             * @return 指向原文本的首尾裁剪视图；原文本须在使用期间有效。
-             */
-            [[nodiscard]] static auto Trim(std::string_view Value) noexcept
-                -> std::string_view
-            {
-                while (!Value.empty() && (Value.front() == ' ' || Value.front() == '\t'))
-                {
-                    Value.remove_prefix(1);
-                }
-                while (!Value.empty() && (Value.back() == ' ' || Value.back() == '\t'))
-                {
-                    Value.remove_suffix(1);
-                }
-                return Value;
-            }
-
-            /**
-             * @brief 按 ASCII 大小写不敏感比较 HTTP 首部名称。
-             * @param Left 左侧首部名称视图。
-             * @param Right 右侧首部名称视图。
-             * @return 长度相同且 ASCII 字母忽略大小写相等时返回 true，否则返回 false。
-             */
-            [[nodiscard]] static auto EqualInsensitive(std::string_view Left, std::string_view Right) noexcept
-                -> bool
-            {
-                if (Left.size() != Right.size())
-                {
-                    return false;
-                }
-                for (std::size_t Index = 0; Index < Left.size(); ++Index)
-                {
-                    const auto Lower = [](char Character) noexcept -> char
-                    {
-                        if (Character >= 'A' && Character <= 'Z')
-                        {
-                            return static_cast<char>(Character + ('a' - 'A'));
-                        }
-                        return Character;
-                    };
-                    if (Lower(Left[Index]) != Lower(Right[Index]))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }
-
-            /**
-             * @brief 从 HTTP 请求头读取指定字段。
-             * @param Header 调用期间借用的完整请求头。
-             * @param Name 要匹配的字段名称。
-             * @return 指向原请求头的字段值，未找到时为空；使用期间原请求头须有效。
-             */
-            [[nodiscard]] static auto HeaderValue(std::string_view Header, std::string_view Name) noexcept
-                -> std::optional<std::string_view>
-            {
-                std::size_t Begin = 0;
-                while (Begin < Header.size())
-                {
-                    const auto End = Header.find("\r\n", Begin);
-                    if (End == std::string_view::npos)
-                    {
-                        return std::nullopt;
-                    }
-                    const auto Line = Header.substr(Begin, End - Begin);
-                    if (Line.empty())
-                    {
-                        return std::nullopt;
-                    }
-                    const auto Colon = Line.find(':');
-                    if (Colon != std::string_view::npos &&
-                        EqualInsensitive(Trim(Line.substr(0, Colon)), Name))
-                    {
-                        return Trim(Line.substr(Colon + 1));
-                    }
-                    Begin = End + 2;
-                }
-                return std::nullopt;
-            }
-
-            /**
-             * @brief 循环写完握手载荷并返回首个底层错误。
-             * @param Data 借用至协程结束的待写字节。
-             * @return 全部写出时成功，否则返回底层错误、WouldBlock 或 InvalidArgument。
-             */
-            [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const
-                -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-            {
-                if (!NextLayer_)
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-                std::size_t Offset = 0;
-                while (Offset < Data.size())
-                {
-                    const auto Part = co_await NextLayer_->WriteSome(AsBytes(Data.subspan(Offset)));
-                    if (Part.Failure.Failed())
-                        co_return std::unexpected(Part.Failure);
-                    const auto Remaining = Data.size() - Offset;
-                    if (Part.Bytes == 0)
-                        co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
-                    if (Part.Bytes > Remaining)
-                        co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-                    Offset += Part.Bytes;
-                }
-                co_return std::expected<void, Prism::Fault::Failure>{};
-            }
-
-            /**
-             * @brief 消费握手超读缓冲到调用方缓冲。
-             * @param Buffer 调用期间借用的输出缓冲。
-             * @return 复制的字节数；空缓冲或已消费完时返回 0 字节成功。
-             */
-            [[nodiscard]] auto TakePending(std::span<std::byte> Buffer)
-                -> Prism::IoResult
-            {
-                if (Buffer.empty() || PendingOffset_ >= PendingWire_.size())
-                {
-                    return {0, {}};
-                }
-                const auto Count = (std::min)(Buffer.size(), PendingWire_.size() - PendingOffset_);
-                std::memcpy(Buffer.data(), PendingWire_.data() + PendingOffset_, Count);
-                PendingOffset_ += Count;
-                if (PendingOffset_ == PendingWire_.size())
-                {
-                    PendingWire_.clear();
-                    PendingOffset_ = 0;
-                }
-                return {Count, {}};
-            }
-
-            /**
-             * @brief 保存握手首部之后的同读尾部数据。
-             * @param Data 调用期间借用的完整握手读取文本。
-             * @param Offset 首部结束位置之后的首个字节索引。
-             */
-            auto PreserveHandshakeTail(const std::string& Data, std::size_t Offset)
-                -> void
-            {
-                PendingWire_.clear();
-                PendingOffset_ = 0;
-                if (Offset < Data.size())
-                {
-                    const auto* Begin = reinterpret_cast<const std::byte*>(Data.data() + Offset);
-                    PendingWire_.assign(Begin, Begin + (Data.size() - Offset));
-                }
-            }
-
             /** @brief 共享持有的上游传输。 */
             SharedIoTransport NextLayer_;
 
@@ -497,11 +351,8 @@ namespace Prism::Trusttunnel
             /** @brief 当前连接是否已完成握手。 */
             bool Handshaken_{false};
 
-            /** @brief 握手同读后保留、等待后续读取交付的字节。 */
-            std::vector<std::byte> PendingWire_;
-
-            /** @brief PendingWire_ 下一字节的消费位置。 */
-            std::size_t PendingOffset_{0};
+            /** @brief 握手同读后保留、等待后续读取交付的字节缓冲。 */
+            Prism::Transport::PendingWire Pending_{};
 
             /** @brief 预读数据耗尽后粘滞交付的握手读取终态。 */
             Prism::Fault::Failure PendingFailure_{};

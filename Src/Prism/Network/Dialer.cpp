@@ -1,5 +1,6 @@
 /** @file Dialer.cpp @brief TCP 拨号与阶段观察的非模板实现。 */
 #include <Prism/Infra/Executor/Strand.hpp>
+#include <Prism/Infra/Executor/TimeoutWheel.hpp>
 #include <Prism/Network/Dialer/Dialer.hpp>
 #include <Prism/Network/Dialer/Egress.hpp>
 #include <Prism/Network/Dialer/Worker.hpp>
@@ -717,8 +718,6 @@ namespace Prism::Network::Dialer
 
     namespace
     {
-        constexpr std::size_t InvalidDialWheelSlot = (std::numeric_limits<std::size_t>::max)();
-
         struct DirectAttempt final
         {
             explicit DirectAttempt(const Net::any_io_executor& Value) : Socket(Value)
@@ -727,125 +726,25 @@ namespace Prism::Network::Dialer
 
             Tcp::socket Socket;
             std::optional<Net::steady_timer> Timer;
-            std::size_t WheelSlot{InvalidDialWheelSlot};
+            std::size_t WheelSlot{Prism::Executor::InvalidWheelSlot};
             bool Finished{false};
             bool TimedOut{false};
         };
 
-        // 每工作线程共享粗粒度拨号超时轮（Timeout >= 500ms 启用）：
-        // 活跃拨号数归零即销毁定时器，零悬垂 io_context 引用；稳态高并发下消除每连接 steady_timer 构造与 cancel IOCP 投递。
-        struct CoarseDialWheel final
+        struct DirectWheelTimeout final
         {
-            struct Entry final
+            static auto OnTimeout(DirectAttempt& Target) noexcept
+                -> void
             {
-                std::chrono::steady_clock::time_point Deadline;
-                std::weak_ptr<DirectAttempt> Target;
-            };
-
-            std::uintptr_t ContextTag{0U};
-            std::optional<Net::steady_timer> Timer;
-            std::vector<Entry> Entries;
-            std::size_t ActiveCount{0U};
-            bool Armed{false};
-
-            auto OnTick(const boost::system::error_code& Error) noexcept -> void
-            {
-                if (Error || !Armed)
-                    return;
-                const auto Now = std::chrono::steady_clock::now();
-                std::size_t WriteIdx = 0U;
-                for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
-                {
-                    auto Target = Entries[ReadIdx].Target.lock();
-                    if (!Target || Target->Finished)
-                    {
-                        if (Target)
-                            Target->WheelSlot = InvalidDialWheelSlot;
-                        continue;
-                    }
-                    if (Now >= Entries[ReadIdx].Deadline)
-                    {
-                        Target->WheelSlot = InvalidDialWheelSlot;
-                        Target->TimedOut = true;
-                        boost::system::error_code CancelError;
-                        Target->Socket.cancel(CancelError);
-                        continue;
-                    }
-                    if (WriteIdx != ReadIdx)
-                        Entries[WriteIdx] = std::move(Entries[ReadIdx]);
-                    Target->WheelSlot = WriteIdx;
-                    ++WriteIdx;
-                }
-                Entries.resize(WriteIdx);
-                if (ActiveCount == 0U && Entries.empty())
-                {
-                    Armed = false;
-                    Timer.reset();
-                    return;
-                }
-                ScheduleTick();
-            }
-
-            auto ScheduleTick() -> void
-            {
-                if (!Timer || !Armed)
-                    return;
-                Timer->expires_after(std::chrono::milliseconds(250));
-                Timer->async_wait([this](const boost::system::error_code& Error) noexcept { OnTick(Error); });
-            }
-
-            [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
-                const std::chrono::steady_clock::time_point Deadline,
-                const std::shared_ptr<DirectAttempt>& Target) -> bool
-            {
-                const auto Tag = reinterpret_cast<std::uintptr_t>(&Executor.context());
-                if (ContextTag != Tag)
-                {
-                    if (ActiveCount != 0U)
-                        return false;
-                    Armed = false;
-                    Timer.reset();
-                    Entries.clear();
-                    ContextTag = Tag;
-                }
-                Target->WheelSlot = Entries.size();
-                Entries.push_back(Entry{Deadline, Target});
-                ++ActiveCount;
-                if (!Armed)
-                {
-                    Timer.emplace(Executor);
-                    Armed = true;
-                    ScheduleTick();
-                }
-                return true;
-            }
-
-            auto Unregister(DirectAttempt& Target) noexcept -> void
-            {
-                const auto Slot = Target.WheelSlot;
-                Target.WheelSlot = InvalidDialWheelSlot;
-                if (Slot < Entries.size())
-                {
-                    const auto Last = Entries.size() - 1U;
-                    if (Slot != Last)
-                    {
-                        Entries[Slot] = std::move(Entries[Last]);
-                        if (auto Moved = Entries[Slot].Target.lock())
-                            Moved->WheelSlot = Slot;
-                    }
-                    Entries.pop_back();
-                }
-                if (ActiveCount == 0U)
-                    return;
-                --ActiveCount;
-                if (ActiveCount == 0U)
-                {
-                    Armed = false;
-                    Entries.clear();
-                    Timer.reset();
-                }
+                Target.TimedOut = true;
+                boost::system::error_code CancelError;
+                Target.Socket.cancel(CancelError);
             }
         };
+
+        // 每工作线程共享粗粒度拨号超时轮（Timeout >= 500ms 启用）：
+        // 活跃拨号数归零即销毁定时器，零悬垂 io_context 引用；稳态高并发下消除每连接 steady_timer 构造与 cancel IOCP 投递。
+        using CoarseDialWheel = Prism::Executor::CoarseTimeoutWheel<DirectAttempt, DirectWheelTimeout>;
 
         [[nodiscard]] auto ThreadDialWheel() noexcept
             -> CoarseDialWheel&

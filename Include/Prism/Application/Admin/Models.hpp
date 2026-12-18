@@ -33,26 +33,22 @@ namespace Prism::Operations
 {
 
     /**
-     * @brief 单个 Operations listener 的进程身份和命令凭据。
-     * @details 凭据通过受 Host 和 Origin 约束的响应公开。
+     * @brief 单个 Operations listener 的进程身份和采样能力快照。
+     * @details 仅在管理员认证通过后返回给调用方。
      */
     class BootstrapIdentity final
     {
     public:
         /** @brief 进程本次启动的 16 字节身份。 */
         using Incarnation = std::array<std::uint8_t, 16>;
-        /** @brief 32 字节管理命令令牌。 */
-        using CommandToken = std::array<std::uint8_t, 32>;
 
-        /** @brief 冷启动身份和凭据；路由能力由已装配的控制器声明。 */
+        /** @brief 冷启动身份；路由能力由已装配的控制器声明。 */
         struct Options final
         {
             /** @brief 进程标识。 */
             Prism::ProcessId Process{};
             /** @brief 本次启动的进程身份。 */
             Incarnation ProcessIncarnation{};
-            /** @brief 命令令牌。 */
-            CommandToken Token{};
             /** @brief 持久实例身份。 */
             std::string InstanceKey;
             /** @brief 本次运行已启用资源采样。 */
@@ -60,13 +56,12 @@ namespace Prism::Operations
         };
 
         /**
-         * @brief 接管启动身份和命令凭据。
-         * @param Value 按值接收的身份及凭据。
+         * @brief 接管启动身份与采样标志。
+         * @param Value 按值接收的启动身份配置。
          */
         explicit BootstrapIdentity(Options Value)
             : Process_(Value.Process), Incarnation_(std::move(Value.ProcessIncarnation)),
-              CommandToken_(std::move(Value.Token)), InstanceKey_(std::move(Value.InstanceKey)),
-              HistoryEnabled_(Value.HistoryEnabled)
+              InstanceKey_(std::move(Value.InstanceKey)), HistoryEnabled_(Value.HistoryEnabled)
         {
         }
 
@@ -88,16 +83,6 @@ namespace Prism::Operations
             -> const Incarnation&
         {
             return Incarnation_;
-        }
-
-        /**
-         * @brief 获取本 listener 的 256 位命令令牌。
-         * @return 借用的令牌字节，使用期间须保持本对象存活。
-         */
-        [[nodiscard]] auto Token() const noexcept
-            -> const CommandToken&
-        {
-            return CommandToken_;
         }
 
         /**
@@ -125,8 +110,6 @@ namespace Prism::Operations
         Prism::ProcessId Process_{};
         /** @brief 本次启动的进程身份。 */
         Incarnation Incarnation_{};
-        /** @brief 保存的命令令牌。 */
-        CommandToken CommandToken_{};
         /** @brief 保存的持久实例身份。 */
         std::string InstanceKey_;
         /** @brief 随服务启动固定的采样开关。 */
@@ -139,8 +122,6 @@ namespace Prism::Operations
     using HealthSnapshot = Prism::Statistics::HealthSnapshot;
     /** @brief 配置代次的状态快照。 */
     using GenerationSnapshot = Prism::Statistics::GenerationSnapshot;
-    /** @brief 进程的状态和统计快照。 */
-    using ProcessSnapshot = Prism::Statistics::ProcessSnapshot;
     /** @brief 工作线程的状态和统计快照。 */
     using WorkerSnapshot = Prism::Statistics::WorkerSnapshot;
     /** @brief 账户的状态和统计快照。 */

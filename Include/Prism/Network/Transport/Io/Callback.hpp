@@ -198,13 +198,6 @@ namespace Prism::Transport::Detail
         auto operator()(Prism::IoResult Result)
             -> void;
 
-        /**
-         * @brief 交换处理器和分配器材料。
-         * @param[in,out] Other 与当前对象交换的处理器。
-         */
-        auto Swap(IoCallback& Other) noexcept
-            -> void;
-
     private:
         /**
          * @brief 拆包 any_io_executor 中的轻量具体执行器再构造 any_completion_handler，避免 any_completion_executor 72 字节堆分配。

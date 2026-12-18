@@ -35,12 +35,6 @@ namespace Prism::Runtime::Detail
 
     Mailbox::~Mailbox() noexcept = default;
 
-    auto Mailbox::Post(const Prism::GenerationId Generation, Command CommandValue) noexcept
-        -> WorkerDispatchResult
-    {
-        return TryPost(Generation, std::move(CommandValue)).Result;
-    }
-
     auto Mailbox::TryPost(const Prism::GenerationId Generation, Command CommandValue) noexcept
         -> PostOutcome
     {
@@ -123,12 +117,6 @@ namespace Prism::Runtime::Detail
         -> void
     {
         Closed_.store(true, std::memory_order_release);
-    }
-
-    auto Mailbox::IsClosed() const noexcept
-        -> bool
-    {
-        return Closed_.load(std::memory_order_acquire);
     }
 
     auto Mailbox::Capacity() const noexcept

@@ -70,7 +70,6 @@ namespace Prism::Statistics
         {
             ++OperationCount_;
         }
-        const auto Used = Event.Terminal && Terminal_ < Reservation_;
         if (Event.Terminal)
         {
             ++Terminal_;
@@ -91,14 +90,13 @@ namespace Prism::Statistics
         Entries_[Index].Event = std::move(Event);
         LinkNewest(Index);
         ++Size_;
-        return {EventAppendStatus::Accepted, NextSequence_, Used};
+        return {EventAppendStatus::Accepted, NextSequence_};
     }
 
     auto EventRing::Counts() const noexcept
         -> EventCounts
     {
-        return {Size_, Capacity_, Reservation_, (std::min)(Terminal_, Reservation_), Dropped_,
-            TerminalDropped_, Overwritten_};
+        return {Size_, Capacity_, Reservation_, Dropped_, TerminalDropped_, Overwritten_};
     }
 
     auto EventRing::Page(std::uint64_t Cursor, std::size_t Limit) const
@@ -230,7 +228,7 @@ namespace Prism::Statistics
         if (Terminal)
         {
             ++TerminalDropped_;
-            return {EventAppendStatus::TerminalDropped, 0, false};
+            return {EventAppendStatus::TerminalDropped, 0};
         }
         ++Dropped_;
         return {};

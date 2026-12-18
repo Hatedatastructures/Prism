@@ -49,12 +49,10 @@ Include/Prism/Infra/Memory/, Include/Prism/Infra/Resource/Worker.hpp, Include/Pr
 
 ## 验证
 
-覆盖正常完成、异常、取消、超时、对端关闭、重复关闭和 executor 不可投递。修改 detached 协程或 PMR allocator 时运行 `Scripts/AuditAsync.sh` 及相关生命周期测试；可用时优先运行 ASan。
-
-`Scripts/AuditAsync.sh` 在 Windows 上需经 WSL 执行，直接 `bash` 调用会失败：
+覆盖正常完成、异常、取消、超时、对端关闭、重复关闭和 executor 不可投递。修改 detached 协程或 PMR allocator 时运行 `Scripts/Quality/CoroutineAudit.mjs` 及相关生命周期测试；可用时优先运行 ASan：
 
 ```powershell
-wsl -e bash -lc "cd <WSL 仓库路径> && bash Scripts/AuditAsync.sh"
+node Scripts/Quality/CoroutineAudit.mjs
 ```
 
 脚本输出 `DANGEROUS` 与 `REVIEW` 两类；`REVIEW` 项必须人工确认捕获所有权、executor 与关闭/drain 顺序，不能因为 `DANGEROUS` 为 0 就判定通过。

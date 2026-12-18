@@ -131,15 +131,7 @@ namespace Prism::Transport::Detail
     auto IoControl::FindCommand(std::size_t Index) noexcept
         -> Command*
     {
-        if (Index == CancelCapacity)
-            return &CloseCommandStorage;
-        assert(Index < CancelCapacity);
-        const auto* Slots = CancelCommands.load(std::memory_order_acquire);
-        if (Slots)
-        {
-            return Slots->Entries[Index].load(std::memory_order_acquire);
-        }
-        return nullptr;
+        return const_cast<Command*>(static_cast<const IoControl*>(this)->FindCommand(Index));
     }
 
     auto IoControl::FindCommand(std::size_t Index) const noexcept
@@ -510,12 +502,6 @@ namespace Prism::Transport::Detail
                     co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
             }
         }
-    }
-
-    auto IoControl::BeginCloseAttempt() noexcept
-        -> bool
-    {
-        return BeginCloseAttemptWithGeneration(CloseAttemptMode::Initial).has_value();
     }
 
     auto IoControl::BeginCloseAttemptWithGeneration(const CloseAttemptMode Mode) noexcept

@@ -9,7 +9,7 @@
 #include <Prism/Application/Admin/Http/Request.hpp>
 #include <Prism/Application/Admin/Http/Router.hpp>
 #include <Prism/Application/Admin/RequestAuth.hpp>
-#include <Prism/Application/Admin/Web/Catalog.hpp>
+#include <Prism/Application/Admin/SessionStore.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/IngressGuard.hpp>
 
@@ -84,12 +84,10 @@ namespace Prism::Operations
             std::chrono::milliseconds DrainTimeout{std::chrono::milliseconds{5000}};
             /** @brief 共享的只读引导身份；为空时 Start 返回配置错误。 */
             std::shared_ptr<const BootstrapIdentity> Bootstrap;
-            /** @brief 可选的共享只读 Web 资源目录。 */
-            std::shared_ptr<const Web::Catalog> WebResources;
+            /** @brief 共享的管理员会话存储与认证守卫；为空或未配置时 Start 失败。 */
+            std::shared_ptr<SessionStore> Sessions;
             /** @brief 同时允许的最大活动 HTTP 连接数；0 表示不限。 */
             std::size_t MaxConnections{32};
-            /** @brief 是否允许未鉴权读取 /Operations/Bootstrap 中的命令凭据。 */
-            bool ExposeBootstrapToken{false};
             /** @brief 可选的按源 IP 限流与认证失败封禁守卫。 */
             std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
         };
@@ -166,13 +164,6 @@ namespace Prism::Operations
          */
         [[nodiscard]] auto LocalEndpoint() const
             -> Endpoint;
-
-        /**
-         * @brief 读取 listener 的运行和停机请求状态。
-         * @return 运行中且未记录停机请求时返回 true，否则返回 false；不代表连接已退栈。
-         */
-        [[nodiscard]] auto IsRunning() const noexcept
-            -> bool;
 
     private:
         /** @brief listener 和连接使用的共享内部状态。 */

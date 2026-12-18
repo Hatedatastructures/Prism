@@ -32,7 +32,7 @@ TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如�
 | TCP listener、worker 或 session 调度 | `Runtime/` | `Test/Property/LifecycleProp.cpp` 及 Runtime 相关性能/属性用例 |
 | UDP 或 QUIC 入口和准入 | `Network/Boundary/` | 对应 Boundary 与 QUIC 性能/协议测试 |
 | DNS、上游拨号或通用转发 | `Network/Dns/`、`Network/Transport/` | `Test/Property/TransportProp.cpp` 及拨号/DNS 相关性能测试 |
-| HTTP 管理 API | `Application/Admin/`、`Application/Commands/` | Admin 路由与命令实现；Web 界面另看 `Web/` |
+| HTTP 管理 API | `Application/Admin/`、`Application/Commands/` | Admin 路由、会话认证与命令实现 |
 
 第一次改一个模块时，同时查看该模块的 `CMakeLists.txt`：target 清单表达模块的编译边界。只找到头文件并不一定代表它已被目标编译或导出。
 

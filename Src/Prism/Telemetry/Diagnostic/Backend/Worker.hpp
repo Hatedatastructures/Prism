@@ -64,7 +64,6 @@ namespace Prism::Diagnose::Detail
                 State.WorkerFailed_.store(true, std::memory_order_release);
                 const auto Written = State.Write_.load(std::memory_order_acquire);
                 const auto Read = State.Read_.exchange(Written, std::memory_order_acq_rel);
-                State.RenderFailures_.fetch_add(Written - Read, std::memory_order_relaxed);
                 for (auto Index = Read; Index < Written; ++Index)
                 {
                     auto& Record = State.Queue_[Index % State.Settings_.Logging.QueueCapacity];
@@ -193,7 +192,6 @@ namespace Prism::Diagnose::Detail
             }
             if (!Snapshot.Epoch)
             {
-                State.RenderFailures_.fetch_add(1U, std::memory_order_relaxed);
                 State.LastProcessedSequence_.store(Snapshot.Sequence, std::memory_order_release);
                 return std::nullopt;
             }
@@ -201,7 +199,6 @@ namespace Prism::Diagnose::Detail
             const auto Sinks = Epoch.Sinks.load(std::memory_order_acquire);
             if (!Sinks)
             {
-                State.RenderFailures_.fetch_add(1U, std::memory_order_relaxed);
                 State.LastProcessedSequence_.store(Snapshot.Sequence, std::memory_order_release);
                 return std::nullopt;
             }

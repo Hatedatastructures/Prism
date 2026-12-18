@@ -242,55 +242,6 @@ namespace Prism::Transport
         std::span<std::byte> Buffer_;
     };
 
-    auto ReplayIo::CloseUnderlying()
-        -> Net::awaitable<ControlResult>
-    {
-        co_await Net::this_coro::throw_if_cancelled(false);
-        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        auto Self = std::static_pointer_cast<ReplayIo>(shared_from_this());
-        if (Self->ClosingUnderlying_.exchange(true, std::memory_order_acq_rel))
-            co_return std::unexpected(Fault::Failure{Fault::Code::WouldBlock});
-
-        /** @brief 在作用域退出时清除升级活动标志。 */
-        struct EscalationGuard final
-        {
-            /** @brief 关闭下层操作的并发占用标志。 */
-            std::atomic_bool& Active;
-
-            /** @brief 关闭操作退出时清除占用标志。 */
-            ~EscalationGuard()
-            {
-                Active.store(false, std::memory_order_release);
-            }
-        } Guard{Self->ClosingUnderlying_};
-
-        co_await Net::dispatch(Self->Executor(), Net::use_awaitable);
-
-        const auto ExistingClose = co_await Self->CloseReceipt()->AwaitCloseDispatch();
-        if (!ExistingClose)
-            co_return std::unexpected(ExistingClose.error());
-
-        if (!Self->UnderlyingCloseDelivered_ && Self->Inner_)
-        {
-            const auto Closed = Self->Inner_->Close();
-            if (!Closed)
-                co_return Closed;
-            const auto ChildClose = co_await Self->Inner_->CloseReceipt()->AwaitCloseDispatch();
-            if (!ChildClose)
-                co_return std::unexpected(ChildClose.error());
-            Self->Activity_.RequireChildDrain();
-            Self->UnderlyingCloseDelivered_ = true;
-        }
-        Self->Mode_ = ReplayMode::Owned;
-        const auto Closed = Self->IoTransport::Close();
-        if (!Closed)
-            co_return Closed;
-        const auto CloseDispatch = co_await Self->CloseReceipt()->AwaitCloseDispatch();
-        if (!CloseDispatch)
-            co_return std::unexpected(CloseDispatch.error());
-        co_return Closed;
-    }
-
     auto ReplayIo::OwnsClose() const noexcept
         -> bool
     {

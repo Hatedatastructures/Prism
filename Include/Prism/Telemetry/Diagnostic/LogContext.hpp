@@ -23,14 +23,6 @@ namespace Prism::Diagnose
         class CtxDecoder;
         class CtxSnap;
     } // namespace Detail
-    /** @brief 诊断上下文操作可能遇到的错误。 */
-    enum class ContextError : std::uint8_t
-    {
-        /** @brief 第五个不同 per-call 字段被拒绝。 */
-        ContextCapacityExceeded,
-        /** @brief 长期上下文池无法取得槽。 */
-        ResourceUnavailable,
-    };
 
     /**
      * @brief 不可变、值语义诊断上下文。
@@ -39,9 +31,6 @@ namespace Prism::Diagnose
     class LogContext final
     {
     public:
-        /** @brief 临时上下文允许的不同字段数。 */
-        static constexpr std::size_t InlineBindingCapacity = 4U;
-
         /**
          * @brief 创建没有字段和渲染代次的空上下文。
          * @return 空上下文值。
@@ -102,12 +91,6 @@ namespace Prism::Diagnose
                 Result.Failed_ = true;
                 return Result;
             }
-            for (std::size_t Index = 0U; Index < InlineCount_; ++Index)
-            {
-                Storage->Set(Inline_[Index]);
-            }
-            Result.Inline_ = {};
-            Result.InlineCount_ = 0U;
             if constexpr (Definition::ContextIdentity)
             {
                 const auto Id = Detail::ToUnsigned(Input);
@@ -129,44 +112,6 @@ namespace Prism::Diagnose
         }
 
         /**
-         * @brief 派生最多容纳四个不同字段的临时上下文。
-         * @tparam Definition 字段定义类型。
-         * @tparam Value 输入值类型。
-         * @param Key 字段键。
-         * @param Input 字段值；文本只接受左值，须保活至最后一次使用此上下文的同步操作返回。
-         * @return 派生上下文；槽位不足或原上下文失败时返回对应错误。
-         * @details 队列同步捕获独立的字节快照。
-         */
-        template <typename Definition, typename Value>
-            requires(FieldValueCompatible<FieldKey<Definition>, Value> && !Definition::ContextIdentity &&
-                (!IsTextFieldKind(Definition::Kind) || std::is_lvalue_reference_v<Value>))
-        [[nodiscard]] auto TryWith(const FieldKey<Definition> Key, Value&& Input) const noexcept
-            -> std::expected<LogContext, ContextError>
-        {
-            static_assert(static_cast<std::size_t>(Definition::Id) < FieldTable::Count);
-            if (Failed_)
-            {
-                return std::unexpected(ContextError::ResourceUnavailable);
-            }
-            auto Result = *this;
-            const auto Binding = MakeBinding(Key, std::forward<Value>(Input));
-            for (std::size_t Index = 0U; Index < InlineCount_; ++Index)
-            {
-                if (Result.Inline_[Index].Id == Binding.Id)
-                {
-                    Result.Inline_[Index] = Binding;
-                    return Result;
-                }
-            }
-            if (InlineCount_ == InlineBindingCapacity)
-            {
-                return std::unexpected(ContextError::ContextCapacityExceeded);
-            }
-            Result.Inline_[Result.InlineCount_++] = Binding;
-            return Result;
-        }
-
-        /**
          * @brief 长期槽未能取得时为 true；保持观察失败与业务失败分离。
          * @return 此上下文记录了长期槽取得失败时为 true，否则为 false。
          */
@@ -174,20 +119,6 @@ namespace Prism::Diagnose
             -> bool
         {
             return Failed_;
-        }
-
-        /**
-         * @brief 返回上下文拥有的固定前缀视图，借用期限不超过该 owner。
-         * @return 固定前缀视图；没有长期上下文时为空视图。
-         */
-        [[nodiscard]] auto CompactPrefix() const noexcept
-            -> std::string_view
-        {
-            if (Auxiliary_)
-            {
-                return Auxiliary_->Prefix.View();
-            }
-            return {};
         }
 
         /**
@@ -217,13 +148,6 @@ namespace Prism::Diagnose
             }
             return {};
         }
-
-        /**
-         * @brief 合并长期与 per-call 覆盖字段，返回实际不同字段数。
-         * @return 去重后的字段数量。
-         */
-        [[nodiscard]] auto FieldCount() const noexcept
-            -> std::size_t;
 
     private:
         friend class Detail::CtxDecoder;
@@ -260,21 +184,10 @@ namespace Prism::Diagnose
             return Result;
         }
 
-        /**
-         * @brief 检查临时字段中是否含指定标识。
-         * @param Id 要查找的字段标识。
-         * @return 已存在时为 true，否则为 false。
-         */
-        [[nodiscard]] auto ContainsInline(const FieldId Id) const noexcept
-            -> bool;
-        /** @brief 保存临时字段绑定的内联槽；其中的文本可以是借用视图。 */
-        std::array<Detail::FieldBinding, InlineBindingCapacity> Inline_{};
         /** @brief 共享持有的长期字段和固定前缀存储。 */
         Detail::ContextOwner Auxiliary_{};
         /** @brief 上下文持有的渲染代次 pin，可为空。 */
         RenderEpochPin Epoch_{};
-        /** @brief 当前使用的临时字段槽数量。 */
-        std::uint8_t InlineCount_{0U};
         /** @brief 是否曾因长期上下文槽不可用而派生失败。 */
         bool Failed_{false};
     };

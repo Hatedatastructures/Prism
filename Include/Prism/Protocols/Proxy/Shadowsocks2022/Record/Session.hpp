@@ -8,18 +8,15 @@
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Category.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Transport/Io/Completion.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Record/Window.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Session/State.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Wire/Chunk.hpp>
 
-#include <boost/asio/associated_allocator.hpp>
-#include <boost/asio/associated_cancellation_slot.hpp>
-#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/system/system_error.hpp>
 
 #include <algorithm>
 #include <array>
@@ -343,57 +340,7 @@ namespace Prism::Shadowsocks2022::detail
             -> Net::awaitable<Prism::Fault::Failure>;
 
         /** @brief 转发完成回调关联属性的直连记录完成处理器。 */
-        struct RecordIoCompletion final
-        {
-            using executor_type = Net::associated_executor_t<Completion>;
-            using allocator_type = Net::associated_allocator_t<Completion>;
-            using cancellation_slot_type = Net::associated_cancellation_slot_t<Completion>;
-
-            Completion Handler;
-
-            [[nodiscard]] auto get_executor() const noexcept
-                -> executor_type
-            {
-                return Net::get_associated_executor(Handler);
-            }
-
-            [[nodiscard]] auto get_allocator() const noexcept
-                -> allocator_type
-            {
-                return Net::get_associated_allocator(Handler);
-            }
-
-            [[nodiscard]] auto get_cancellation_slot() const noexcept
-                -> cancellation_slot_type
-            {
-                return Net::get_associated_cancellation_slot(Handler);
-            }
-
-            auto operator()(std::exception_ptr Failure, Prism::IoResult Result)
-                -> void
-            {
-                if (Failure)
-                {
-                    try
-                    {
-                        std::rethrow_exception(Failure);
-                    }
-                    catch (const boost::system::system_error& Error)
-                    {
-                        Result = Prism::IoResult{0,
-                            Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()))};
-                    }
-                    catch (...)
-                    {
-                        Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
-                    }
-                }
-                if (Handler)
-                {
-                    std::move(Handler)(Result);
-                }
-            }
-        };
+        using RecordIoCompletion = Prism::Transport::IoCompletion<>;
 
         /**
          * @brief 将协议错误值映射为失败值。

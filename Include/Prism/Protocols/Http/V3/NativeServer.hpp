@@ -64,40 +64,6 @@ namespace Prism::Http3
     /** @brief 接收服务端会话观察事件的回调。 */
     using NativeServerSessionObserver = std::function<void(NativeServerSessionEvent)>;
 
-    /**
-     * @brief 获取服务端会话阶段的名称。
-     * @param Stage 要查询的阶段。
-     * @return 对应静态名称；无法识别时返回 Unknown。
-     */
-    [[nodiscard]] constexpr auto NativeServerSessionStageName(const NativeServerSessionStage Stage) noexcept
-        -> std::string_view
-    {
-        switch (Stage)
-        {
-        case NativeServerSessionStage::RunStarted:
-            return "RunStarted";
-        case NativeServerSessionStage::OpenHttp3Streams:
-            return "OpenHttp3Streams";
-        case NativeServerSessionStage::InitializeHttp3:
-            return "InitializeHttp3";
-        case NativeServerSessionStage::NewStream:
-            return "NewStream";
-        case NativeServerSessionStage::DataEvent:
-            return "DataEvent";
-        case NativeServerSessionStage::RequestEvent:
-            return "RequestEvent";
-        case NativeServerSessionStage::SubmitResponse:
-            return "SubmitResponse";
-        case NativeServerSessionStage::DrainOutput:
-            return "DrainOutput";
-        case NativeServerSessionStage::Error:
-            return "Error";
-        case NativeServerSessionStage::RunFinished:
-            return "RunFinished";
-        }
-        return "Unknown";
-    }
-
     /** @brief 单个 QUIC owner 的 HTTP/3 流准入、事件处理与生命周期观察配置。 */
     struct NativeServerSessionOptions final
     {

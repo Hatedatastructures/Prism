@@ -67,44 +67,4 @@ namespace Prism::Runtime::Detail
         std::atomic<std::size_t> ActiveCount{0U};
     };
 
-    /** @brief 在作用域退出时标记监听器操作完成。 */
-    class ListenerCompletionGuard final
-    {
-    public:
-        /**
-         * @brief 按值保留要在作用域退出时通知的完成状态。
-         * @param CompletionValue 完成状态，可为空。
-         */
-        explicit ListenerCompletionGuard(std::shared_ptr<ListenDone> CompletionValue)
-            : Value(std::move(CompletionValue))
-        {
-        }
-
-        /** @brief 完成状态非空时标记完成。 */
-        ~ListenerCompletionGuard() noexcept
-        {
-            if (Value)
-            {
-                Value->Complete();
-            }
-        }
-
-        /**
-         * @brief 禁止复制完成守卫。
-         * @param 1 被禁止复制的守卫。
-         */
-        ListenerCompletionGuard(const ListenerCompletionGuard&) = delete;
-
-        /**
-         * @brief 禁止复制赋值完成守卫。
-         * @param 1 被禁止复制的守卫。
-         * @return 此操作已禁用。
-         */
-        auto operator=(const ListenerCompletionGuard&) -> ListenerCompletionGuard& = delete;
-
-    private:
-        /** @brief 作用域退出时通知的完成状态。 */
-        std::shared_ptr<ListenDone> Value;
-    };
-
 } // namespace Prism::Runtime::Detail

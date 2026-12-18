@@ -10,7 +10,6 @@
 #include <Prism/Protocols/Proxy/Trojan/Wire/Credential.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Wire/Parser.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Wire/Request.hpp>
-#include <Prism/Protocols/Proxy/TrustTunnel/Packet.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Auth/Header.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Auth/Id.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Wire/Request.hpp>
@@ -291,67 +290,6 @@ namespace
             EXPECT_FALSE(WrongParser.IsDone());
             EXPECT_TRUE(static_cast<bool>(WrongEc));
         }
-    }
-
-    TEST(ProtocolCodecPropertyTest, TrustTunnelDgramLengthFramingLargeAndCoalesced)
-    {
-        // CE-4 反例回归：2 字节长度定界 + ReadExact 必须完整支持 >512B 负载与多包粘包
-        Net::io_context Ioc;
-        Prism::Testing::RunCoro(Ioc,
-            [&]() -> Net::awaitable<void>
-            {
-                auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(Ioc.get_executor());
-                auto ClientUp = std::make_shared<Prism::MemStream>(std::move(ClientRaw));
-                auto ServerUp = std::make_shared<Prism::MemStream>(std::move(ServerRaw));
-
-                auto ClientDgram = Prism::Trusttunnel::Dgram::Create({ClientUp});
-                auto ServerDgram = Prism::Trusttunnel::Dgram::Create({ServerUp});
-                EXPECT_TRUE(ClientDgram.has_value());
-                EXPECT_TRUE(ServerDgram.has_value());
-
-                std::mt19937_64 Rng(0x7A057004ULL);
-                struct PacketCase
-                {
-                    std::string Host;
-                    std::uint16_t Port;
-                    std::vector<std::uint8_t> Payload;
-                };
-                std::vector<PacketCase> Cases;
-                const std::array<std::size_t, 8> Sizes = {0U, 1U, 255U, 512U, 513U, 1400U, 2048U, 4096U};
-                for (const auto Size : Sizes)
-                {
-                    PacketCase Item;
-                    Item.Host = RandomDomain(Rng, 3U, 255U);
-                    Item.Port = static_cast<std::uint16_t>(1U + (Rng() % 65534U));
-                    Item.Payload.resize(Size);
-                    FillBytes(Rng, Item.Payload);
-                    Cases.push_back(std::move(Item));
-                }
-
-                // 连续背靠背发送全部 datagram，制造粘包场景
-                for (const auto& Item : Cases)
-                {
-                    const auto Sent = co_await (*ClientDgram)->AsyncSendTo(Item.Host, Item.Port, Item.Payload);
-                    EXPECT_TRUE(Sent.has_value());
-                }
-
-                for (const auto& Expected : Cases)
-                {
-                    std::string GotHost;
-                    std::uint16_t GotPort = 0;
-                    std::vector<std::uint8_t> GotPayload;
-                    const auto Recv = co_await (*ServerDgram)->AsyncReceiveFrom(GotHost, GotPort, GotPayload);
-                    EXPECT_TRUE(Recv.has_value());
-                    EXPECT_EQ(GotHost, Expected.Host);
-                    EXPECT_EQ(GotPort, Expected.Port);
-                    EXPECT_EQ(GotPayload, Expected.Payload);
-                }
-
-                const auto CReceipt = co_await Prism::Testing::CloseFixture(*ClientDgram);
-                const auto SReceipt = co_await Prism::Testing::CloseFixture(*ServerDgram);
-                Prism::Testing::ExpectFixtureCloseReceipt(CReceipt);
-                Prism::Testing::ExpectFixtureCloseReceipt(SReceipt);
-            });
     }
 
     TEST(ProtocolCodecPropertyTest, RestlsBaseHasherEquivalenceZeroCopyAndTamperReject)

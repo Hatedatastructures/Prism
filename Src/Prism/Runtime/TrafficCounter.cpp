@@ -340,18 +340,6 @@ namespace Prism::Runtime
             Counters_.Get({Scope::Stream, Id.Value(), Metric::Errors, Parent})};
     }
 
-    auto TrafficCnt::ProtocolInstanceValue(const Prism::GenerationId Generation,
-        const std::uint64_t Instance) const noexcept
-        -> Prism::Statistics::TrafficValue
-    {
-        using Scope = Prism::Statistics::Scope;
-        using Metric = Prism::Statistics::Metric;
-        return {Counters_.Get({Scope::ProtocolInstance, Instance, Metric::UpBytes, {}, Generation}),
-            Counters_.Get({Scope::ProtocolInstance, Instance, Metric::DownBytes, {}, Generation}),
-            Counters_.Get({Scope::ProtocolInstance, Instance, Metric::Events, {}, Generation}),
-            Counters_.Get({Scope::ProtocolInstance, Instance, Metric::Errors, {}, Generation})};
-    }
-
     auto TrafficCnt::Dropped() const noexcept
         -> std::uint64_t
     {

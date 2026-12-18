@@ -175,15 +175,6 @@ namespace Prism::Transport
         [[nodiscard]] auto Release()
             -> SharedIoTransport override;
 
-        /**
-         * @brief 接管并请求底层载体关闭。
-         * @return 等待关闭派发结果；重叠调用返回 WouldBlock，其他失败返回关闭错误。
-         * @details 子活动退出仍须通过 Activity 排空。
-         * @note 关闭流程屏蔽取消；调用者须保持本对象存活至协程取得自身引用。
-         */
-        [[nodiscard]] auto CloseUnderlying()
-            -> Net::awaitable<ControlResult>;
-
     protected:
         /**
          * @brief 查询是否持有下层关闭权限。
@@ -275,8 +266,6 @@ namespace Prism::Transport
         std::weak_ptr<RelayLease> RelayLease_;
         /** @brief 是否已成功转交下层关闭请求。 */
         bool UnderlyingCloseDelivered_{false};
-        /** @brief 是否有 CloseUnderlying 操作在途。 */
-        std::atomic_bool ClosingUnderlying_{false};
         /** @brief 本层活动和下层关闭转交后的组合排空状态。 */
         ActivityOwner Activity_;
     };

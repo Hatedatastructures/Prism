@@ -112,15 +112,6 @@ namespace Prism::Runtime
         return Services_;
     }
 
-    auto Session::SetGenerationUseLease(Prism::Foundation::GenerationUseLease Value) noexcept
-        -> bool
-    {
-        if (!Value || GenerationUse_)
-            return false;
-        GenerationUse_ = std::move(Value);
-        return true;
-    }
-
     auto Session::SetDeferredCleanup(std::shared_ptr<Prism::Executor::ClosingResource> Value)
         -> void
     {

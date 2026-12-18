@@ -315,13 +315,6 @@ namespace Prism::Transport::Detail
                 -> void;
 
             /**
-             * @brief 请求将数据槽回收任务投递至原执行域；控制槽使用通知通道。
-             * @note 串行执行域可使当前完成回调退出后再回收。
-             */
-            auto DeferRetirement() noexcept
-                -> void;
-
-            /**
              * @brief 将被丢弃的处理器保存在预建槽中，避免其持有的资源先于失败标记析构。
              * @param Handler 按值移交的处理器。
              */
@@ -352,8 +345,6 @@ namespace Prism::Transport::Detail
             std::size_t Index_;
             /** @brief 完成处理是否已返回。 */
             bool Returned_{false};
-            /** @brief 数据槽是否要求推迟到后续 turn 回收。 */
-            bool Deferred_{false};
         };
 
         /**

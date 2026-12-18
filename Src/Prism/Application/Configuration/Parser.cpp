@@ -193,6 +193,7 @@ namespace Prism::Application::Configuration
                         WipeString(Protocol.Quic->Uuid);
                     }
                 }
+                WipeString(Configuration_->Operations.Auth.PasswordHash);
             }
 
             PrismConfig* Configuration_{nullptr};
@@ -227,7 +228,7 @@ namespace Prism::Application::Configuration
                     return true;
                 }
             }
-            return false;
+            return !Configuration.Operations.Auth.PasswordHash.empty();
         }
 
         [[nodiscard]] auto ParseConfiguration(const std::string_view Json)
@@ -278,12 +279,6 @@ namespace Prism::Application::Configuration
 
     } // namespace
 
-    auto ConfigParser::ParseJson(const std::string_view Json)
-        -> Result
-    {
-        return Parse(ParseRequest{Json, {}});
-    }
-
     auto ConfigParser::SerializeJson(const PrismConfig& Configuration)
         -> SerializationResult
     {
@@ -307,6 +302,14 @@ namespace Prism::Application::Configuration
 
         Detail::SensitiveStringMapWiper ConfigurationWiper(Configuration->Secrets);
         ConfigurationInlineSecretWiper InlineWiper(*Configuration);
+        const bool InlineAdminSecret = !Configuration->Operations.Auth.PasswordSecretRef.empty() &&
+            Configuration->Secrets.contains(Configuration->Operations.Auth.PasswordSecretRef);
+        if (InlineAdminSecret)
+        {
+            return std::unexpected(MakeConfigurationError(ConfigurationErrorCode::InvalidValue,
+                "Operations.Auth.PasswordSecretRef",
+                "admin password secret cannot be embedded inline in configuration Secrets"));
+        }
         auto ExternalResolver = std::move(Request.Options.Secrets).TakeCallbackValue();
         auto Resolution = std::make_unique<Detail::SecretResolutionTransaction>(Configuration->Secrets,
             std::move(ExternalResolver));
@@ -364,6 +367,14 @@ namespace Prism::Application::Configuration
 
         Detail::SensitiveStringMapWiper ConfigurationWiper(Configuration->Secrets);
         ConfigurationInlineSecretWiper InlineWiper(*Configuration);
+        const bool InlineAdminSecret = !Configuration->Operations.Auth.PasswordSecretRef.empty() &&
+            Configuration->Secrets.contains(Configuration->Operations.Auth.PasswordSecretRef);
+        if (InlineAdminSecret)
+        {
+            return std::unexpected(MakeConfigurationError(ConfigurationErrorCode::InvalidValue,
+                "Operations.Auth.PasswordSecretRef",
+                "admin password secret cannot be embedded inline in configuration Secrets"));
+        }
         auto ExternalResolver = std::move(Request.Options.Secrets).TakeCallbackValue();
         auto Resolution = std::make_unique<Detail::SecretResolutionTransaction>(
             std::move(Configuration->Secrets), std::move(ExternalResolver));
@@ -380,22 +391,6 @@ namespace Prism::Application::Configuration
         InlineWiper.Release();
         ConfigurationWiper.Release();
         return PrepConfig{std::move(*Configuration), std::move(Resolution)};
-    }
-
-    auto ConfigParser::LoadFile(LoadRequest Request)
-        -> Result
-    {
-        std::ifstream File(Request.Path, std::ios::binary);
-        if (!File)
-        {
-            return std::unexpected(ConfigError{ConfigurationErrorCode::FileOpen, Request.Path.string(),
-                "cannot open Prism.json"});
-        }
-
-        std::string Json;
-        Detail::SensitiveStringWiper JsonWiper(Json);
-        Json.assign(std::istreambuf_iterator<char>(File), std::istreambuf_iterator<char>());
-        return Parse(ParseRequest{Json, std::move(Request.Options)});
     }
 
 } // namespace Prism::Application::Configuration

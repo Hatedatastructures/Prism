@@ -201,25 +201,7 @@ namespace Prism::Anytls::Detail
     [[nodiscard]] inline auto RelayFailureFromException(const std::exception_ptr Exception) noexcept
         -> Prism::Fault::Failure
     {
-        try
-        {
-            if (Exception)
-                std::rethrow_exception(Exception);
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            const auto Native = static_cast<std::error_code>(Error.code());
-            return Prism::Fault::FromNative(Native);
-        }
-        catch (const std::system_error& Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
+        return Prism::Fault::FromException(Exception, Prism::Fault::Code::IoError, Prism::Fault::Code::IoError);
     }
 
     /** @brief 保存子流中继结果和异常。 */

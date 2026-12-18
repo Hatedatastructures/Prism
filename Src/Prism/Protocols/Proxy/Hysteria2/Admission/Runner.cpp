@@ -78,7 +78,6 @@ namespace Prism::Hysteria2
             const auto Closed = CloseStream(Provider);
             if (!Closed)
                 RecordAttemptFailure(Closed.error());
-            LastError_ = MapAuthError(Lease.error());
             return;
         }
         const auto RetainedProvider = Provider;
@@ -179,7 +178,6 @@ namespace Prism::Hysteria2
             const auto Closed = CloseDatagram(Provider);
             if (!Closed)
                 RecordAttemptFailure(Closed.error());
-            LastError_ = AdmissionError::DatagramQuota;
             return;
         }
         const auto RetainedProvider = Provider;
@@ -257,23 +255,6 @@ namespace Prism::Hysteria2
             auto Error = std::current_exception();
             RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(Error));
             RecordFatal(std::move(Error));
-        }
-    }
-
-    auto ConnAdmit::MapAuthError(const AuthError Error) noexcept
-        -> AdmissionError
-    {
-        switch (Error)
-        {
-        case AuthError::StreamQuota:
-        case AuthError::AccountQuota:
-            return AdmissionError::StreamQuota;
-        case AuthError::Closed:
-            return AdmissionError::Closed;
-        case AuthError::InvalidRequest:
-            return AdmissionError::InvalidRequest;
-        default:
-            return AdmissionError::AuthenticationRequired;
         }
     }
 } // namespace Prism::Hysteria2

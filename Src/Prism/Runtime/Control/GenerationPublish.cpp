@@ -50,15 +50,6 @@ namespace Prism::Runtime
             });
     }
 
-    auto GenPublish::RetainedCount() const noexcept
-        -> std::size_t
-    {
-        const auto State = State_.load(std::memory_order_acquire);
-        const auto RetiredCount = static_cast<std::size_t>(std::count_if(State->RetiredGenerations.begin(),
-            State->RetiredGenerations.end(), [](const Retired& Entry) { return !Entry.Owner.expired(); }));
-        return RetiredCount + static_cast<std::size_t>(State->Active != nullptr);
-    }
-
     auto GenPublish::Load() const noexcept
         -> AccountSnapshotPin
     {

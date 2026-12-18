@@ -120,16 +120,6 @@ namespace Prism::Runtime
             -> Prism::Statistics::TrafficValue;
 
         /**
-         * @brief 配置实例下标仅在本代唯一，不混合热更新前后同号实例。
-         * @param Generation 实例所属配置代次。
-         * @param Instance 该代次内的协议实例下标。
-         * @return 该实例的上传、下载、事件和错误计数快照。
-         */
-        [[nodiscard]] auto ProtocolInstanceValue(Prism::GenerationId Generation,
-            std::uint64_t Instance) const noexcept
-            -> Prism::Statistics::TrafficValue;
-
-        /**
          * @brief 查询已接受入队的观察数。
          * @return 所有 producer 成功入队的观察总数。
          */

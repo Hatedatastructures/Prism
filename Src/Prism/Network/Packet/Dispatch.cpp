@@ -74,7 +74,6 @@ namespace Prism::Boundary
                 const BoundaryDispatchEvent Accepted{BoundaryDispatchStage::RawAssociationAccepted,
                     Packet.Classification.Kind, Packet.Classification.Route, Packet.Payload.size()};
                 Notify(Accepted);
-                DatagramPackets_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
             if (Raw == RawDispatchResult::ReservationFailed)
@@ -93,14 +92,12 @@ namespace Prism::Boundary
                 if (Admission == QuicAdmissionDisposition::Accepted)
                 {
                     Notify(BoundaryDispatchStage::QuicAdmissionAccepted, Packet);
-                    QuicPackets_.fetch_add(1, std::memory_order_relaxed);
                     return;
                 }
                 if (Admission == QuicAdmissionDisposition::CapacityExceeded)
                 {
                     Notify(BoundaryDispatchStage::QuicAdmissionRejected, Packet);
                     Notify(BoundaryDispatchStage::Rejected, Packet);
-                    RejectedPackets_.fetch_add(1, std::memory_order_relaxed);
                     return;
                 }
                 if (Admission == QuicAdmissionDisposition::Rejected)
@@ -137,18 +134,9 @@ namespace Prism::Boundary
             {
                 Options_.Datagram(Packet.Own());
             }
-            DatagramPackets_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         Reject(Packet);
-    }
-
-    auto DatagramDispatch::Snapshot() const noexcept
-        -> BoundarySnapshot
-    {
-        return {QuicPackets_.load(std::memory_order_relaxed),
-            DatagramPackets_.load(std::memory_order_relaxed),
-            RejectedPackets_.load(std::memory_order_relaxed)};
     }
 
     auto DatagramDispatch::TryDispatchKnown(const BoundaryPacketView& Packet)
@@ -166,7 +154,6 @@ namespace Prism::Boundary
         if (Known == QuicAdmissionDisposition::Accepted)
         {
             Notify(BoundaryDispatchStage::QuicAdmissionAccepted, Packet);
-            QuicPackets_.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
         Notify(BoundaryDispatchStage::QuicAdmissionRejected, Packet);
@@ -254,7 +241,6 @@ namespace Prism::Boundary
             Notify(BoundaryDispatchStage::PacketReceived, Packet);
             Notify(BoundaryDispatchStage::RawAssociationAccepted, Packet);
         }
-        DatagramPackets_.fetch_add(Accepted, std::memory_order_relaxed);
         return Accepted;
     }
 
@@ -262,7 +248,6 @@ namespace Prism::Boundary
         -> void
     {
         Notify(BoundaryDispatchStage::Rejected, Packet);
-        RejectedPackets_.fetch_add(1, std::memory_order_relaxed);
     }
 
     auto DatagramDispatch::Notify(const BoundaryDispatchEvent Event) noexcept

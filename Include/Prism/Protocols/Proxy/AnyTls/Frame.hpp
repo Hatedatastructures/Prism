@@ -158,23 +158,4 @@ namespace Prism::Anytls
         std::optional<Prism::Fault::Failure> Terminal_{};
     };
 
-    /**
-     * @brief 将拥有型帧构建为字节。
-     * @param Value 按值移交的帧。
-     * @return 完整帧字节；载荷超过长度字段上限时返回空缓冲。
-     * @note 输出缓冲的分配异常向调用者传播。
-     */
-    [[nodiscard]] auto Encode(Frame Value)
-        -> std::vector<std::byte>;
-
-    /**
-     * @brief 同步复制借用型帧到 owning wire 缓冲。
-     * @param Value 借用型帧；函数不保留载荷引用。
-     * @return 完整 wire 字节；载荷超出长度字段时返回空缓冲。
-     * @details 不执行 I/O 或改变传输状态。
-     * @note 输出缓冲的分配异常向调用者传播。
-     */
-    [[nodiscard]] auto EncodeView(FrameView Value)
-        -> std::vector<std::byte>;
-
 } // namespace Prism::Anytls

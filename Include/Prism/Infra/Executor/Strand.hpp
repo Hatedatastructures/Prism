@@ -167,8 +167,6 @@ namespace Prism::Executor
 
     /** @brief 默认未跟踪的零锁单线程 worker 执行器。 */
     using SerialIoExecutor = BasicSerialIoExecutor<boost::asio::io_context::executor_type>;
-    /** @brief 带 tracked 工作属性的零锁单线程 worker 执行器。 */
-    using TrackedSerialIoExecutor = BasicSerialIoExecutor<TrackedIoExecutor>;
 
     static_assert(sizeof(SerialIoExecutor) <=
             sizeof(boost::asio::execution::detail::any_executor_base::object_type),

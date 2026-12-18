@@ -514,8 +514,6 @@ namespace Prism::Application
             std::make_shared<Prism::Runtime::GenPublish>()};
         /** @brief 启动时保存的配置文件路径。 */
         std::filesystem::path ConfigurationPath;
-        /** @brief 管理接口使用的 Web 资源目录。 */
-        std::filesystem::path OperationsWebDirectory;
         /** @brief 进程运行时及其 worker 集合的独占 owner。 */
         std::unique_ptr<Prism::Runtime::Process> Process;
         /** @brief TCP listener 与连接使用的资源 owner。 */

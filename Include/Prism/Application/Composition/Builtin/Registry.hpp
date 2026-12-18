@@ -53,16 +53,6 @@ namespace Prism::Composition::Builtin
             -> Prism::Foundation::Expected<std::shared_ptr<const BuiltSnap>>;
 
         /**
-         * @brief 查询注册表是否已经冻结。
-         * @return 已冻结返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsFrozen() const noexcept
-            -> bool
-        {
-            return Frozen_;
-        }
-
-        /**
          * @brief 查询已注册项数量。
          * @return 当前注册项数。
          */

@@ -25,6 +25,7 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/system/error_code.hpp>
+#include <openssl/mem.h>
 
 #include <array>
 #include <atomic>
@@ -40,6 +41,60 @@
 
 namespace Prism::Operations::HttpConnection
 {
+
+    /** @brief 作用域结束时擦除可能含凭据或令牌的字符串缓冲区。 */
+    struct ScopedStringWiper final
+    {
+        /** @brief 绑定待擦除的字符串指针。 */
+        explicit ScopedStringWiper(std::string& TargetValue) noexcept
+            : Target(&TargetValue)
+        {
+        }
+
+        /** @brief 离开作用域时清零并释放敏感内容。 */
+        ~ScopedStringWiper() noexcept
+        {
+            if (Target != nullptr && !Target->empty())
+            {
+                OPENSSL_cleanse(Target->data(), Target->size());
+                Target->clear();
+            }
+        }
+
+        ScopedStringWiper(const ScopedStringWiper&) = delete;
+        auto operator=(const ScopedStringWiper&)
+            -> ScopedStringWiper& = delete;
+
+        /** @brief 待擦除的字符串指针。 */
+        std::string* Target{nullptr};
+    };
+
+    /** @brief 作用域结束时擦除固定大小的字符接收缓冲区。 */
+    template <std::size_t Size>
+    struct ScopedChunkWiper final
+    {
+        /** @brief 绑定待擦除的栈上字符接收缓冲区。 */
+        explicit ScopedChunkWiper(std::array<char, Size>& TargetValue) noexcept
+            : Target(&TargetValue)
+        {
+        }
+
+        /** @brief 离开作用域时用 OPENSSL_cleanse 覆写目标缓冲区。 */
+        ~ScopedChunkWiper() noexcept
+        {
+            if (Target != nullptr)
+            {
+                OPENSSL_cleanse(Target->data(), Target->size());
+            }
+        }
+
+        ScopedChunkWiper(const ScopedChunkWiper&) = delete;
+        auto operator=(const ScopedChunkWiper&)
+            -> ScopedChunkWiper& = delete;
+
+        /** @brief 待擦除的栈上接收缓冲区指针。 */
+        std::array<char, Size>* Target{nullptr};
+    };
 
     /**
      * @brief 取消读取期限任务并确保失败由服务 owner 收口。
@@ -94,6 +149,7 @@ namespace Prism::Operations::HttpConnection
         }
         RequestLease Lease{Budget, MaxRequestBytes};
         std::array<char, 4096> Chunk{};
+        ScopedChunkWiper ChunkWiper{Chunk};
         Detail::RequestReadState ReadState;
         try
         {
@@ -216,6 +272,7 @@ namespace Prism::Operations::HttpConnection
         -> Net::awaitable<RequestResponse>
     {
         RequestResponse Result;
+        ScopedStringWiper RawBytesWiper{Input.Bytes};
         Result.Terminal = Input.Terminal;
         if (Connection->CloseRequested.load(std::memory_order_acquire))
         {
@@ -298,6 +355,7 @@ namespace Prism::Operations::HttpConnection
         boost::system::error_code Error;
         /** @brief 写完响应后先关闭 socket，再发布回执；避免观察者推进 Drain 时连接仍为 OPEN。 */
         auto Response = std::move(Routed.Body);
+        ScopedStringWiper ResponseWiper{Response};
         auto Delivery = std::move(Routed.Delivery);
         std::size_t Written{};
         std::exception_ptr WriteException;

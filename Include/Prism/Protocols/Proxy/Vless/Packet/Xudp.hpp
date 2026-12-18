@@ -59,8 +59,6 @@ namespace Prism::Vless::Xudp
     inline constexpr std::uint8_t FamilyIpv6 = 0x03U;
     /** @brief 帧内 16 位载荷长度允许的最大字节数。 */
     inline constexpr std::size_t MaxDatagram = 65535U;
-    /** @brief 上游回包超时常量。 */
-    inline constexpr auto ResponseTimeout = std::chrono::seconds(5);
 
     /**
      * @struct Frame
@@ -97,15 +95,6 @@ namespace Prism::Vless::Xudp
      */
     [[nodiscard]] auto ReadAddress(std::span<const std::uint8_t> Data)
         -> std::optional<Address>;
-
-    /**
-     * @brief 从入站传输读取并解析一条 XUDP 帧。
-     * @param Inbound 协程共享持有的入站传输。
-     * @return 等待读帧结束；成功返回帧，失败返回协议或传输错误。
-     * @note 本次读取禁用超出当前字段长度的预读。
-     */
-    [[nodiscard]] auto ReadFrame(Prism::SharedIoTransport Inbound)
-        -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>;
 
     /** @brief 一条完整回包；Payload 只借用到同步构建返回。 */
     struct Reply final

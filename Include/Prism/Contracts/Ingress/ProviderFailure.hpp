@@ -38,8 +38,6 @@ namespace Prism::Contract
         MissingExporter,
         /** @brief 缺少出站服务。 */
         MissingEgress,
-        /** @brief 监听器选择不唯一。 */
-        AmbiguousListener,
         /** @brief 分发能力不可用。 */
         DispatchUnavailable
     };

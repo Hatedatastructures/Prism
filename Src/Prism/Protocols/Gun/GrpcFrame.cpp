@@ -29,30 +29,6 @@ namespace Prism::Gun::Grpc
         return Output;
     }
 
-    auto EncodeTunMessage(const std::span<const std::byte> Payload)
-        -> std::vector<std::byte>
-    {
-        if (Payload.size() > static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()))
-        {
-            return {};
-        }
-        std::array<std::uint8_t, Prism::Gun::MaxVarintLen> Varint{};
-        const auto Length = Prism::Gun::EncodeVarint(static_cast<std::uint32_t>(Payload.size()), Varint);
-        if (Length == 0U)
-        {
-            return {};
-        }
-        std::vector<std::byte> Output;
-        Output.reserve(1U + Length + Payload.size());
-        Output.push_back(std::byte{0x0A});
-        for (std::size_t Index = 0; Index < Length; ++Index)
-        {
-            Output.push_back(static_cast<std::byte>(Varint[Index]));
-        }
-        Output.insert(Output.end(), Payload.begin(), Payload.end());
-        return Output;
-    }
-
     auto DecodeTunMessage(const std::span<const std::byte> Message)
         -> std::optional<std::vector<std::byte>>
     {

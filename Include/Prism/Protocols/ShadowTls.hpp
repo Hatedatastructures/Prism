@@ -82,14 +82,6 @@ namespace Prism::Shadowtls
     [[nodiscard]] auto ToFaultFailure(const Failure& Value) noexcept
         -> Prism::Fault::Failure;
 
-    /**
-     * @brief 将领域错误分类转换为协议错误码。
-     * @param Code 要转换的领域错误分类。
-     * @return 对应的协议错误码；没有专门映射的分类返回 IoError。
-     */
-    [[nodiscard]] auto ToProtocolError(Prism::Fault::Code Code) noexcept
-        -> Prism::Error;
-
     /** @brief ShadowTLS 服务端认证配置。 */
     struct ServerConfig
     {
@@ -122,15 +114,6 @@ namespace Prism::Shadowtls
     /** @brief 服务端方向的记录标签。 */
     inline constexpr char TagServer = 'S';
 
-    /** @brief 一端 ShadowTLS application-data 的方向标签。 */
-    struct RecordDirections final
-    {
-        /** @brief 写入记录使用的方向标签。 */
-        char Write{TagClient};
-        /** @brief 读取记录使用的方向标签。 */
-        char Read{TagServer};
-    };
-
     /** @brief 表示初始化记录认证链时使用的输入。 */
     enum class RecordSeed : std::uint8_t
     {
@@ -152,15 +135,6 @@ namespace Prism::Shadowtls
 
     /** @brief ShadowTLS 对外字节流句柄；协议状态保留在 Detail owner。 */
     using SharedConn = std::shared_ptr<Prism::IoTransport>;
-
-    /** @brief 保存标准服务端握手后的首包和连接。 */
-    struct ServerHandover final
-    {
-        /** @brief 已认证的原始 ClientHello record。 */
-        std::vector<std::uint8_t> ClientHelloWire;
-        /** @brief 已握手连接的共享 owner。 */
-        SharedConn Connection;
-    };
 
     namespace Detail
     {

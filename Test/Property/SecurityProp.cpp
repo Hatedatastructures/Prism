@@ -5,6 +5,8 @@
 #include <Prism/Application/Admin/Http/Router.hpp>
 #include <Prism/Application/Admin/Http/Server.hpp>
 #include <Prism/Application/Admin/Models.hpp>
+#include <Prism/Application/Admin/SessionStore.hpp>
+#include <Prism/Infra/Crypto/PasswordHash.hpp>
 #include <Prism/Application/Assembly/Network.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/TlsAdmission.hpp>
 #include <Prism/Application/Configuration/Model/Config.hpp>
@@ -513,49 +515,54 @@ namespace
         EXPECT_TRUE(Guard->IsBanned(Source));
     }
 
+    auto LoadDefaultConfig()
+        -> Configuration::PrismConfig
+    {
+        auto Loaded = Configuration::ConfigParser::PrepareFile({.Path = FindDefaultConfigPath()});
+        EXPECT_TRUE(Loaded.has_value()) << Loaded.error().Message;
+        return Loaded->Configuration();
+    }
+
     TEST(SecurityPropertyTest, SessionDialUsesApplicationOutboundPolicy)
     {
         Net::io_context Io;
         Tcp::acceptor Acceptor(Io, Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
         const auto Destination = MakeTarget("127.0.0.1", Acceptor.local_endpoint().port());
-        auto Config = Configuration::ConfigParser::LoadFile({.Path = FindDefaultConfigPath()});
-        ASSERT_TRUE(Config.has_value()) << Config.error().Message;
-        const auto Restricted = Prism::Application::Assembly::MakeSessionDial(Io.get_executor(), *Config, {});
+        auto Config = LoadDefaultConfig();
+        const auto Restricted = Prism::Application::Assembly::MakeSessionDial(Io.get_executor(), Config, {});
         const auto Denied = RunCoro(Io, Restricted(Destination));
         ASSERT_FALSE(Denied.has_value());
         EXPECT_EQ(Denied.error().Code, Code::Forbidden);
 
-        Config->Runtime.AllowPrivateOutbound = true;
-        const auto Allowed = Prism::Application::Assembly::MakeSessionDial(Io.get_executor(), *Config, {});
+        Config.Runtime.AllowPrivateOutbound = true;
+        const auto Allowed = Prism::Application::Assembly::MakeSessionDial(Io.get_executor(), Config, {});
         const auto Connected = RunCoro(Io, Allowed(Destination));
         EXPECT_TRUE(Connected.has_value());
     }
 
     TEST(SecurityPropertyTest, ConfigValidationRejectsWeakTlsAndDefaultsOperationsOff)
     {
-        auto Loaded = Prism::Application::Configuration::ConfigParser::LoadFile(
-            Prism::Application::Configuration::LoadRequest{.Path = FindDefaultConfigPath()});
-        ASSERT_TRUE(Loaded.has_value()) << Loaded.error().Message;
-        auto Config = std::move(*Loaded);
+        auto Config = LoadDefaultConfig();
         Config.NativeTls.MinVersion = "TLS1.3";
-        const auto Serialized = Prism::Application::Configuration::ConfigParser::SerializeJson(Config);
+        const auto Serialized = Configuration::ConfigParser::SerializeJson(Config);
         ASSERT_TRUE(Serialized.has_value());
-        const auto Reparsed = Prism::Application::Configuration::ConfigParser::ParseJson(*Serialized);
+        const auto Reparsed = Configuration::ConfigParser::Parse({.Json = *Serialized});
         ASSERT_TRUE(Reparsed.has_value()) << Reparsed.error().Message;
         EXPECT_FALSE(Reparsed->Runtime.AllowPrivateOutbound);
         EXPECT_FALSE(Reparsed->Operations.Enabled);
-        EXPECT_FALSE(Reparsed->Operations.ExposeBootstrapToken);
+        EXPECT_TRUE(Reparsed->Operations.Auth.PasswordHash.empty());
+        EXPECT_TRUE(Reparsed->Operations.Auth.PasswordSecretRef.empty());
         EXPECT_EQ(Reparsed->NativeTls.MinVersion, "TLS1.3");
 
         auto WeakTls = Config;
         WeakTls.NativeTls.MinVersion = "TLS1.0";
-        const auto WeakTlsJson = Prism::Application::Configuration::ConfigParser::SerializeJson(WeakTls);
+        const auto WeakTlsJson = Configuration::ConfigParser::SerializeJson(WeakTls);
         ASSERT_TRUE(WeakTlsJson.has_value());
-        EXPECT_FALSE(Prism::Application::Configuration::ConfigParser::ParseJson(*WeakTlsJson).has_value());
+        EXPECT_FALSE(Configuration::ConfigParser::Parse({.Json = *WeakTlsJson}).has_value());
 
         const Configuration::OperationsConfiguration Operations;
         EXPECT_FALSE(Operations.Enabled);
-        EXPECT_FALSE(Operations.ExposeBootstrapToken);
+        EXPECT_TRUE(Operations.Auth.PasswordHash.empty());
         const Configuration::RuntimeConfiguration Runtime;
         EXPECT_FALSE(Runtime.AllowPrivateOutbound);
         EXPECT_EQ(Runtime.MaxConnections, Config.Runtime.MaxConnections);
@@ -567,49 +574,45 @@ namespace
 
     TEST(SecurityPropertyTest, ConfigValidationChecksCredentialsOnNonLoopbackListeners)
     {
-        auto Config = Configuration::ConfigParser::LoadFile({.Path = FindDefaultConfigPath()});
-        ASSERT_TRUE(Config.has_value()) << Config.error().Message;
-        ASSERT_FALSE(Config->Accounts.empty());
-        Config->Accounts.front().Credential = "security-fixture-credential";
-        Config->Accounts.front().Credentials.emplace("trojan", "password");
-        const auto Loopback = Configuration::ConfigParser::SerializeJson(*Config);
+        auto Config = LoadDefaultConfig();
+        ASSERT_FALSE(Config.Accounts.empty());
+        Config.Accounts.front().Credential = "security-fixture-credential";
+        Config.Accounts.front().Credentials.emplace("trojan", "password");
+        const auto Loopback = Configuration::ConfigParser::SerializeJson(Config);
         ASSERT_TRUE(Loopback.has_value());
-        EXPECT_TRUE(Configuration::ConfigParser::ParseJson(*Loopback).has_value());
+        EXPECT_TRUE(Configuration::ConfigParser::Parse({.Json = *Loopback}).has_value());
 
-        Config->Listeners.Tcp.front().Address = "::";
-        const auto Public = Configuration::ConfigParser::SerializeJson(*Config);
+        Config.Listeners.Tcp.front().Address = "::";
+        const auto Public = Configuration::ConfigParser::SerializeJson(Config);
         ASSERT_TRUE(Public.has_value());
-        const auto Rejected = Configuration::ConfigParser::ParseJson(*Public);
+        const auto Rejected = Configuration::ConfigParser::Parse({.Json = *Public});
         ASSERT_FALSE(Rejected.has_value());
         EXPECT_EQ(Rejected.error().Path, "Accounts[0].Credentials.trojan");
 
-        Config->Accounts.front().Credentials.clear();
-        Config->Accounts.front().SecretRef = "fixture-reference";
-        Config->Secrets["fixture-reference"] = "change-me";
-        const auto Referenced = Configuration::ConfigParser::SerializeJson(*Config);
+        Config.Accounts.front().Credentials.clear();
+        Config.Accounts.front().SecretRef = "fixture-reference";
+        Config.Secrets["fixture-reference"] = "change-me";
+        const auto Referenced = Configuration::ConfigParser::SerializeJson(Config);
         ASSERT_TRUE(Referenced.has_value());
-        const auto SecretRejected = Configuration::ConfigParser::ParseJson(*Referenced);
+        const auto SecretRejected = Configuration::ConfigParser::Parse({.Json = *Referenced});
         ASSERT_FALSE(SecretRejected.has_value());
         EXPECT_EQ(SecretRejected.error().Path, "Accounts[0].SecretRef");
     }
 
     TEST(SecurityPropertyTest, ConfigValidationChecksCarrierPasswordFromSecrets)
     {
-        auto Config = Configuration::ConfigParser::LoadFile({.Path = FindDefaultConfigPath()});
-        ASSERT_TRUE(Config.has_value()) << Config.error().Message;
-        Config->Listeners.Tcp.front().Address = "0.0.0.0";
-        Config->Secrets["fixture-carrier"] = "password";
-        Config->Carriers.emplace_back(Prism::Contract::TransportConfig{
-            .Id = "fixture-carrier",
+        auto Config = LoadDefaultConfig();
+        Config.Listeners.Tcp.front().Address = "0.0.0.0";
+        Config.Secrets["fixture-carrier"] = "password";
+        Config.Carriers.emplace_back(Prism::Contract::TransportConfig{.Id = "fixture-carrier",
             .Name = "fixture-carrier",
             .Builtin = "shadowtls",
-            .Options = Prism::Contract::ShadowTlsOptions{
-                .PasswordSecretRef = "fixture-carrier",
+            .Options = Prism::Contract::ShadowTlsOptions{.PasswordSecretRef = "fixture-carrier",
                 .HandshakeDest = "example.com:443",
                 .ServerNames = {"example.com"}}});
-        const auto Json = Configuration::ConfigParser::SerializeJson(*Config);
+        const auto Json = Configuration::ConfigParser::SerializeJson(Config);
         ASSERT_TRUE(Json.has_value());
-        const auto Rejected = Configuration::ConfigParser::ParseJson(*Json);
+        const auto Rejected = Configuration::ConfigParser::Parse({.Json = *Json});
         ASSERT_FALSE(Rejected.has_value());
         EXPECT_EQ(Rejected.error().Path, "Carriers[0].Options.PasswordSecretRef");
     }
@@ -630,14 +633,14 @@ namespace
         Candidate.Runtime.AuthBanSeconds = 30;
         Candidate.Operations.Timeout = 2000;
         Candidate.Operations.MaxConnections = 16;
-        Candidate.Operations.ExposeBootstrapToken = true;
+        Candidate.Operations.Auth.SessionIdleSeconds = 300;
         EXPECT_EQ(RestartRequiredFields({Current, Candidate}), (std::vector<std::string>{
             "Runtime.MaxConnectionsPerIp", "Runtime.MaxAdmissionsPerIpPerSecond", "Runtime.IngressBurstPerIp",
             "Runtime.AuthFailureThreshold", "Runtime.AuthBanSeconds", "Operations.Timeout",
-            "Operations.MaxConnections", "Operations.ExposeBootstrapToken"}));
+            "Operations.MaxConnections", "Operations.Auth.SessionIdleSeconds"}));
     }
 
-    TEST(SecurityPropertyTest, OperationsDisablesBootstrapTokenAndBansBruteForceFailures)
+    TEST(SecurityPropertyTest, OperationsRequiresAdminAuthAndBansBruteForceFailures)
     {
         Net::io_context Ioc;
         ScopedIoThread IoScope(Ioc);
@@ -646,8 +649,13 @@ namespace
         Prism::Operations::BootstrapIdentity::Options IdentityOptions;
         IdentityOptions.Process = Prism::ProcessId{1};
         IdentityOptions.InstanceKey = "sec-prop";
-        IdentityOptions.Token.fill(0x5AU);
         auto Identity = std::make_shared<const Prism::Operations::BootstrapIdentity>(std::move(IdentityOptions));
+
+        auto Verifier = Prism::Crypto::MakePasswordVerifier("CorrectHorseBatteryStaple#2026!",
+            {.Cost = Prism::Crypto::MinScryptN, .BlockSize = 8U, .Parallelism = 1U});
+        ASSERT_TRUE(Verifier.has_value());
+        auto Sessions = std::make_shared<Prism::Operations::SessionStore>(
+            Prism::Operations::SessionStore::Options{.Verifier = std::move(*Verifier)});
 
         auto AdminGuard = Prism::Foundation::IngressGuard::Create(Prism::Foundation::IngressGuardConfig{
             .MaxConcurrentPerIp = 4U,
@@ -662,6 +670,7 @@ namespace
             .BindEndpoint = Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
             .OperationsRouter = Router,
             .Bootstrap = Identity,
+            .Sessions = Sessions,
             .MaxConnections = 4U,
             .Ingress = AdminGuard,
         };
@@ -671,22 +680,6 @@ namespace
         ASSERT_TRUE(Bound.has_value());
 
         const std::string HostHeader = "127.0.0.1:" + std::to_string(Bound->port());
-        const auto MetadataRes = Net::co_spawn(Ioc.get_executor(),
-            ExchangeHttp(Ioc, *Bound,
-                "GET /Operations/Metadata HTTP/1.1\r\nHost: " + HostHeader + "\r\nConnection: close\r\n\r\n"),
-            Net::use_future)
-                                     .get();
-        EXPECT_NE(MetadataRes.find("200"), std::string::npos);
-        EXPECT_EQ(MetadataRes.find("command_token"), std::string::npos);
-
-        const auto BootstrapRes = Net::co_spawn(Ioc.get_executor(),
-            ExchangeHttp(Ioc, *Bound,
-                "GET /Operations/Bootstrap HTTP/1.1\r\nHost: " + HostHeader + "\r\nConnection: close\r\n\r\n"),
-            Net::use_future)
-                                      .get();
-        EXPECT_NE(BootstrapRes.find("403"), std::string::npos);
-        EXPECT_EQ(BootstrapRes.find("command_token"), std::string::npos);
-
         const std::string BadHost = "GET /Operations/Overview HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n";
         for (int Attempt = 0; Attempt < 3; ++Attempt)
         {
@@ -696,17 +689,23 @@ namespace
         }
         EXPECT_FALSE(AdminGuard->IsBanned(Net::ip::address_v4::loopback()));
 
+        // 未携带管理员会话令牌时，所有接口（含 Metadata/Overview）均返回 401 并计入防暴破。
+        const auto UnauthMeta = Net::co_spawn(Ioc.get_executor(),
+            ExchangeHttp(Ioc, *Bound,
+                "GET /Operations/Metadata HTTP/1.1\r\nHost: " + HostHeader + "\r\nConnection: close\r\n\r\n"),
+            Net::use_future)
+                                    .get();
+        EXPECT_NE(UnauthMeta.find("401"), std::string::npos);
+        EXPECT_NE(UnauthMeta.find("WWW-Authenticate: Bearer"), std::string::npos);
+
         const std::string BadPost = "POST /Operations/Reload HTTP/1.1\r\nHost: " + HostHeader +
             "\r\nAuthorization: Bearer wrong-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        const auto Fail1 =
-            Net::co_spawn(Ioc.get_executor(), ExchangeHttp(Ioc, *Bound, BadPost), Net::use_future).get();
         const auto Fail2 =
             Net::co_spawn(Ioc.get_executor(), ExchangeHttp(Ioc, *Bound, BadPost), Net::use_future).get();
-        EXPECT_NE(Fail1.find("403"), std::string::npos);
-        EXPECT_NE(Fail2.find("403"), std::string::npos);
+        EXPECT_NE(Fail2.find("401"), std::string::npos);
         EXPECT_TRUE(AdminGuard->IsBanned(Net::ip::address_v4::loopback()));
 
-        // 已封禁 IP 的后续连接被立即拒绝关闭
+        // 已封禁 IP 的后续连接被立即拒绝关闭。
         const auto PostBan = Net::co_spawn(Ioc.get_executor(),
             ExchangeHttp(Ioc, *Bound,
                 "GET /Operations/Overview HTTP/1.1\r\nHost: " + HostHeader + "\r\nConnection: close\r\n\r\n"),

@@ -30,13 +30,13 @@ Listener 只负责在端口接收网络连接；ProtocolBinding 决定把连接�
 
 当前 QUIC binding 使用 HTTP/3 ALPN `h3`。还需配置 QUIC listener、协议的 `Quic` 选项和 `UdpEnabled: true` 的 binding；参考[协议支持说明](Protocols.md)及仓库的互操作 fixture。
 
-## Prism 构建为什么不需要 Node.js？
+## 为什么开启 Operations 后启动失败或接口全部返回 401？
 
-核心 `Prism` target 不需要 Node.js/npm。它们只在安装 Web 依赖并构建可选 `PrismWeb` target 时需要。
+`Operations` 采用 Fail-Closed（默认拒绝）认证模型：启用 `Operations.Enabled: true` 时，`Operations.Endpoint` 强制仅允许回环地址（`127.0.0.1`、`localhost`、`::1`），且必须在 `Operations.Auth.PasswordHash`（RFC 7914 `scrypt` 哈希，可通过 `Prism --hash-admin-password` 生成）与 `Operations.Auth.PasswordSecretRef`（环境变量 `PRISM_SECRET_<REF>`，最少 12 字符且拒绝内联 `Secrets` map）之间二选一，严禁明文密码，否则启动直接失败。除 `POST /Operations/Auth/Login` 外，所有 `/Operations/*` 端点均需携带 `Authorization: Bearer <64-hex-session-token>`。详见[管理 API](Operations.md)。
 
 ## 编辑配置文件后，运行中的 Prism 会自动更新吗？
 
-不会自动监视文件变化。配置里的 `HotReload` 默认关闭；仅编辑 JSON 不会改变已运行进程的配置。初学者修改设置后应先停掉服务，再用新配置重新启动。显式热重载则需要满足对应的服务端配置和管理操作条件。
+不会自动监视文件变化。示例配置里的 `HotReload` 默认关闭；仅编辑 JSON 不会改变已运行进程的配置。初学者修改设置后应先停掉服务，再用新配置重新启动。显式热重载则需要满足对应的服务端配置和管理操作条件；此外，所有 `Operations.*` 与 `Operations.Auth.*` 字段均不支持热重载，修改后必须重启进程。
 
 ## `127.0.0.1` 可以给另一台电脑连接吗？
 

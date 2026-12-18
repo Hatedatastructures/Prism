@@ -5,6 +5,7 @@
 #pragma once
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Transport/Io/Completion.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Http/V2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Http/V2/Session.hpp>
@@ -12,9 +13,6 @@
 #include <Prism/Protocols/Gun/GrpcApi.hpp>
 #include <Prism/Protocols/Gun/MessageParser.hpp>
 
-#include <boost/asio/associated_allocator.hpp>
-#include <boost/asio/associated_cancellation_slot.hpp>
-#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/dispatch.hpp>
@@ -22,7 +20,6 @@
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
-#include <boost/system/system_error.hpp>
 
 #include <algorithm>
 #include <array>
@@ -206,59 +203,7 @@ namespace Prism::Gun::Grpc::Detail
             -> Net::awaitable<std::size_t>;
 
         /** @brief 保活 GrpcPipe 并转发原完成回调关联属性的直连完成处理器。 */
-        struct IoCompletion final
-        {
-            using executor_type = Net::associated_executor_t<Completion>;
-            using allocator_type = Net::associated_allocator_t<Completion>;
-            using cancellation_slot_type = Net::associated_cancellation_slot_t<Completion>;
-
-            std::shared_ptr<GrpcPipe> Owner;
-            Completion Handler;
-
-            [[nodiscard]] auto get_executor() const noexcept
-                -> executor_type
-            {
-                return Net::get_associated_executor(Handler);
-            }
-
-            [[nodiscard]] auto get_allocator() const noexcept
-                -> allocator_type
-            {
-                return Net::get_associated_allocator(Handler);
-            }
-
-            [[nodiscard]] auto get_cancellation_slot() const noexcept
-                -> cancellation_slot_type
-            {
-                return Net::get_associated_cancellation_slot(Handler);
-            }
-
-            auto operator()(std::exception_ptr Failure, Prism::IoResult Result)
-                -> void
-            {
-                Owner.reset();
-                if (Failure)
-                {
-                    try
-                    {
-                        std::rethrow_exception(Failure);
-                    }
-                    catch (const boost::system::system_error& Error)
-                    {
-                        Result = Prism::IoResult{0,
-                            Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()))};
-                    }
-                    catch (...)
-                    {
-                        Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
-                    }
-                }
-                if (Handler)
-                {
-                    std::move(Handler)(Result);
-                }
-            }
-        };
+        using IoCompletion = Prism::Transport::IoCompletion<GrpcPipe>;
 
         [[nodiscard]] auto ReadPartialResult(std::span<std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>

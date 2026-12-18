@@ -58,15 +58,4 @@ namespace Prism::Trojan
     [[nodiscard]] auto BuildUdpPkt(const Address& Target, std::span<const std::uint8_t> Payload)
         -> std::vector<std::uint8_t>;
 
-    /**
-     * @brief 解析 Trojan UDP 帧。
-     * @param Data 输入数据，使用输出视图期间须保持有效。
-     * @param[out] Target 输出目标地址；失败时可能已部分修改。
-     * @param[out] Payload 成功时接收借用 Data 的载荷视图；失败时不修改。
-     * @return 成功返回 None，数据不足或格式无效时返回对应错误。
-     */
-    [[nodiscard]] auto ParseUdpPkt(std::span<const std::uint8_t> Data, Address& Target,
-        std::span<const std::uint8_t>& Payload)
-        -> Error;
-
 } // namespace Prism::Trojan

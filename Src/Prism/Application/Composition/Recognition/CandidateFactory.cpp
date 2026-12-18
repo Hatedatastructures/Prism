@@ -299,30 +299,6 @@ namespace Prism::Composition::Recognition
         return CandidateBinding{std::move(Spec), std::move(Handler)};
     }
 
-    auto CandidateFactory::MakeVless(CandidateOptions Options,
-        std::shared_ptr<const Prism::Vless::Binding> Owner,
-        std::optional<Prism::Composition::Provider::BoundMux> Mux)
-        -> std::optional<CandidateBinding>
-    {
-        return ProjectVless(std::move(Options), Owner, Mux);
-    }
-
-    auto CandidateFactory::MakeTrojan(CandidateOptions Options,
-        std::shared_ptr<const Prism::Trojan::Binding> Owner,
-        std::optional<Prism::Composition::Provider::BoundMux> Mux)
-        -> std::optional<CandidateBinding>
-    {
-        return ProjectTrojan(std::move(Options), Owner, Mux);
-    }
-
-    auto CandidateFactory::MakeVmess(CandidateOptions Options,
-        std::shared_ptr<const Prism::Vmess::Binding> Owner,
-        std::optional<Prism::Composition::Provider::BoundMux> Mux)
-        -> std::optional<CandidateBinding>
-    {
-        return ProjectVmess(std::move(Options), Owner, Mux);
-    }
-
     template <typename T>
     auto CandidateFactory::ProjectProvider(CandidateOptions Options, const T& Owner,
         const std::optional<Prism::Composition::Provider::BoundMux>& Mux)
