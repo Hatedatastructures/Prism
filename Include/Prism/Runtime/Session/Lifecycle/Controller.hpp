@@ -534,16 +534,6 @@ namespace Prism::Runtime
         }
 
         /**
-         * @brief 读取关闭已提交事实；实际交付和退休分别由 AwaitDelivery 与 Finalize 确认。
-         * @return 已记录关闭提交时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsClosed() const noexcept
-            -> bool
-        {
-            return State_->Closed.load();
-        }
-
-        /**
          * @brief 在提交动作前发布的关闭意图；不表示动作交付或资源退休。
          * @return 已发布关闭意图或已记录关闭提交时为 true，否则为 false。
          */
@@ -562,16 +552,6 @@ namespace Prism::Runtime
             -> bool
         {
             return Metrics().DrainBlocked;
-        }
-
-        /**
-         * @brief 读取关闭投递失败事实；失败实物保留于原 owner 和关闭存储。
-         * @return 关闭投递已失败时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsCloseDispatchFailed() const noexcept
-            -> bool
-        {
-            return State_->CloseDispatchFailed.load();
         }
 
     private:

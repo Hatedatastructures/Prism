@@ -226,12 +226,6 @@ namespace Prism::Network::Dns
         return false;
     }
 
-    auto RulesEngine::BlacklistSize() const noexcept
-        -> std::size_t
-    {
-        return BlacklistV4_.size() + BlacklistV6_.size() + NetsV4_.size() + NetsV6_.size();
-    }
-
     auto RulesEngine::LocateSlot(const std::string_view Pattern)
         -> RuleResult&
     {

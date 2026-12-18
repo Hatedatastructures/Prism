@@ -1,4 +1,5 @@
 /** @file Association.cpp @brief Hysteria2 单个 SessionId 的持久 UDP pump。 */
+#include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Pump/State.hpp>
 
 #include <boost/container/small_vector.hpp>
@@ -93,24 +94,7 @@ namespace Prism::Hysteria2
     [[nodiscard]] auto DatagramSession::PumpState::NetworkTarget(const Address& Input)
         -> std::expected<Prism::Network::Target, Prism::Fault::Failure>
     {
-        auto Encoding = Prism::Network::HostEncoding::Domain;
-        switch (Input.Type)
-        {
-        case AddressType::Ipv4:
-            Encoding = Prism::Network::HostEncoding::Ipv4Text;
-            break;
-        case AddressType::Ipv6:
-            Encoding = Prism::Network::HostEncoding::Ipv6Text;
-            break;
-        case AddressType::Domain:
-            break;
-        default:
-            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-        }
-        auto Host = Prism::Network::DecodeHost(Encoding, Input.Host);
-        if (!Host)
-            return std::unexpected(Host.error());
-        return Prism::Network::Target{std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
+        return Prism::Protocol::Common::ToNetworkTarget<Prism::Network::HostEncoding::Ipv6Text>(Input);
     }
 
     [[nodiscard]] auto DatagramSession::PumpState::ExceptionFailure(std::exception_ptr Error) noexcept

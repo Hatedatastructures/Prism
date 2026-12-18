@@ -40,13 +40,6 @@ namespace Prism::Account
          */
         [[nodiscard]] auto PerWorkerLimit() const noexcept
             -> std::uint64_t;
-
-        /**
-         * @brief 计算分片取整可能超出全局额度的单位数。
-         * @return 额度差值；无法计算时为零，乘法溢出时为整数上限。
-         */
-        [[nodiscard]] auto MaxOvershoot() const noexcept
-            -> std::uint64_t;
     };
 
     /** @brief 账户可使用的速率策略。 */

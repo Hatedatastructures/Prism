@@ -1,7 +1,7 @@
 /** @file Shadcn UI 代理账户管理页。 */
 import { useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ArrowUpRightFromSquare, CircleAlert, Ellipsis, RefreshCw } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, ArrowUpRightFromSquare, CircleAlert, Ellipsis, QrCode, RefreshCw } from 'lucide-react';
 import { NavLink, useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
@@ -40,6 +40,7 @@ import { WithTime } from '../TimeRange';
 import { useAdminInfiniteQuery, useAdminMutation, useAdminQuery, useBootstrapIdentity } from '../UseOps';
 import { AcctUsage } from './AcctUsage';
 import { AccountContext } from './AcctContext';
+import { AccountSubStudio } from './AccountSubStudio';
 import { Proportion } from '../Overview/Activity';
 
 /** @brief 账户列表支持的状态筛选值。 */
@@ -63,6 +64,7 @@ export default function AcctPage(): ReactNode {
     useMobileMasterFocus(MobileView);
     const [RevokeTarget, SetRevokeTarget] = useState<string | null>(null);
     const [CloseSessions, SetCloseSessions] = useState(true);
+    const [StudioOpen, SetStudioOpen] = useState(false);
     const AccountsQuery = useAdminInfiniteQuery('accounts', (Source, Page) => Source.GetAccounts(Page));
     const GroupsQuery = useAdminInfiniteQuery('account-groups', (Source, Page) => Source.GetGroups(Page));
     const Revoke = useAdminMutation((Source, Input: Readonly<{ Id: string; CloseSessions: boolean }>) =>
@@ -158,19 +160,27 @@ export default function AcctPage(): ReactNode {
             MobileView={MobileView}
             Title="代理账户"
             Actions={
-                <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => void Refresh()}
-                    disabled={
-                        AccountsQuery.isFetching || GroupsQuery.isFetching || SessionsQuery.isFetching
-                    }>
-                    <RefreshCw
-                        className={AccountsQuery.isFetching ? 'animate-spin' : ''}
-                        aria-hidden="true"
-                    />
-                    刷新快照
-                </Button>
+                <div className="account-page-actions">
+                    <Button
+                        type="button"
+                        onClick={() => SetStudioOpen(true)}>
+                        <QrCode aria-hidden="true" />
+                        生成账户与二维码
+                    </Button>
+                    <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => void Refresh()}
+                        disabled={
+                            AccountsQuery.isFetching || GroupsQuery.isFetching || SessionsQuery.isFetching
+                        }>
+                        <RefreshCw
+                            className={AccountsQuery.isFetching ? 'animate-spin' : ''}
+                            aria-hidden="true"
+                        />
+                        刷新快照
+                    </Button>
+                </div>
             }>
             <div className="access-workspace prism-spread">
                 <section
@@ -338,6 +348,7 @@ export default function AcctPage(): ReactNode {
                     </p>
                 </section>
             </div>
+            <AccountSubStudio Open={StudioOpen} OnOpenChange={SetStudioOpen} />
         </WorkspacePage>
     );
 }

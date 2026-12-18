@@ -40,8 +40,6 @@ namespace Prism::Transport
         using CarrierPtr = Prism::SharedIoTransport;
         /** @brief Asio 底层载体类型。 */
         using lowest_layer_type = Prism::IoTransport;
-        /** @brief 本适配层的类型。 */
-        using LowestLayerType = Connector;
 
         /**
          * @brief 接管载体的共享句柄。
@@ -105,26 +103,6 @@ namespace Prism::Transport
         {
             assert(Trans_ && "Connector used after Release()");
             return *Trans_;
-        }
-
-        /**
-         * @brief 获取当前适配层。
-         * @return 当前对象的借用引用。
-         */
-        [[nodiscard]] auto LowestLayer() noexcept
-            -> Connector&
-        {
-            return *this;
-        }
-
-        /**
-         * @brief 获取当前适配层的只读引用。
-         * @return 当前对象的借用引用。
-         */
-        [[nodiscard]] auto LowestLayer() const noexcept
-            -> const Connector&
-        {
-            return *this;
         }
 
         /**

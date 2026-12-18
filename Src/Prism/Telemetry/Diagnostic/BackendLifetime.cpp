@@ -126,30 +126,6 @@ namespace Prism::Diagnose::Detail
         return Owner_->QueueHighWatermark();
     }
 
-    auto BackLife::TerminalFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Owner_->TerminalFailures();
-    }
-
-    auto BackLife::CaptureFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Owner_->CaptureFailures();
-    }
-
-    auto BackLife::RenderFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Owner_->RenderFailures();
-    }
-
-    auto BackLife::SinkFailures() const noexcept
-        -> std::uint64_t
-    {
-        return Owner_->SinkFailures();
-    }
-
     auto BackLife::Written() const noexcept
         -> std::uint64_t
     {

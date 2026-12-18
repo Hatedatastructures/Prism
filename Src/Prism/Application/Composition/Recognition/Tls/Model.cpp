@@ -1,6 +1,7 @@
 /** @file Model.cpp @brief TLS candidate policy 的规范化与匹配实现。 */
 
 #include <Prism/Application/Composition/Recognition/Transport/TlsModel.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 
 #include <algorithm>
 
@@ -12,99 +13,27 @@ namespace Prism::Composition::Recognition
         auto Normalize(const std::string_view Value)
             -> std::string
         {
+            const auto Clean = Prism::Text::StripTrailingDots(Value);
             std::string Result;
-            Result.reserve(Value.size());
-            for (const auto Character : Value)
+            Result.reserve(Clean.size());
+            for (const auto Character : Clean)
             {
-                const auto Byte = static_cast<unsigned char>(Character);
-                unsigned char Lower = Byte;
-                if (Byte >= 'A' && Byte <= 'Z')
-                {
-                    Lower = static_cast<unsigned char>(Byte + ('a' - 'A'));
-                }
-                Result.push_back(static_cast<char>(Lower));
-            }
-            while (!Result.empty() && Result.back() == '.')
-            {
-                Result.pop_back();
+                Result.push_back(Prism::Text::ToLowerAscii(Character));
             }
             return Result;
         }
 
         namespace
         {
-            [[nodiscard]] auto FoldAsciiLower(const unsigned char Byte) noexcept
-                -> unsigned char
-            {
-                if (Byte >= 'A' && Byte <= 'Z')
-                {
-                    return static_cast<unsigned char>(Byte + ('a' - 'A'));
-                }
-                return Byte;
-            }
-
-            [[nodiscard]] auto StripTrailingDots(std::string_view Value) noexcept
-                -> std::string_view
-            {
-                while (!Value.empty() && Value.back() == '.')
-                {
-                    Value.remove_suffix(1);
-                }
-                return Value;
-            }
-
-            [[nodiscard]] auto EqualsIgnoreAsciiCase(const std::string_view Left,
-                const std::string_view Right) noexcept
-                -> bool
-            {
-                if (Left.size() != Right.size())
-                {
-                    return false;
-                }
-                for (std::size_t Index = 0; Index < Left.size(); ++Index)
-                {
-                    if (FoldAsciiLower(static_cast<unsigned char>(Left[Index])) !=
-                        FoldAsciiLower(static_cast<unsigned char>(Right[Index])))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }
-
             [[nodiscard]] auto MatchesServerNameFast(const std::string_view ServerName,
                 const std::vector<std::string>& Patterns) noexcept
                 -> bool
             {
-                const auto Host = StripTrailingDots(ServerName);
-                if (Host.empty())
-                {
-                    return false;
-                }
                 for (const auto& RawPattern : Patterns)
                 {
-                    const auto Pattern = StripTrailingDots(RawPattern);
-                    if (Pattern.empty())
-                    {
-                        continue;
-                    }
-                    if (EqualsIgnoreAsciiCase(Pattern, Host))
+                    if (Prism::Text::MatchesDomainPattern(RawPattern, ServerName))
                     {
                         return true;
-                    }
-                    if (Pattern.size() > 2U && Pattern[0] == '*' && Pattern[1] == '.')
-                    {
-                        const auto Suffix = Pattern.substr(1U);
-                        if (Host.size() > Suffix.size())
-                        {
-                            const auto PrefixLen = Host.size() - Suffix.size();
-                            const auto Prefix = Host.substr(0, PrefixLen);
-                            if (Prefix.find('.') == std::string_view::npos &&
-                                EqualsIgnoreAsciiCase(Host.substr(PrefixLen), Suffix))
-                            {
-                                return true;
-                            }
-                        }
                     }
                 }
                 return false;

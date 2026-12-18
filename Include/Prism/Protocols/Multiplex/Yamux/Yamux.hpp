@@ -49,20 +49,6 @@ namespace Prism::Mux::Yamux
     using Session = Mux::Session<Detail::Codec, Memory>;
 
     /**
-     * @brief 创建 yamux 会话并尝试启动帧任务。
-     * @tparam Memory 会话内存策略。
-     * @param Raw 按值传入并由会话持有的底层载体。
-     * @param Options 会话选项，调用期间借用。
-     * @return Raw 为空时返回空指针；否则返回会话，启动失败时会话可能已关闭。
-     */
-    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    [[nodiscard]] inline auto MakeSession(SharedIoTransport Raw, const SessionOptions& Options = {})
-        -> std::shared_ptr<Session<Memory>>
-    {
-        return Session<Memory>::Create(std::move(Raw), Options);
-    }
-
-    /**
      * @brief 创建并绑定服务端会话容器。
      * @tparam Memory 会话内存策略。
      * @param Upstream 按值接收的共享载体。

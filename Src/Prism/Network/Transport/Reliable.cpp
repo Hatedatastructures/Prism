@@ -755,18 +755,6 @@ namespace Prism::Transport
             {Endpoint, Timeout}, Executor()});
     }
 
-    auto Reliable::ReleaseSocket() noexcept
-        -> std::optional<SocketType>
-    {
-        if (RelayReserved_ || RelayBorrowed_ || DirectWriteBorrowed_ || HasDirectState())
-        {
-            return std::nullopt;
-        }
-        auto Result = std::move(Socket_);
-        Socket_.reset();
-        return Result;
-    }
-
     auto Reliable::DataPlaneLeaf() noexcept
         -> std::shared_ptr<Reliable>
     {

@@ -151,14 +151,4 @@ namespace Prism::Vmess::detail
         std::span<const std::uint8_t, 16> Plain)
         -> std::array<std::uint8_t, 16>;
 
-    /**
-     * @brief AES-128-ECB 无填充解密。
-     * @param Key 16 字节密钥。
-     * @param Cipher 16 字节密文。
-     * @return 16 字节明文；解密失败时返回全零数组。
-     */
-    [[nodiscard]] auto AesEcbDecrypt(std::span<const std::uint8_t, 16> Key,
-        std::span<const std::uint8_t, 16> Cipher)
-        -> std::array<std::uint8_t, 16>;
-
 } // namespace Prism::Vmess::detail

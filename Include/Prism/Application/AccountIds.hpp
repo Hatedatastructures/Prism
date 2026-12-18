@@ -177,16 +177,6 @@ namespace Prism::Application
             return Accounts_.size();
         }
 
-        /**
-         * @brief 查询已提交的凭据域名称数量。
-         * @return 正式凭据域名称数，不包括候选名称。
-         */
-        [[nodiscard]] auto ScopeCount() const noexcept
-            -> std::size_t
-        {
-            return Scopes_.size();
-        }
-
     private:
         /** @brief 已提交的账户名称和身份。 */
         std::map<std::string, Prism::AccountId, std::less<>> Accounts_;

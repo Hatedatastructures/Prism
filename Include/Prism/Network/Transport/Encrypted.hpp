@@ -132,14 +132,6 @@ namespace Prism::Transport
             -> const StreamType&;
 
         /**
-         * @brief 共享持有当前 TLS 流。
-         * @return 流的共享指针；流已移交时为空。
-         * @details 流状态须在原执行域访问。
-         */
-        [[nodiscard]] auto StreamOwner() const noexcept
-            -> SharedStream;
-
-        /**
          * @brief 原域停止全部发起者后排他移交 TLS 流。
          * @return 成功返回流；封止、流为空或活动未退出时返回错误并保留现有资源。
          */

@@ -60,32 +60,4 @@ namespace Prism::Hysteria2
     {
         return NextLayer_.get();
     }
-
-    template <Prism::Memory::Restrict Memory>
-    auto Conn<Memory>::IsValid() const noexcept
-        -> bool
-    {
-        return NextLayer_ != nullptr && Handshaken_;
-    }
-
-    template <Prism::Memory::Restrict Memory>
-    auto Conn<Memory>::Underlying() noexcept
-        -> SharedIoTransport
-    {
-        return NextLayer_;
-    }
-
-    template <Prism::Memory::Restrict Memory>
-    auto Conn<Memory>::Arena() noexcept
-        -> Prism::Memory::ResourcePointer
-    {
-        return Mem_.Arena();
-    }
-
-    template <Prism::Memory::Restrict Memory>
-    auto Conn<Memory>::Parsed() const
-        -> const Message&
-    {
-        return Parsed_;
-    }
 } // namespace Prism::Hysteria2

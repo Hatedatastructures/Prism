@@ -206,23 +206,6 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 借用服务端握手解析的消息。
-         * @return 内部消息引用；连接销毁时失效，后续成功握手可能更新其内容。
-         */
-        [[nodiscard]] auto Parsed() const
-            -> const Message&;
-
-        /**
-         * @brief 移出账户租约。
-         * @return 当前保存的租约；再次调用得到已移出状态。
-         */
-        [[nodiscard]] auto TakeAuthLease()
-            -> Prism::Account::AccountLease
-        {
-            return std::move(AuthLease_);
-        }
-
-        /**
          * @brief 获取当前保存的账户标识。
          * @return 认证器成功时保存的标识；未更新时为默认值或先前值。
          */
@@ -355,28 +338,6 @@ namespace Prism::Hysteria2
          */
         [[nodiscard]] auto Release()
             -> SharedIoTransport override;
-
-        /**
-         * @brief 查询是否已握手且仍持有底层传输。
-         * @return 两个条件均满足时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsValid() const noexcept
-            -> bool;
-
-        /**
-         * @brief 获取底层传输的共享句柄。
-         * @return 底层句柄；没有底层传输时为空。
-         */
-        [[nodiscard]] auto Underlying() noexcept
-            -> SharedIoTransport;
-
-        /**
-         * @brief 借用会话内存资源。
-         * @return 内存策略提供的资源指针；不保证超过本连接的存续期。
-         * @note 调用方负责使用该资源分配的对象的生命周期。
-         */
-        [[nodiscard]] auto Arena() noexcept
-            -> Prism::Memory::ResourcePointer;
 
     private:
         /**

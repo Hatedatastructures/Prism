@@ -20,15 +20,13 @@ namespace Prism::Application::Storage::Detail
 
 namespace Prism::Application::Storage
 {
-    /** @brief 打开进程存储所需的目录、运行标识和历史预算。 */
+    /** @brief 打开进程存储所需的目录和运行标识。 */
     struct StorageOptions final
     {
         /** @brief 两库和目录锁所在的目录。 */
         std::filesystem::path Directory;
         /** @brief 本次运行标识；为空时在初始化时生成。 */
         std::string Incarnation;
-        /** @brief 历史存储预算，单位为字节。 */
-        std::uint64_t HistoryBudgetBytes{4ULL * 1024ULL * 1024ULL * 1024ULL};
     };
 
     /**

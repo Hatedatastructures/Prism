@@ -143,16 +143,6 @@ namespace Prism::Diagnose::Detail
             return Dropped_[static_cast<std::size_t>(Level)].load(std::memory_order_relaxed);
         }
 
-        /**
-         * @brief 读取丢弃的审计记录数。
-         * @return 已记录的丢弃次数。
-         */
-        [[nodiscard]] auto TerminalFailures() const noexcept
-            -> std::uint64_t
-        {
-            return TerminalFailures_.load(std::memory_order_relaxed);
-        }
-
     private:
         /** @brief 允许 BackOwner 管理队列、epoch 和输出资源。 */
         friend class BackOwner;
@@ -345,12 +335,6 @@ namespace Prism::Diagnose::Detail
         std::atomic<bool> WorkerFailed_{false};
         /** @brief 因入队竞争、容量或槽申请失败而丢弃的记录数。 */
         std::array<std::atomic<std::uint64_t>, LevelCount> Dropped_{};
-        /** @brief 因队列失败而丢弃的审计记录数。 */
-        std::atomic<std::uint64_t> TerminalFailures_{0U};
-        /** @brief 队列额度、消息或上下文捕获失败的累计次数。 */
-        std::atomic<std::uint64_t> CaptureFailures_{0U};
-        /** @brief 消息因代次失效、sink 缺失或 worker 异常而未渲染的次数。 */
-        std::atomic<std::uint64_t> RenderFailures_{0U};
         /** @brief 写出、刷新、清理或关闭输出的失败次数。 */
         std::atomic<std::uint64_t> SinkFailures_{0U};
         /** @brief 是否记录过使后续刷新或关闭失败的粘滞 sink 错误。 */

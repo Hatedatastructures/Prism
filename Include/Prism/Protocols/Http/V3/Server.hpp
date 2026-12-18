@@ -146,12 +146,4 @@ namespace Prism::Http3
         [[nodiscard]] auto Create(ServerOptions Options) const
             -> SharedServer;
     };
-
-    /**
-     * @brief 创建服务端会话。
-     * @param Options 会话构造选项。
-     * @return 新建会话的共享所有权。
-     */
-    [[nodiscard]] auto MakeServer(const ServerOptions& Options)
-        -> SharedServer;
 } // namespace Prism::Http3

@@ -41,7 +41,6 @@ namespace Prism::Anytls::Detail
             try
             {
                 const auto Cancel = Transport_->Cancel();
-                CancelAccepted_ = static_cast<bool>(Cancel);
                 if (!Cancel)
                     KeepFirstRetirementFailure(FirstFailure, Cancel.error());
             }

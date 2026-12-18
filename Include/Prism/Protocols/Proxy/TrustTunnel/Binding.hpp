@@ -6,7 +6,6 @@
 #include <Prism/Contracts/Services/Auth.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Admission.hpp>
-#include <Prism/Protocols/Proxy/TrustTunnel/Packet.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Session.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Types.hpp>
 
@@ -114,15 +113,6 @@ namespace Prism::Trusttunnel
         SharedConn Connection;
     };
 
-    /** @brief 服务端握手后的目标和包传输。 */
-    struct AcceptedDatagram final
-    {
-        /** @brief 握手解析出的目标主机。 */
-        std::string Target;
-        /** @brief 持有的包传输。 */
-        SharedDgram Datagram;
-    };
-
     /**
      * @brief 读取并校验服务端 CONNECT 握手。
      * @param Upstream 按值接收的共享上游传输。
@@ -131,13 +121,4 @@ namespace Prism::Trusttunnel
      */
     [[nodiscard]] auto Accept(SharedIoTransport Upstream, ServerConfig Configuration)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 读取服务端握手后创建包传输。
-     * @param Upstream 按值接收的共享上游传输。
-     * @param Configuration 按值接收的认证配置。
-     * @return 等待创建结束；成功返回目标和包传输，失败返回错误。
-     */
-    [[nodiscard]] auto AcceptPacket(SharedIoTransport Upstream, ServerConfig Configuration)
-        -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>;
 } // namespace Prism::Trusttunnel

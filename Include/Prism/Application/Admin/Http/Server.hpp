@@ -167,13 +167,6 @@ namespace Prism::Operations
         [[nodiscard]] auto LocalEndpoint() const
             -> Endpoint;
 
-        /**
-         * @brief 读取 listener 的运行和停机请求状态。
-         * @return 运行中且未记录停机请求时返回 true，否则返回 false；不代表连接已退栈。
-         */
-        [[nodiscard]] auto IsRunning() const noexcept
-            -> bool;
-
     private:
         /** @brief listener 和连接使用的共享内部状态。 */
         struct State;

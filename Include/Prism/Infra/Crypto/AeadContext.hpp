@@ -170,19 +170,8 @@ namespace Prism::Crypto
         }
 
         /**
-         * @brief 获取当前 Nonce 长度。
-         * @return GCM 和 ChaCha20 为 12 字节，XChaCha20 为 24 字节；无法识别算法时为默认 12 字节。
-         * @note 返回长度不代表上下文初始化成功。
-         */
-        [[nodiscard]] auto NonceLength() const noexcept
-            -> std::size_t
-        {
-            return NonceLen_;
-        }
-
-        /**
          * @brief 借用当前 Nonce 数组。
-         * @return 数组引用；前 NonceLength 字节有效，引用不超过本对象的生命周期。
+         * @return 数组引用；前 NonceLen_ 字节有效，引用不超过本对象的生命周期。
          * @note 自动模式成功后数组内容会改变。
          */
         [[nodiscard]] auto Nonce() const noexcept

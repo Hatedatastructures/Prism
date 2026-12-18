@@ -25,10 +25,4 @@ namespace Prism::Account
             }
         }
     }
-
-    auto AccountMaterial::Redacted() const
-        -> std::string
-    {
-        return std::to_string(AccountId_.Value()) + ":[redacted]";
-    }
 } // namespace Prism::Account

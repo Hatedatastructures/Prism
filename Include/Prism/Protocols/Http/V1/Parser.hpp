@@ -105,13 +105,4 @@ namespace Prism::Http11
         const std::string_view Authorization = {})
         -> std::string;
 
-    /**
-     * @brief 提取响应行状态码。
-     * @param Raw 响应头数据。
-     * @return 状态行首个空格后的连续数字；结构不符或无数字时为零。
-     * @note 不限制数字位数；调用方须保证累计值可由 int 表示。
-     */
-    [[nodiscard]] auto ParseStatusCode(std::string_view Raw)
-        -> int;
-
 } // namespace Prism::Http11

@@ -183,33 +183,6 @@ namespace Prism::Composition::Provider
         }
 
         /**
-         * @brief 从支持的协议 owner 派生带多路复用的流工厂。
-         * @tparam T 具体 owner 类型。
-         * @param Owner 同步借用的协议 owner 句柄。
-         * @param Mux 同步借用的多路复用根句柄。
-         * @return 支持且派生成功时返回共享工厂，否则返回空指针。
-         */
-        template <typename T>
-        auto MuxStreamOf(const std::shared_ptr<T>& Owner, const std::shared_ptr<Prism::Mux::RootBind>& Mux)
-            -> std::shared_ptr<Prism::Contract::StreamFactory>
-        {
-            if (!Owner)
-            {
-                return {};
-            }
-            if constexpr (std::is_same_v<T, Prism::Socks5::Binding>)
-            {
-                return Owner->WithAdmission(
-                    Prism::Socks5::Binding::AdmissionPolicy{.Mux = Mux, .UdpEnabled = std::nullopt});
-            }
-            else if constexpr (std::is_same_v<T, Prism::Shadowsocks2022::Binding>)
-            {
-                return Owner->WithMux(Mux);
-            }
-            return {};
-        }
-
-        /**
          * @brief 等待具体 owner 的一次排空尝试。
          * @tparam T owner 句柄类型。
          * @param Owner 借用的句柄，须保持有效且不变至协程结束。
@@ -286,12 +259,6 @@ namespace Prism::Composition::Provider
                 return {};
             },
             Owner);
-    }
-
-    auto BoundInstance::MuxStream(std::shared_ptr<Prism::Mux::RootBind> Mux) const
-        -> std::shared_ptr<Prism::Contract::StreamFactory>
-    {
-        return std::visit([&Mux](const auto& Value) { return MuxStreamOf(Value, Mux); }, Owner);
     }
 
     auto BoundInstance::Quic() const

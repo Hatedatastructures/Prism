@@ -196,13 +196,6 @@ namespace Prism::Vless::Xudp
         [[nodiscard]] auto IsRetired() const noexcept
             -> bool override;
 
-        /**
-         * @brief 在原执行域查询是否启用独占借用。
-         * @return 已持有借用返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto UsesBorrowedCarrier() const noexcept
-            -> bool;
-
         /** @brief 封止活动并请求取消会话。 */
         auto Cancel() noexcept
             -> void override;

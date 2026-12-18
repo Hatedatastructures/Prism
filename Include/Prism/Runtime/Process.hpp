@@ -114,16 +114,6 @@ namespace Prism::Runtime
             -> Prism::GenerationId;
 
         /**
-         * @brief 查询进程是否尚未请求停止。
-         * @return 尚未请求停止时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsRunning() const noexcept
-            -> bool
-        {
-            return !Resources_.IsStopping();
-        }
-
-        /**
          * @brief 借用工作线程组。
          * @return 线程组引用，有效期不超过本进程。
          */

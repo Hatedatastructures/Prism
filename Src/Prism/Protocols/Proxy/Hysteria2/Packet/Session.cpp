@@ -353,18 +353,6 @@ namespace Prism::Hysteria2
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto DatagramSession::ReportBytes(std::uint64_t Uploaded, std::uint64_t Downloaded) noexcept
-        -> void
-    {
-        PendingUploadedBytes_ += Uploaded;
-        PendingDownloadedBytes_ += Downloaded;
-        ++PendingReportCount_;
-        const auto PendingBytes = PendingUploadedBytes_ + PendingDownloadedBytes_;
-        if (PendingReportCount_ < 64U && PendingBytes < 64U * 1024U)
-            return;
-        FlushReportBytes();
-    }
-
     auto DatagramSession::FlushReportBytes() noexcept
         -> void
     {

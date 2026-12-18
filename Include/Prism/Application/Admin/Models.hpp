@@ -139,8 +139,6 @@ namespace Prism::Operations
     using HealthSnapshot = Prism::Statistics::HealthSnapshot;
     /** @brief 配置代次的状态快照。 */
     using GenerationSnapshot = Prism::Statistics::GenerationSnapshot;
-    /** @brief 进程的状态和统计快照。 */
-    using ProcessSnapshot = Prism::Statistics::ProcessSnapshot;
     /** @brief 工作线程的状态和统计快照。 */
     using WorkerSnapshot = Prism::Statistics::WorkerSnapshot;
     /** @brief 账户的状态和统计快照。 */

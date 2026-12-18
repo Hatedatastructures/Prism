@@ -223,8 +223,6 @@ namespace Prism::Anytls::Detail
         std::shared_ptr<Prism::Executor::ExecutorReaper> Reclaimer_;
         /** @brief 粘滞保留的首个失败。 */
         Prism::Fault::FailState Failure_;
-        /** @brief 首次取消请求是否被底层接管。 */
-        bool CancelAccepted_{false};
         /** @brief 是否已尝试提交取消请求。 */
         bool CancelAttempted_{false};
         /** @brief 是否已尝试提交底层关闭请求。 */

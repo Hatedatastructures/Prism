@@ -985,12 +985,6 @@ namespace Prism::Runtime
             !State_->Failed.load(std::memory_order_acquire);
     }
 
-    auto TcpListen::IsFailed() const noexcept
-        -> bool
-    {
-        return State_->Failed.load(std::memory_order_acquire);
-    }
-
     auto TcpListen::Registry() noexcept
         -> SessionRegistry&
     {
@@ -1067,23 +1061,6 @@ namespace Prism::Runtime
             SessionOwner->SetDeferredCleanup({});
         if (Request)
             Request->RejectTransferred({});
-    }
-
-    [[nodiscard]] auto MakeTransportCloseAction(const Prism::SharedIoTransport& Transport)
-        -> std::shared_ptr<Prism::Executor::PrepAction>
-    {
-        return std::make_shared<Prism::Executor::PrepAction>(
-            Prism::Executor::ExecutorReaper::Create(Transport->Executor()),
-            [Transport]() -> std::expected<void, Prism::Fault::Failure>
-            {
-                const auto Canceled = Transport->Cancel();
-                const auto Closed = Transport->Close();
-                if (!Canceled)
-                    return Canceled;
-                if (!Closed)
-                    return Closed;
-                return {};
-            });
     }
 
     namespace

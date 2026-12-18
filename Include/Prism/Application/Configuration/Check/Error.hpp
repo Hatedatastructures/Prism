@@ -28,10 +28,6 @@ namespace Prism::Application::Configuration
         UnsupportedSchemaVersion,
         /** @brief 配置字段的值无效。 */
         InvalidValue,
-        /** @brief 无效端口，与 InvalidValue 共用错误值。 */
-        InvalidPort = InvalidValue,
-        /** @brief 无效超时，与 InvalidValue 共用错误值。 */
-        InvalidTimeout = InvalidValue,
         /** @brief 配置标识重复。 */
         DuplicateId,
         /** @brief 引用的配置对象不存在。 */

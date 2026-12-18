@@ -14,7 +14,6 @@ PrismAddStaticTarget(PrismProtocolVless
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Wire/Parser.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Binding.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Session.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Packet/Packet.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Admission.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Wire/Request.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Wire/Handshake.hpp

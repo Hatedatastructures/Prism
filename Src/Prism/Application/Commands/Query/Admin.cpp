@@ -147,32 +147,6 @@ namespace Prism::Application::OperationsManagementQueries
         }
     } // namespace
 
-    [[nodiscard]] auto FindProtocol(const Prism::Application::Configuration::PrismConfig& Configuration,
-        const std::string_view Id)
-        -> const Prism::Contract::ProtocolConfig*
-    {
-        const auto It = std::find_if(Configuration.Protocols.begin(), Configuration.Protocols.end(),
-            [Id](const auto& Value) { return Value.Id == Id; });
-        if (It == Configuration.Protocols.end())
-        {
-            return nullptr;
-        }
-        return std::addressof(*It);
-    }
-
-    [[nodiscard]] auto FindCarrier(const Prism::Application::Configuration::PrismConfig& Configuration,
-        const std::string_view Id)
-        -> const Prism::Contract::TransportConfig*
-    {
-        const auto It = std::find_if(Configuration.Carriers.begin(), Configuration.Carriers.end(),
-            [Id](const auto& Value) { return Value.Id == Id; });
-        if (It == Configuration.Carriers.end())
-        {
-            return nullptr;
-        }
-        return std::addressof(*It);
-    }
-
     [[nodiscard]] auto BindingMatchesTransport(const Prism::Contract::ProtocolBindingConfiguration& Binding,
         const Prism::Contract::ProtocolConfig& Protocol, const std::string_view Transport)
         -> bool

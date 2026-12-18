@@ -268,18 +268,7 @@ namespace Prism::Runtime::Detail
             return;
         if (Error)
         {
-            try
-            {
-                std::rethrow_exception(Error);
-            }
-            catch (const std::system_error& Native)
-            {
-                Block(Prism::Fault::FromNative(Native.code()));
-            }
-            catch (...)
-            {
-                Block({Prism::Fault::Code::IoError});
-            }
+            Block(Prism::Fault::FromException(Error, Prism::Fault::Code::IoError, Prism::Fault::Code::IoError));
             return;
         }
         if (!Completed_.load(std::memory_order_acquire))

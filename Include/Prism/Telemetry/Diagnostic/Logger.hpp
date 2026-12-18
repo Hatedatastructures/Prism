@@ -75,7 +75,6 @@ namespace Prism::Diagnose
                 {
                     return {SubmissionStatus::Stopped, 0U};
                 }
-                Slot.AdmissionFailures.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Dropped, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
             const auto Submit = Slot.Submit.load(std::memory_order_relaxed);
@@ -98,14 +97,7 @@ namespace Prism::Diagnose
             const MessageInput<Args...> Input{Format, std::tie(Arguments...)};
             Request.Input = &Input;
             Request.Capture = &CaptureMessage<Args...>;
-            const auto Receipt = Submit(Owner, Request);
-            if (Receipt.Status == SubmissionStatus::Failed &&
-                (Receipt.Failure.Code == Prism::Fault::Code::OversizedMsg ||
-                    Receipt.Failure.Code == Prism::Fault::Code::InvalidArgument))
-            {
-                Slot.FormatFailures.fetch_add(1U, std::memory_order_relaxed);
-            }
-            return Receipt;
+            return Submit(Owner, Request);
         }
 
     } // namespace Detail

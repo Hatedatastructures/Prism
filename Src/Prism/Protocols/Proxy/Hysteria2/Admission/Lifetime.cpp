@@ -191,7 +191,6 @@ namespace Prism::Hysteria2
         }
         if (Closed_)
         {
-            LastError_ = AdmissionError::Closed;
             co_return Prism::Http3::SessionAction{};
         }
         if (auto* Request = std::get_if<Prism::Http3::RequestEvent>(&Event))
@@ -200,7 +199,6 @@ namespace Prism::Hysteria2
             auto Result = AuthSession_->HandleRequest(std::move(*Request));
             if (!Result)
             {
-                LastError_ = MapAuthError(Result.error());
                 if (Result.error() == AuthError::Closed)
                 {
                     co_return Prism::Http3::SessionAction{};
@@ -216,7 +214,6 @@ namespace Prism::Hysteria2
             Authenticated_ = true;
             if (Options_.OnAuthentication)
                 (void)Options_.OnAuthentication(Prism::Fault::Code::Success);
-            LastError_.reset();
             RemovePendingStream(Request->StreamId);
             StartPendingChildren();
             co_return Prism::Http3::SessionAction(std::move(*Result));
@@ -230,7 +227,6 @@ namespace Prism::Hysteria2
                     const auto Closed = CloseStream(Raw->Provider);
                     if (!Closed)
                         RecordAttemptFailure(Closed.error());
-                    LastError_ = AdmissionError::StreamQuota;
                 }
                 else
                 {
@@ -314,7 +310,6 @@ namespace Prism::Hysteria2
                 const auto Closed = CloseDatagram(Provider);
                 if (!Closed)
                     RecordAttemptFailure(Closed.error());
-                LastError_ = AdmissionError::DatagramQuota;
                 return;
             }
             PendingDatagram_ = std::move(Provider);
@@ -402,28 +397,10 @@ namespace Prism::Hysteria2
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto ConnAdmit::OnClosed()
-        -> void
-    {
-        Close();
-    }
-
-    auto ConnAdmit::Authenticated() const noexcept
-        -> bool
-    {
-        return Authenticated_ && AuthSession_->Authenticated();
-    }
-
     auto ConnAdmit::Closed() const noexcept
         -> bool
     {
         return Closed_;
-    }
-
-    auto ConnAdmit::LastError() const noexcept
-        -> std::optional<AdmissionError>
-    {
-        return LastError_;
     }
 
     auto ConnAdmit::FinishStream(const std::uint64_t Id, const Prism::Fault::Code Status) noexcept

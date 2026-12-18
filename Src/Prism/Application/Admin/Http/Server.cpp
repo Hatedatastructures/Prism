@@ -163,13 +163,6 @@ namespace Prism::Operations
     {
         return State_->LocalEndpoint;
     }
-
-    auto HttpServer::IsRunning() const noexcept
-        -> bool
-    {
-        return State_->Running.load(std::memory_order_acquire) &&
-            !State_->StopRequested.load(std::memory_order_acquire);
-    }
 } // namespace Prism::Operations
 
 namespace Prism::Operations::HttpDetail::RequestSecurity
@@ -240,12 +233,5 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
             return AuthorizationStatus::InvalidCommandToken;
         }
         return AuthorizationStatus::Authorized;
-    }
-
-    auto IsAuthorized(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint,
-        const BootstrapIdentity& Identity)
-        -> bool
-    {
-        return Authorize(Request, LocalEndpoint, Identity) == AuthorizationStatus::Authorized;
     }
 } // namespace Prism::Operations::HttpDetail::RequestSecurity

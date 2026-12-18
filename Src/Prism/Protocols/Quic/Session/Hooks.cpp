@@ -393,14 +393,6 @@ namespace Prism::Quic::Detail
         return 0;
     }
 
-    int QuicHooks::RecvRetry(ngtcp2_conn* Conn, const ngtcp2_pkt_hd* Header, void* UserData)
-    {
-        (void)Conn;
-        (void)Header;
-        (void)UserData;
-        return 0;
-    }
-
     int QuicHooks::VersionNegotiation(ngtcp2_conn* Conn, const VersionEvent& Data, void* UserData)
     {
         (void)Conn;

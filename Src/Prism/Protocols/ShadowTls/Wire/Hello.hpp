@@ -23,17 +23,6 @@
 namespace Prism::Shadowtls::Detail
 {
 
-    /** @brief SessionId 认证标记生成所需的借用输入和输出。 */
-    struct SessionIdInput
-    {
-        /** @brief 计算标记所用的密码。 */
-        std::string_view password;
-        /** @brief 不含 TLS record 头的 ClientHello 握手数据。 */
-        std::span<const std::uint8_t> ClientHello;
-        /** @brief 参与计算并接收末尾认证标记的 32 字节 SessionId。 */
-        std::span<std::uint8_t, TlsSessionIdSz> SessionId;
-    };
-
     /**
      * @brief 完整 TLS ClientHello 记录的只读视图。
      * @note 视图借用输入缓冲，输入被修改或销毁后不得继续使用。
@@ -255,54 +244,6 @@ namespace Prism::Shadowtls::Detail
         Parsed.Hello = Body;
         Parsed.Random = Hello.subspan(2, TlsRndSize);
         Parsed.SessionId = Hello.subspan(2 + TlsRndSize + 1, SessionLength);
-        return Error::None;
-    }
-
-    /**
-     * @brief 计算并写入 SessionId 尾部的认证标记。
-     * @param Input 借用的密码、握手数据和可写 SessionId。
-     * @return 成功返回 None；输入长度无效返回 BadLength，HMAC 计算失败返回 IoError。
-     * @note 调用方提供前 28 字节，并在计算前将末 4 字节置零以配合校验。
-     */
-    [[nodiscard]] inline auto GenerateSessionId(const SessionIdInput& Input)
-        -> Error
-    {
-        const auto& Password = Input.password;
-        const auto& ClientHello = Input.ClientHello;
-        auto& SessionId = Input.SessionId;
-        if (ClientHello.size() < SessionIdStart + TlsSessionIdSz)
-        {
-            return Error::BadLength;
-        }
-        constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
-        if (Password.size() > MaxInt)
-        {
-            return Error::BadLength;
-        }
-
-        // HMAC-SHA1(password, ClientHello[:sidStart] + sessionID + ClientHello[sidEnd:])[:4]
-        HMAC_CTX* Context = HMAC_CTX_new();
-        if (!Context)
-        {
-            return Error::IoError;
-        }
-        bool Ok = HMAC_Init_ex(Context, Password.data(), static_cast<int>(Password.size()), EVP_sha1(),
-                      nullptr) == 1;
-        Ok = Ok && HMAC_Update(Context, ClientHello.data(), SessionIdStart) == 1;
-        Ok = Ok && HMAC_Update(Context, SessionId.data(), TlsSessionIdSz) == 1;
-        Ok = Ok &&
-            HMAC_Update(Context, ClientHello.data() + SessionIdStart + TlsSessionIdSz,
-                ClientHello.size() - SessionIdStart - TlsSessionIdSz) == 1;
-        std::array<std::uint8_t, EVP_MAX_MD_SIZE> md{};
-        std::uint32_t MdLen = 0;
-        Ok = Ok && HMAC_Final(Context, md.data(), &MdLen) == 1;
-        HMAC_CTX_free(Context);
-        if (!Ok || MdLen < HmacSize)
-        {
-            return Error::IoError;
-        }
-
-        std::memcpy(SessionId.data() + TlsSessionIdSz - HmacSize, md.data(), HmacSize);
         return Error::None;
     }
 

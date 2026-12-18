@@ -365,10 +365,6 @@ namespace Prism::Runtime
             -> bool;
 
     private:
-        /** @brief 检查当前是否存在指定类别 owner。 @param Type owner 类别。 @return 存在时为 true，否则为 false。 */
-        [[nodiscard]] auto HasOwner(OwnerKind Type) const
-            -> bool;
-
         /** @brief 检查指定类别是否仍有未退休 owner。 @param Type owner 类别。 @return 存在时为 true，否则为 false。 */
         [[nodiscard]] auto HasUnretiredOwner(OwnerKind Type) const noexcept
             -> bool;

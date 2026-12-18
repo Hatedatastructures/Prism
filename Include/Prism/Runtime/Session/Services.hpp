@@ -65,8 +65,6 @@ namespace Prism::Runtime
         Prism::Foundation::GenerationPin Generation{};
         /** @brief 本代多路复用根共享的准入计数状态。 */
         std::shared_ptr<Prism::Foundation::GenerationUseState> GenerationUseState{};
-        /** @brief 持有运行时快照，随载体和活动退休释放。 */
-        std::shared_ptr<const void> RuntimeSnapshotPin{};
         /** @brief 供会话派生工作线程和会话身份的进程诊断上下文。 */
         Prism::Diagnose::LogContext ProcessContext{Prism::Diagnose::LogContext::Empty()};
         /** @brief 原生 TLS 上下文；为空时会话不走此上下文对应的原生 TLS 探测。 */

@@ -82,63 +82,16 @@ namespace Prism::Hysteria2
         AccountQuota,
         /** @brief 认证会话已经关闭。 */
         Closed,
-        /** @brief 认证响应的状态或字段无效。 */
-        InvalidResponse,
     };
-
-    /** @brief 构造客户端认证请求所需的字段。 */
-    struct ClientAuthOptions final
-    {
-        /** @brief 请求的 authority。 */
-        std::string Authority{"hysteria"};
-        /** @brief 认证凭据。 */
-        std::string Password;
-        /** @brief 通告的接收速率数值。 */
-        std::uint64_t ReceiveRate{0};
-        /** @brief 可选的填充字段。 */
-        std::string Padding;
-    };
-
-    /** @brief 服务端要求客户端自行拥塞控制；不得折叠为数值接收速率。 */
-    struct AutomaticReceiveRate final
-    {
-    };
-
-    /** @brief 从认证响应提取的协商结果。 */
-    struct AuthResponse final
-    {
-        /** @brief 服务端是否启用 UDP。 */
-        bool UdpEnabled{false};
-        /** @brief 数值速率或 typed auto 标记，响应 padding 不属于业务结果。 */
-        std::variant<std::uint64_t, AutomaticReceiveRate> ReceiveRate{std::uint64_t{0}};
-    };
-
-    /**
-     * @brief 构造客户端 HTTP/3 认证请求。
-     * @param Options 按值接管认证材料；空 Padding 不写可选 header。
-     * @return 拥有 header arena 的请求；无网络 I/O、取消或关闭动作。
-     * @note 调用方负责后续 HTTP/3 stream 的 executor、半关闭和最终关闭。
-     */
-    [[nodiscard]] auto BuildAuthRequest(ClientAuthOptions Options)
-        -> Prism::Http3::RequestHead;
 
     /**
      * @brief 构造认证失败响应。
      * @param StreamId 响应所属的流编号。
      * @param Error 认证失败原因。
-     * @return 拥有头字段的结束响应；InvalidResponse 或未知原因使用状态码零。
+     * @return 拥有头字段的结束响应；未知原因使用状态码零。
      */
     [[nodiscard]] auto BuildAuthFailureResponse(std::int64_t StreamId, AuthError Error)
         -> Prism::Http3::ResponseHead;
-
-    /**
-     * @brief 解析 status 233 的认证响应。
-     * @param Response 按值接管响应 header owner；padding 内容只校验重复，不保存。
-     * @return typed UDP/rate 结果或 InvalidResponse；无网络 I/O、取消或关闭动作。
-     * @note 调用方负责认证后连接的 executor、半关闭和最终关闭。
-     */
-    [[nodiscard]] auto ParseAuthResponse(Prism::Http3::ResponseHead Response)
-        -> std::expected<AuthResponse, AuthError>;
 
     /** @brief 认证会话持有的执行器与认证器。 */
     struct Http3AuthSessionOptions final

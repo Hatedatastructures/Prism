@@ -158,28 +158,8 @@ namespace Prism::Mux
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::CloseException(std::exception_ptr Error) noexcept -> Prism::Fault::Failure
     {
-        try
-        {
-            if (Error)
-                std::rethrow_exception(Error);
-        }
-        catch (const std::bad_alloc&)
-        {
-            return {Prism::Fault::Code::ResourceUnavailable};
-        }
-        catch (const boost::system::system_error& Failure)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Failure.code()));
-        }
-        catch (const std::system_error& Failure)
-        {
-            return Prism::Fault::FromNative(Failure.code());
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
+        return Prism::Fault::FromException(std::move(Error), Prism::Fault::Code::IoError,
+            Prism::Fault::Code::IoError);
     }
 
     template <typename C, Prism::Memory::Restrict Memory>

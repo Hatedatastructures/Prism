@@ -126,14 +126,6 @@ namespace Prism::Composition::Recognition
             -> bool;
 
         /**
-         * @brief 查询协议是否已注册
-         * @param Protocol 调用期间借用的协议名，按注册规则规范化。
-         * @return 存在对应 builder 时为 true；名称无效或未注册时为 false。
-         */
-        [[nodiscard]] auto Has(std::string_view Protocol) const
-            -> bool;
-
-        /**
          * @brief 按 cold 配置候选创建 owning binding。
          * @param Candidate 调用期间借用并传给 builder 的候选值；registry 自身不保存其地址。
          * @return builder 缺失或返回空、scheme 或 传输 不匹配时为空；否则返回构造结果。

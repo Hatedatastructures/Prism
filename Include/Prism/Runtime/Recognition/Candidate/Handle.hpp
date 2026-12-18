@@ -279,17 +279,6 @@ namespace Prism::Recognition
         }
 
         /**
-         * @brief 查询是否设置提交回调。
-         * @return 已设置时为 true；未设置或句柄无效时为 false。
-         */
-        [[nodiscard]] auto HasCommit() const noexcept
-            -> bool
-        {
-            const auto* Candidate = Resolve();
-            return Candidate && static_cast<bool>(Candidate->Commit);
-        }
-
-        /**
          * @brief 同步调用候选的准备回调。
          * @param Context 调用期间借用的准备输入。
          * @return 回调的准备结果；句柄无效或未设置回调时为空。

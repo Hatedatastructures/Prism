@@ -5,18 +5,15 @@
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Lifecycle/DrainAttempt.hpp>
 
-#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
-#include <boost/asio/experimental/concurrent_channel.hpp>
-#include <boost/system/error_code.hpp>
 
 #include <atomic>
 #include <cstdint>
 #include <exception>
 #include <expected>
 #include <memory>
-#include <system_error>
 #include <utility>
 
 namespace Prism::Protocols::Detail
@@ -130,112 +127,34 @@ namespace Prism::Protocols::Detail
     [[nodiscard]] auto ProviderDrainAwaitFailure(const std::exception_ptr& Exception) noexcept
         -> Prism::Fault::Failure;
 
-    /** @brief 单个 ticket drain attempt 的一次性多 waiter 完成信号。 */
-    class ProviderSessionDrainAttempt final : public std::enable_shared_from_this<ProviderSessionDrainAttempt>
+    /** @brief Provider 排空回执的未发布默认值与等待失败转换策略。 */
+    struct ProviderDrainAttemptPolicy final
     {
-        /** @brief 通知排空等待者的并发通道。 */
-        using Signal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
-
-        /** @brief 持有一个等待排空结果的通知通道。 */
-        struct Waiter final
-        {
-            /**
-             * @brief 在等待者自己的执行域创建通知通道。
-             * @param Executor 通知通道使用的执行器。
-             */
-            explicit Waiter(Net::any_io_executor Executor) : Events(std::move(Executor), 1U)
-            {
-            }
-
-            /** @brief 用于等待本轮结果发布的单槽通道。 */
-            Signal Events;
-        };
-
-        /** @brief 在排空等待链中弱引用等待者并连接下一节点。 */
-        struct WaiterNode final
-        {
-            /** @brief 对等待者的弱引用，不延长其寿命。 */
-            std::weak_ptr<Waiter> Value;
-            /** @brief 登记链中的下一个节点。 */
-            std::shared_ptr<WaiterNode> Next;
-        };
-
-    public:
-        /** @brief 单次排空尝试的状态和结果。 */
-        using Result = ProviderDrainOutcome;
-
-        /** @brief 创建未发布的排空回执及其封口哨兵。 */
-        ProviderSessionDrainAttempt();
-
         /**
-         * @brief 查询排空结果是否已经发布。
-         * @return 已发布返回 true，否则返回 false。
+         * @brief 构造尚未发布时的默认可重试结果。
+         * @return 携带 Blocked 原因的可重试排空结果。
          */
-        [[nodiscard]] auto IsPublished() const noexcept
-            -> bool
+        [[nodiscard]] static auto MakeUnpublished() noexcept
+            -> ProviderDrainOutcome
         {
-            return Waiters_.load(std::memory_order_acquire) == ClosedSentinel_;
+            return ProviderDrainOutcome::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
 
         /**
-         * @brief 等待同一次排空尝试的发布结果。
-         * @return 等待结果；未发布且登记或等待失败时返回可重试错误。
-         * @details 每个等待者使用自己的执行器。
-         * @note 等待期间禁用协程取消。
+         * @brief 将等待故障转换为可重试的排空结果。
+         * @param Cause 等待过程产生的故障。
+         * @return 携带原故障原因的可重试排空结果。
          */
-        [[nodiscard]] auto Wait()
-            -> Net::awaitable<Result>
+        [[nodiscard]] static auto MakeWaitFailure(const Prism::Fault::Failure Cause) noexcept
+            -> ProviderDrainOutcome
         {
-            return WaitPinned(shared_from_this());
+            return ProviderDrainOutcome::Retryable(Cause);
         }
-
-        /**
-         * @brief 发布一次结果并通知此前登记的等待者。
-         * @param Value 要发布的排空结果；重复发布被忽略。
-         */
-        auto Publish(Result Value) noexcept
-            -> void;
-
-        /**
-         * @brief 读取已发布的排空结果。
-         * @return 已发布时返回该结果；尚未发布时返回原因是 Blocked 的可重试结果。
-         */
-        [[nodiscard]] auto PublishedResult() const
-            -> Result;
-
-    private:
-        /**
-         * @brief 尝试将等待者登记到未封口的回执链。
-         * @param Value 本次登记的等待者。
-         * @return 登记成功为 true；结果已发布为 false。
-         */
-        auto RegisterWaiter(const std::shared_ptr<Waiter>& Value)
-            -> bool;
-
-        /**
-         * @brief 保活回执并等待本轮结果发布。
-         * @param Self 被保活的回执。
-         * @return 发布的结果，或登记和等待失败时的可重试结果。
-         */
-        [[nodiscard]] static auto WaitPinned(std::shared_ptr<ProviderSessionDrainAttempt> Self)
-            -> Net::awaitable<Result>;
-
-        /**
-         * @brief 尝试通知一名等待者；投递抛异常时尝试关闭通道。
-         * @param Value 要通知的等待者。
-         */
-        static auto Notify(const std::shared_ptr<Waiter>& Value) noexcept
-            -> void;
-
-        /** @brief 等待者登记已封口时使用的唯一哨兵。 */
-        std::shared_ptr<WaiterNode> ClosedSentinel_;
-        /** @brief 等待者链表头；发布时原子替换为封口哨兵。 */
-        std::atomic<std::shared_ptr<WaiterNode>> Waiters_;
-        /** @brief 发布者写入的结果；发布前默认为 Blocked 可重试结果。 */
-        Result Result_{Result::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
-        /** @brief 是否已有发布者取得结果写入权。 */
-        std::atomic<bool> Publishing_{false};
     };
+
+    /** @brief 单个 ticket drain attempt 的一次性多 waiter 完成信号。 */
+    using ProviderSessionDrainAttempt =
+        Prism::Lifecycle::DrainAttempt<ProviderDrainOutcome, ProviderDrainAttemptPolicy>;
 
     /** @brief Provider ticket 的请求握手与 drain 单飞 owner。 */
     class ProviderSessionDrainCoordinator final

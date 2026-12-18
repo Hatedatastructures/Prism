@@ -184,12 +184,6 @@ namespace Prism::Http11::HeaderFields
         return false;
     }
 
-    auto Parsed::ContentTypeIs(std::string_view Expected) const noexcept
-        -> bool
-    {
-        return FieldText::MatchesMediaType(ContentType, Expected);
-    }
-
     auto Parse(std::string_view HeaderBlock)
         -> std::optional<Parsed>
     {

@@ -140,16 +140,6 @@ namespace Prism::Diagnose
         }
 
         /**
-         * @brief 返回自创建或最近一次重置以来收到的观测总数。
-         * @return 调用 Sample() 的累计次数。
-         */
-        [[nodiscard]] auto TotalCount() const
-            -> std::uint64_t
-        {
-            return Counter_.load(std::memory_order_relaxed);
-        }
-
-        /**
          * @brief 返回当前采样分母。
          * @return 每 N 次观测采样一次时的 N；1 表示全采样。
          */

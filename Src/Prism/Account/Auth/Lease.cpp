@@ -52,18 +52,6 @@ namespace Prism::Account
         return Amount_;
     }
 
-    auto ByteLease::Reduce(const std::uint64_t Amount) noexcept
-        -> std::expected<void, Fault::Failure>
-    {
-        if (!Binding_ || Amount > Amount_)
-        {
-            return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
-        }
-        Binding_->Runtime()->ReleaseBytes(Amount);
-        Amount_ -= Amount;
-        return {};
-    }
-
     ByteLease::ByteLease(std::shared_ptr<const AccountBinding> Binding, const std::uint64_t Amount) noexcept
         : Binding_(std::move(Binding)), Amount_(Amount)
     {

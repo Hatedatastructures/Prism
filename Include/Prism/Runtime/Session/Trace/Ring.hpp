@@ -82,16 +82,6 @@ namespace Prism::Runtime
             return Worker_;
         }
 
-        /**
-         * @brief 查询轨迹序号是否已耗尽。
-         * @return 耗尽时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto SequenceExhausted() const noexcept
-            -> bool
-        {
-            return SequenceExhausted_.load(std::memory_order_acquire);
-        }
-
     private:
         /** @brief 使用原子字段保存的一条环形槽位。 */
         struct Slot final
@@ -173,8 +163,6 @@ namespace Prism::Runtime
         std::uint64_t NextSequence_{0U};
         /** @brief 可供读取方观察的最新已发布序号。 */
         std::atomic<std::uint64_t> PublishedSequence_{0U};
-        /** @brief 是否因序号耗尽而停止写入。 */
-        std::atomic<bool> SequenceExhausted_{false};
     };
 
     /** @brief Worker 持有的轨迹环 owner；与网络资源和 SessionRegistry 分离。 */

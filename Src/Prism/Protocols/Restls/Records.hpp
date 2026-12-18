@@ -70,21 +70,6 @@ namespace Prism::Restls::Detail
     };
 
     /**
-     * @brief 已认证的 Restls 应用数据记录。
-     */
-    struct DecodedFrame final
-    {
-        /** @brief 解出的记录命令。 */
-        std::uint8_t Command{CmdTypeNoop};
-        /** @brief 解出的命令参数。 */
-        std::uint8_t CommandArgument{0};
-        /** @brief 记录中的填充字节数。 */
-        std::size_t PaddingLength{0};
-        /** @brief 拥有的明文载荷。 */
-        std::vector<std::uint8_t> Data;
-    };
-
-    /**
      * @brief 已认证的 Restls 应用数据记录视图。
      * @note Data 借用自输入 wire 缓冲，解析后随 wire 保持有效。
      */
@@ -427,31 +412,6 @@ namespace Prism::Restls::Detail
     }
 
     /**
-     * @brief 解析并认证完整 Restls ApplicationData TLS 记录
-     * @param Wire 完整记录
-     * @param Options 解析参数
-     * @param Output 接收明文帧，调用开始时清空。
-     * @return 成功返回 None；数据不足、认证失败或格式错误时返回相应错误。
-     */
-    [[nodiscard]] inline auto DecodeFrame(std::span<const std::uint8_t> Wire, const DecodeOptions& Options,
-        DecodedFrame& Output)
-        -> Error
-    {
-        Output = {};
-        DecodedFrameView View;
-        const auto DecodeError = DecodeFrameView(Wire, Options, View);
-        if (DecodeError != Error::None)
-        {
-            return DecodeError;
-        }
-        Output.Command = View.Command;
-        Output.CommandArgument = View.CommandArgument;
-        Output.PaddingLength = View.PaddingLength;
-        Output.Data.assign(View.Data.begin(), View.Data.end());
-        return Error::None;
-    }
-
-    /**
      * @brief 从 ServerHello TLS 记录中提取随机数。
      * @param Record 含 TLS 记录头的输入。
      * @return 长度和类型检查通过时返回 32 字节随机数，否则返回空值。
@@ -483,72 +443,6 @@ namespace Prism::Restls::Detail
         std::array<std::uint8_t, 32> Random{};
         std::copy_n(Record.begin() + static_cast<std::ptrdiff_t>(RandomOffset), Random.size(), Random.begin());
         return Random;
-    }
-
-    /**
-     * @struct Tls13ClientAuthInput
-     * @brief TLS 1.3 客户端认证的 ClientHello 派生输入
-     */
-    struct Tls13ClientAuthInput final
-    {
-        /** @brief 首个 key_share 的命名组编号。 */
-        std::uint16_t KeyShareGroup{0};
-        /** @brief 首个 key_share 的 key_exchange 字节。 */
-        std::vector<std::uint8_t> KeyShareData;
-        /** @brief 各 pre_shared_key identity 的拥有字节。 */
-        std::vector<std::vector<std::uint8_t>> PskIdentities;
-    };
-
-    /**
-     * @brief 计算 TLS 1.3 客户端认证 MAC
-     * @param Secret RestlsSecret（32 字节）
-     * @param Input ClientHello 派生输入
-     * @return 16 字节认证 MAC
-     * @note 按顺序计算 key_share 与各 PSK identity 的认证值。
-     */
-    [[nodiscard]] inline auto ComputeTls13ClientAuth(std::span<const std::uint8_t, 32> Secret,
-        const Tls13ClientAuthInput& Input)
-        -> std::array<std::uint8_t, HsMaclen>
-    {
-        blake3_hasher Hasher;
-        blake3_hasher_init_keyed(&Hasher, Secret.data());
-        const std::array<std::uint8_t, 2> Group{static_cast<std::uint8_t>(Input.KeyShareGroup >> 8U),
-            static_cast<std::uint8_t>(Input.KeyShareGroup & 0xFFU)};
-        blake3_hasher_update(&Hasher, Group.data(), Group.size());
-        if (!Input.KeyShareData.empty())
-        {
-            blake3_hasher_update(&Hasher, Input.KeyShareData.data(), Input.KeyShareData.size());
-        }
-        for (const auto& Psk : Input.PskIdentities)
-        {
-            if (!Psk.empty())
-            {
-                blake3_hasher_update(&Hasher, Psk.data(), Psk.size());
-            }
-        }
-        std::array<std::uint8_t, HsMaclen> Mac{};
-        blake3_hasher_finalize(&Hasher, Mac.data(), Mac.size());
-        return Mac;
-    }
-
-    /**
-     * @brief 校验 TLS 1.3 客户端认证
-     * @param Secret RestlsSecret（32 字节）
-     * @param Input ClientHello 派生输入
-     * @param SessionId ClientHello 的 32 字节 legacy_session_id
-     * @return SessionId 为 32 字节且前 16 字节与认证值一致时返回 true，否则返回 false。
-     */
-    [[nodiscard]] inline auto VerifyTls13ClientAuth(std::span<const std::uint8_t, 32> Secret,
-        const Tls13ClientAuthInput& Input, std::span<const std::uint8_t> SessionId)
-        -> bool
-    {
-        constexpr std::size_t Tls13SessionIdLength = 32;
-        if (SessionId.size() != Tls13SessionIdLength)
-        {
-            return false;
-        }
-        const auto Expected = ComputeTls13ClientAuth(Secret, Input);
-        return std::equal(Expected.begin(), Expected.end(), SessionId.begin());
     }
 
     /**

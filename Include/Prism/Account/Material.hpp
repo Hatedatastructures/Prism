@@ -89,13 +89,6 @@ namespace Prism::Account
             return Credentials_;
         }
 
-        /**
-         * @brief 获取不含凭据的诊断描述。
-         * @return 账户标识及脱敏标记。
-         */
-        [[nodiscard]] auto Redacted() const
-            -> std::string;
-
     private:
         /** @brief 账户标识。 */
         Prism::AccountId AccountId_;

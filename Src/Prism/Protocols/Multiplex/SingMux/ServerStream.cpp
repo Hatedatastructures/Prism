@@ -1,18 +1,13 @@
 /** @file ServerStream.cpp @brief sing-mux 子流 I/O 实现。 */
+#include <Prism/Network/Transport/Io/Completion.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Multiplex/SingMux/ServerStream.hpp>
 
-#include <boost/asio/associated_allocator.hpp>
-#include <boost/asio/associated_cancellation_slot.hpp>
-#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/system/system_error.hpp>
 
 #include <array>
 #include <cstddef>
-#include <exception>
 #include <memory>
-#include <system_error>
 #include <utility>
 
 namespace Prism::Mux::SingMux
@@ -20,60 +15,7 @@ namespace Prism::Mux::SingMux
     namespace
     {
         /** @brief 保持子流存活并转发原始完成回调的关联属性。 */
-        struct IoCompletion final
-        {
-            using Completion = Prism::IoTransport::Completion;
-            using executor_type = Net::associated_executor_t<Completion>;
-            using allocator_type = Net::associated_allocator_t<Completion>;
-            using cancellation_slot_type = Net::associated_cancellation_slot_t<Completion>;
-
-            std::shared_ptr<SrvStream> Carrier;
-            Completion Handler;
-
-            [[nodiscard]] auto get_executor() const noexcept
-                -> executor_type
-            {
-                return Net::get_associated_executor(Handler);
-            }
-
-            [[nodiscard]] auto get_allocator() const noexcept
-                -> allocator_type
-            {
-                return Net::get_associated_allocator(Handler);
-            }
-
-            [[nodiscard]] auto get_cancellation_slot() const noexcept
-                -> cancellation_slot_type
-            {
-                return Net::get_associated_cancellation_slot(Handler);
-            }
-
-            auto operator()(std::exception_ptr Failure, Prism::IoResult Result)
-                -> void
-            {
-                Carrier.reset();
-                if (Failure)
-                {
-                    try
-                    {
-                        std::rethrow_exception(Failure);
-                    }
-                    catch (const boost::system::system_error& Error)
-                    {
-                        Result = Prism::IoResult{0,
-                            Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()))};
-                    }
-                    catch (...)
-                    {
-                        Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
-                    }
-                }
-                if (Handler)
-                {
-                    std::move(Handler)(Result);
-                }
-            }
-        };
+        using IoCompletion = Prism::Transport::IoCompletion<SrvStream>;
     } // namespace
 
     /** @brief 将 SingMux 服务端子流接入字节流中继接口。 */

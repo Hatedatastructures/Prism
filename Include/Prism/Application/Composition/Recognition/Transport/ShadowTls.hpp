@@ -14,10 +14,8 @@
 
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 
 namespace Prism::Composition::Recognition
 {
@@ -46,15 +44,6 @@ namespace Prism::Composition::Recognition
 
     namespace detail
     {
-
-        /** @brief 保存 ShadowTLS 握手目标的主机与端口。 */
-        struct ShadowtlsHostPort final
-        {
-            /** @brief 解析得到的拥有型主机文本。 */
-            std::string Host;
-            /** @brief 解析得到的目标端口。 */
-            std::uint16_t Port{0};
-        };
 
         /** @brief 持有 ShadowTLS 握手目标及其拨号函数。 */
         struct ShadowtlsDialTarget final
@@ -90,23 +79,6 @@ namespace Prism::Composition::Recognition
             [[nodiscard]] auto operator()(std::span<const std::uint8_t>) const
                 -> boost::asio::awaitable<Prism::Shadowtls::Result<Prism::SharedIoTransport>>;
         };
-
-        /**
-         * @brief 解析十进制端口号。
-         * @param Value 调用期间借用的端口文本。
-         * @return 1 至 65535 的端口；空值、格式错误或越界时返回空值。
-         */
-        [[nodiscard]] auto ParseShadowtlsPort(std::string_view Value)
-            -> std::optional<std::uint16_t>;
-
-        /**
-         * @brief 按 host:port 或 [host]:port 拆分握手目标。
-         * @param Value 调用期间借用的目标文本。
-         * @return 拥有型主机与端口；格式或端口无效时返回空值。
-         * @note 此步骤不验证主机能否解析或连接。
-         */
-        [[nodiscard]] auto ParseShadowtlsHostPort(std::string_view Value)
-            -> std::optional<ShadowtlsHostPort>;
 
     } // namespace detail
 

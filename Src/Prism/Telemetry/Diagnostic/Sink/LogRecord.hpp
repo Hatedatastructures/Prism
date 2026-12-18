@@ -64,14 +64,6 @@ namespace Prism::Diagnose::Detail
     };
 
     /**
-     * @brief 将 Unix 毫秒时间格式化为 UTC 前缀。
-     * @param Milliseconds Unix 纪元起的毫秒数。
-     * @return 带毫秒和尾随空格的前缀；时间转换或格式化失败时为空字符串。
-     */
-    [[nodiscard]] auto FormatHumanTimestamp(std::uint64_t Milliseconds)
-        -> std::string;
-
-    /**
      * @brief 按记录的渲染模式生成一条日志正文。
      * @param Record 调用期间借用的拥有型记录。
      * @return 人类可读文本或 JSON 文本；返回值不附加行尾换行符。

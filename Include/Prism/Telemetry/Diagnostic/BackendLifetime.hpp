@@ -146,34 +146,6 @@ namespace Prism::Diagnose::Detail
             -> std::size_t;
 
         /**
-         * @brief 读取审计记录因队列竞争或容量不足而丢弃的次数。
-         * @return 丢弃次数；无后台状态时为零，不代表所有审计失败。
-         */
-        [[nodiscard]] auto TerminalFailures() const noexcept
-            -> std::uint64_t;
-
-        /**
-         * @brief 读取记录捕获或入队准备失败的计数。
-         * @return 失败次数；无后台状态时为零。
-         */
-        [[nodiscard]] auto CaptureFailures() const noexcept
-            -> std::uint64_t;
-
-        /**
-         * @brief 读取后台渲染失败或异常导致未处理队列项的计数。
-         * @return 失败或未处理项数；无后台状态时为零。
-         */
-        [[nodiscard]] auto RenderFailures() const noexcept
-            -> std::uint64_t;
-
-        /**
-         * @brief 读取输出写入、刷新或关闭等失败的计数。
-         * @return 失败次数；无后台状态时为零。
-         */
-        [[nodiscard]] auto SinkFailures() const noexcept
-            -> std::uint64_t;
-
-        /**
          * @brief 读取输出集合报告写入成功的记录数。
          * @return 成功记录数；无后台状态时为零，不保证 fsync。
          */

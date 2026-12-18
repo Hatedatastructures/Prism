@@ -54,9 +54,7 @@ namespace Prism::Foundation
         /** @brief 逻辑流数据。 */
         LogicalStream,
         /** @brief 包。 */
-        Datagram,
-        /** @brief 多路复用子流数据。 */
-        MuxStream
+        Datagram
     };
     /** @brief 网络耗时对应的操作阶段。 */
     enum class NetworkLatencyStage : std::uint8_t

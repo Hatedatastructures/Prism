@@ -30,23 +30,6 @@ namespace Prism::Operations::RequestParserDetail
     };
 
     /**
-     * @brief 按当前 C 区域设置转换单个字符的小写形式。
-     * @param Value 待转换的字符。
-     * @return 转换后的字符。
-     */
-    [[nodiscard]] auto ToLower(const char Value) noexcept
-        -> char;
-
-    /**
-     * @brief 忽略大小写比较两个文本。
-     * @param Left 左侧文本。
-     * @param Right 右侧文本。
-     * @return 长度和各字符均匹配时返回 true，否则返回 false。
-     */
-    [[nodiscard]] auto EqualsInsensitive(const std::string_view Left, const std::string_view Right) noexcept
-        -> bool;
-
-    /**
      * @brief 检查字符能否用于 HTTP 字段名。
      * @param Value 待检查的字符。
      * @return 字母、数字或允许的标点返回 true，否则返回 false。
@@ -61,14 +44,6 @@ namespace Prism::Operations::RequestParserDetail
      */
     [[nodiscard]] auto IsFieldValueCharacter(const char Value) noexcept
         -> bool;
-
-    /**
-     * @brief 去除文本两端的空格和制表符。
-     * @param Value 待处理的借用文本。
-     * @return 指向原文本的子视图；原文本失效时该视图失效。
-     */
-    [[nodiscard]] auto Trim(const std::string_view Value) noexcept
-        -> std::string_view;
 
     /**
      * @brief 将完整文本解析为十进制整数。

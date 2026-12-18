@@ -84,35 +84,6 @@ namespace Prism::Shadowtls::Detail
         }
 
         /**
-         * @brief 显式启用 ShadowTLS v3 application-data record 保护。
-         * @param ServerRandom 外层 TLS 握手得到的 32 字节 ServerHello random。
-         * @param Directions 本端读写方向对应的记录密钥标签。
-         * @return 成功时替换双向保护状态；握手或长度不符返回 BadLength，保护器无效返回 IoError。
-         * @note 默认不启用，保留旧的简化 ShadowTlsSession 行为；真实 传输 完成外层 TLS
-         *       后必须显式调用本接口，避免在缺少 ServerRandom 时伪造标准会话。
-         */
-        [[nodiscard]] auto EnableRecordProtection(std::span<const std::uint8_t> ServerRandom,
-            RecordDirections Directions = {})
-            -> Result<void>
-        {
-            if (!Handshaken_ || ServerRandom.size() != TlsRndSize)
-            {
-                return std::unexpected(FailureFromError(Error::BadLength));
-            }
-            RecProtect Write(RecordProtectionOptions{Password_, ServerRandom, Directions.Write,
-                RecordSeed::Directional, ProtectionMode::Application});
-            RecProtect Read(RecordProtectionOptions{Password_, ServerRandom, Directions.Read,
-                RecordSeed::Directional, ProtectionMode::Application});
-            if (!Write.IsValid() || !Read.IsValid())
-            {
-                return std::unexpected(FailureFromError(Error::IoError));
-            }
-            WriteProtector_ = std::move(Write);
-            Reader_.SetProtection(std::move(Read));
-            return {};
-        }
-
-        /**
          * @brief 接管已推进的双向 record 保护状态。
          * @param Handover 移入的双向保护器、首帧明文与读取终态。
          * @return 成功无值；未握手或保护器无效返回 BadLength。
@@ -133,17 +104,9 @@ namespace Prism::Shadowtls::Detail
         }
 
         /**
-         * @brief 读取并认证固定长度的简化 ClientHello。
-         * @return 等待精确读取和认证结束；成功进入已握手状态，失败返回 NotOpen、传输或 BadAuth。
-         */
-        [[nodiscard]] auto ReadHandshake()
-            -> Net::awaitable<Result<void>>;
-
-        /**
          * @brief 读取、认证并保存标准 TLS ClientHello record。
          * @return 等待首包读取和认证结束；成功保存 wire，失败返回 NotOpen、传输或协议错误。
-         * @note 与简化 ReadHandshake() 分开，标准 传输 不会丢失
-         *       ClientHello 的扩展、SNI 或后续 relay 所需的原始字节。
+         * @note 保留 ClientHello 的扩展、SNI 及后续 relay 所需的原始字节。
          */
         [[nodiscard]] auto ReadStandardHandshake()
             -> Net::awaitable<Result<void>>;
@@ -295,7 +258,7 @@ namespace Prism::Shadowtls::Detail
         }
 
         /** @brief 保持握手后读写期间的会话载体存活并转发完成属性。 */
-        using IoCompletion = Prism::Protocols::PartialIoCompletion<ShadowTlsSession>;
+        using IoCompletion = Prism::Transport::IoCompletion<ShadowTlsSession>;
 
         /** @brief 握手认证和记录保护共用的密码。 */
         std::string Password_;

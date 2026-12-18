@@ -42,7 +42,6 @@ namespace Prism::Quic::Detail
 
         DatagramSendScope Scope;
         Net::cancellation_signal Signal;
-        std::optional<Net::experimental::channel<void(boost::system::error_code)>> Completion;
         std::weak_ptr<DatagramRetryTimer> Retry;
         std::error_code Result;
         bool Completed{false};
@@ -135,13 +134,6 @@ namespace Prism::Quic::Detail
             return &Control_->CancelRequested;
         }
 
-        auto PrepareReceipt()
-            -> void
-        {
-            if (!Control_->Completion)
-                Control_->Completion.emplace(State_->Executor, 1);
-        }
-
         auto SetRetry(const std::shared_ptr<DatagramRetryTimer>& Retry) noexcept
             -> void
         {
@@ -179,19 +171,6 @@ namespace Prism::Quic::Detail
             -> std::error_code
         {
             return Control_->Result;
-        }
-
-        [[nodiscard]] auto WaitForReceipt()
-            -> Net::awaitable<boost::system::error_code>
-        {
-            if (Control_->Completed)
-            {
-                co_return boost::system::error_code{};
-            }
-            boost::system::error_code Error;
-            co_await Control_->Completion->async_receive(
-                Net::bind_cancellation_slot(Slot(), Net::redirect_error(Net::use_awaitable, Error)));
-            co_return Error;
         }
 
         [[nodiscard]] auto Error(const Net::cancellation_state& Parent, const bool ConnectionClosed) const
@@ -346,10 +325,6 @@ namespace Prism::Quic::Detail
         {
             Control->Result = Error;
             Control->Completed = true;
-            if (Control->Completion)
-            {
-                (void)Control->Completion->try_send_via_dispatch(boost::system::error_code{});
-            }
         }
     }
 

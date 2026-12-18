@@ -733,18 +733,6 @@ namespace Prism::Runtime
         return false;
     }
 
-    auto ActTrans::HasOwner(const OwnerKind Type) const
-        -> bool
-    {
-        std::lock_guard Lock(Mutex_);
-        for (const auto& Value : Slots_)
-        {
-            if (Value && Value->OwnerType == Type)
-                return true;
-        }
-        return false;
-    }
-
     auto ActTrans::RequestCloseOwners(const OwnerKind Type)
         -> std::expected<void, Failure>
     {

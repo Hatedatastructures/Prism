@@ -33,9 +33,6 @@ namespace Prism::Application::Configuration
         Prism::GenerationId Generation{};
     };
 
-    /** @brief 原始配置代次构造请求。 */
-    using GenerationBuildRequest = GenerationBuildOptions;
-
     /** @brief 从已准备配置构造配置代次的输入。 */
     struct PreparedGenerationBuildRequest final
     {

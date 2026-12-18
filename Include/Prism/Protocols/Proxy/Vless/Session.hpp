@@ -451,36 +451,6 @@ namespace Prism::Vless
         }
 
         /**
-         * @brief 读取地址体（ATYP 已从尾部解析）
-         * @param Output 输出地址
-         * @return 错误码
-         * @note 转发层：统一实现见 Protocol/common::ReadAddressBody
-         */
-        [[nodiscard]] auto ReadAddressBody(Address& Output)
-            -> Net::awaitable<Error>
-        {
-            return Prism::Protocol::Common::ReadAddressBody(Output,
-                [this](std::span<std::uint8_t> Buffer) -> Net::awaitable<bool>
-                { return ReadExactImpl(Buffer); });
-        }
-
-        /**
-         * @brief 精确读取指定字节数（内部缓冲优先 + 底层补充）
-         * @param Buffer 目标缓冲区
-         * @return true = 失败（EOF / 底层错误）
-         */
-        [[nodiscard]] auto ReadExactImpl(std::span<std::uint8_t> Buffer)
-            -> Net::awaitable<bool>
-        {
-            if (Buffer.empty())
-            {
-                co_return false;
-            }
-            const auto Result = co_await ReadExactIo(Buffer);
-            co_return Result.Failure.Failed() || Result.Bytes != Buffer.size();
-        }
-
-        /**
          * @brief 精确读取协议字段并保留同次读取终态。
          * @param Buffer 借用的输出缓冲，须保持有效至协程结束。
          * @return 等待读取结束，返回字节数和读取结果。
@@ -508,36 +478,6 @@ namespace Prism::Vless
                 }
             }
             co_return Result;
-        }
-
-        /**
-         * @brief 发送全部字节
-         * @param Data 数据
-         * @return true = 失败
-         */
-        [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const
-            -> Net::awaitable<bool>
-        {
-            std::size_t Done = 0;
-            while (Done < Data.size())
-            {
-                if (!NextLayer_)
-                {
-                    co_return true;
-                }
-                const auto Part = co_await NextLayer_->WriteSome(std::span<const std::byte>(
-                    reinterpret_cast<const std::byte*>(Data.data() + Done), Data.size() - Done));
-                if (Part.Failure.Failed())
-                {
-                    co_return true;
-                }
-                if (Part.Bytes == 0 || Part.Bytes > Data.size() - Done)
-                {
-                    co_return true; // 底层零字节写入，防死循环
-                }
-                Done += Part.Bytes;
-            }
-            co_return false;
         }
 
         /** @brief 共享持有的上游传输。 */

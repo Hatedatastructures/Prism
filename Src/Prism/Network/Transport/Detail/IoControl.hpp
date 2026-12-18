@@ -413,13 +413,6 @@ namespace Prism
                 -> bool override;
 
             /**
-             * @brief 尝试开始首次关闭。
-             * @return 成功建立代次时为 true；已有尝试或代次耗尽时为 false。
-             */
-            [[nodiscard]] auto BeginCloseAttempt() noexcept
-                -> bool;
-
-            /**
              * @brief 按模式建立新的关闭尝试代次。
              * @param Mode 选择首次关闭或终态后的重试。
              * @return 成功返回新代次；状态不允许或代次耗尽时为空。

@@ -73,16 +73,6 @@ namespace Prism::Statistics
             -> bool;
 
         /**
-         * @brief 查询是否已尝试刷新。
-         * @return 调用过 Flush 时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsFlushed() const noexcept
-            -> bool
-        {
-            return Flushed_;
-        }
-
-        /**
          * @brief 复制已收集的流量增量。
          * @return 已使用条目的副本。
          */

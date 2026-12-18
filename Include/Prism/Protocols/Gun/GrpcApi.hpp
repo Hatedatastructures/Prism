@@ -135,14 +135,6 @@ namespace Prism::Gun::Grpc
         -> std::vector<std::byte>;
 
     /**
-     * @brief 将载荷构建为 gun 隧道消息。
-     * @param Payload 待构建的载荷，调用期间保持有效。
-     * @return 构建后的字节；长度无法表示或构建失败时返回空数组。
-     */
-    [[nodiscard]] auto EncodeTunMessage(std::span<const std::byte> Payload)
-        -> std::vector<std::byte>;
-
-    /**
      * @brief 解析单个 gun 隧道消息。
      * @param Message 包含字段和载荷的消息，调用期间保持有效。
      * @return 成功时返回载荷；字段标记或长度无效时返回空值。

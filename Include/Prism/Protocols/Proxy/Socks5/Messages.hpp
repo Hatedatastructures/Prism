@@ -42,26 +42,6 @@ namespace Prism::Socks5
     }
 
     /**
-     * @brief 解析 Greeting。
-     * @param Data 输入字节。
-     * @param[out] Output 解析结果；失败时可能已修改。
-     * @param[out] Consumed 成功时写入已消费字节数。
-     * @return 成功返回 None；数据不足或版本错误时返回相应错误。
-     */
-    [[nodiscard]] auto ParseGreeting(std::span<const std::uint8_t> Data, Greeting& Output,
-        std::size_t& Consumed)
-        -> Error;
-
-    /**
-     * @brief 解析方法选择回复。
-     * @param Data 输入字节。
-     * @param[out] Output 解析结果；失败时可能已修改。
-     * @return 成功返回 None；数据不足或版本错误时返回相应错误。
-     */
-    [[nodiscard]] auto ParseMethodReply(std::span<const std::uint8_t> Data, MethodReply& Output)
-        -> Error;
-
-    /**
      * @brief 构建请求并覆盖复用缓冲。
      * @tparam Alloc 输出缓冲的分配器类型。
      * @param RequestValue 待构建的请求。
@@ -129,16 +109,6 @@ namespace Prism::Socks5
      */
     [[nodiscard]] auto BuildReply(const Reply& ReplyValue)
         -> std::vector<std::uint8_t>;
-
-    /**
-     * @brief 解析响应。
-     * @param Data 输入字节。
-     * @param[out] Output 解析结果；失败时可能已修改。
-     * @param[out] Consumed 成功时写入已消费字节数。
-     * @return 成功返回 None；数据不足或格式错误时返回相应错误。
-     */
-    [[nodiscard]] auto ParseReply(std::span<const std::uint8_t> Data, Reply& Output, std::size_t& Consumed)
-        -> Error;
 
     /**
      * @brief 构建 SOCKS5 UDP 包并覆盖复用缓冲。
@@ -215,13 +185,5 @@ namespace Prism::Socks5
         Output.push_back(static_cast<std::uint8_t>(Password.size()));
         Output.insert(Output.end(), Password.begin(), Password.end());
     }
-
-    /**
-     * @brief 解析 RFC 1929 用户名/密码响应
-     * @param Data 响应 wire
-     * @return 数据不足返回 NeedMore，版本无效返回 BadMagic；状态为 0 时返回 None，否则返回 BadAuth。
-     */
-    [[nodiscard]] auto ParseUserpassReply(std::span<const std::uint8_t> Data)
-        -> Error;
 
 } // namespace Prism::Socks5

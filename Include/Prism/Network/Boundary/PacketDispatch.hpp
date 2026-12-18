@@ -53,43 +53,6 @@ namespace Prism::Boundary
     /** @brief 接收边界分发事件的同步回调。 */
     using BoundaryDispatchEventHandler = std::function<void(BoundaryDispatchEvent)>;
 
-    /**
-     * @brief 获取分发阶段的稳定名称。
-     * @param Stage 待查询的阶段。
-     * @return 静态存储的名称；未知值返回 Unknown。
-     */
-    [[nodiscard]] constexpr auto BoundaryDispatchStageName(const BoundaryDispatchStage Stage) noexcept
-        -> std::string_view
-    {
-        switch (Stage)
-        {
-        case BoundaryDispatchStage::PacketReceived:
-            return "PacketReceived";
-        case BoundaryDispatchStage::QuicAdmissionAccepted:
-            return "QuicAdmissionAccepted";
-        case BoundaryDispatchStage::QuicAdmissionRejected:
-            return "QuicAdmissionRejected";
-        case BoundaryDispatchStage::RawAssociationAccepted:
-            return "RawAssociationAccepted";
-        case BoundaryDispatchStage::DatagramFallback:
-            return "DatagramFallback";
-        case BoundaryDispatchStage::Rejected:
-            return "Rejected";
-        }
-        return "Unknown";
-    }
-
-    /** @brief 分发器累计处理的包计数。 */
-    struct BoundarySnapshot final
-    {
-        /** @brief 已由 QUIC 接管的包数。 */
-        std::uint64_t QuicPackets{0};
-        /** @brief 已进入普通包路径的包数。 */
-        std::uint64_t DatagramPackets{0};
-        /** @brief 被拒绝的包数。 */
-        std::uint64_t RejectedPackets{0};
-    };
-
     /** @brief 根据当前入口选择分发 QUIC 和普通包。 */
     class DatagramDispatch final
     {
@@ -140,13 +103,6 @@ namespace Prism::Boundary
         [[nodiscard]] auto DispatchKnownBatch(std::span<const BoundaryPacketView> Packets,
             const std::shared_ptr<const Prism::Contract::DatagramSelect>& Selection)
             -> std::size_t;
-
-        /**
-         * @brief 读取各类分发计数。
-         * @return 各原子计数分别读取的快照；并发更新时不保证同一时刻。
-         */
-        [[nodiscard]] auto Snapshot() const noexcept
-            -> BoundarySnapshot;
 
     private:
         /** @brief 原始包分发结果。 */
@@ -203,12 +159,6 @@ namespace Prism::Boundary
 
         /** @brief 持有的入口依赖与回调。 */
         Options Options_;
-        /** @brief 已由 QUIC 接管的包数。 */
-        std::atomic<std::uint64_t> QuicPackets_{0};
-        /** @brief 已进入普通包路径的包数。 */
-        std::atomic<std::uint64_t> DatagramPackets_{0};
-        /** @brief 被拒绝的包数。 */
-        std::atomic<std::uint64_t> RejectedPackets_{0};
     };
 
 } // namespace Prism::Boundary

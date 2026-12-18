@@ -164,24 +164,8 @@ namespace Prism::Mux::Detail
     [[nodiscard]] auto RootState::FailureFromException(std::exception_ptr Failure) noexcept
         -> Prism::Fault::Failure
     {
-        try
-        {
-            if (Failure)
-                std::rethrow_exception(Failure);
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error& Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
+        return Prism::Fault::FromException(std::move(Failure), Prism::Fault::Code::IoError,
+            Prism::Fault::Code::IoError);
     }
 
     [[nodiscard]] auto RootState::DrainTaskScope(const std::shared_ptr<Prism::Lifecycle::TaskRegistry>& Scope)
@@ -333,24 +317,8 @@ namespace Prism::Mux::Detail
     [[nodiscard]] auto ControlFailureFromException(std::exception_ptr Exception) noexcept
         -> Prism::Fault::Failure
     {
-        try
-        {
-            if (Exception)
-                std::rethrow_exception(Exception);
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error& Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
+        return Prism::Fault::FromException(std::move(Exception), Prism::Fault::Code::IoError,
+            Prism::Fault::Code::IoError);
     }
 
     auto RecordControlResult(const std::shared_ptr<Prism::Fault::FailState>& Owner,
@@ -1245,24 +1213,8 @@ namespace Prism::Mux::Detail
     [[nodiscard]] auto RootReg::FailureFromException(std::exception_ptr Failure) noexcept
         -> Prism::Fault::Failure
     {
-        try
-        {
-            if (Failure)
-                std::rethrow_exception(Failure);
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error& Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
+        return Prism::Fault::FromException(std::move(Failure), Prism::Fault::Code::IoError,
+            Prism::Fault::Code::IoError);
     }
 
     RootReg::RootReg() : State_(std::make_shared<State>())

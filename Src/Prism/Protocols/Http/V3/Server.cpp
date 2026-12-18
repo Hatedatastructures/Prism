@@ -71,10 +71,4 @@ namespace Prism::Http3
     {
         return std::make_shared<Server>(Options);
     }
-
-    auto MakeServer(const ServerOptions& Options)
-        -> SharedServer
-    {
-        return std::make_shared<Server>(Options);
-    }
 } // namespace Prism::Http3

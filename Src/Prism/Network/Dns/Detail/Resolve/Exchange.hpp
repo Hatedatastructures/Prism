@@ -124,29 +124,6 @@ namespace Prism::Network::Dns::Detail
     }
 
     /**
-     * @brief 判断 pooled I/O 失败是否属于当前查询的终态取消或超时。
-     * @param ErrorCode 原始传输错误
-     * @return 取消或超时返回 true；其他传输失败仍允许旧连接的一次重拨
-     */
-    [[nodiscard]] inline auto IsCancellationOrTimeout(const boost::system::error_code& ErrorCode) noexcept
-        -> bool
-    {
-        if (ErrorCode == boost::asio::error::operation_aborted ||
-            ErrorCode == boost::asio::error::timed_out ||
-            ErrorCode == Prism::make_error_code(Prism::Error::Canceled) ||
-            ErrorCode == Prism::make_error_code(Prism::Error::Timeout) ||
-            ErrorCode == Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Canceled) ||
-            ErrorCode == Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Timeout))
-        {
-            return true;
-        }
-        const auto Condition = ErrorCode.default_error_condition();
-        return Condition ==
-            boost::system::errc::make_error_condition(boost::system::errc::operation_canceled) ||
-            Condition == boost::system::errc::make_error_condition(boost::system::errc::timed_out);
-    }
-
-    /**
      * @brief 验证失败时尝试关闭链路，清理异常不覆盖原始结果。
      * @tparam Link 可池化的 DNS 传输类型。
      * @param LinkObject 当前已移出池的链路

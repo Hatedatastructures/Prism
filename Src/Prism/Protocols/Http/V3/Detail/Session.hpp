@@ -144,16 +144,6 @@ namespace Prism::Http3::Detail
             return OpenAtomic_.load(std::memory_order_acquire);
         }
 
-        /**
-         * @brief 借用原生 nghttp3 连接。
-         * @return 当前连接指针；尚未初始化或 Close 后为空，Close 或销毁后旧指针失效。
-         */
-        [[nodiscard]] auto Native() const noexcept
-            -> nghttp3_conn*
-        {
-            return Conn_;
-        }
-
     private:
         /**
          * @brief 计算会话事件变体值拥有的数据字节数。
@@ -165,7 +155,7 @@ namespace Prism::Http3::Detail
         [[nodiscard]] static auto OwnedBytes(const EventValue& Value) noexcept
             -> std::size_t
         {
-            if constexpr (requires { Value.Head.Headers.ReservedBytes(); })
+            if constexpr (requires { Value.Head.Headers.ByteSize(); })
             {
                 return Value.Head.Headers.ByteSize();
             }

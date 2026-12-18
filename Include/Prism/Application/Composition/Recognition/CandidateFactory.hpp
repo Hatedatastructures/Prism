@@ -140,43 +140,6 @@ namespace Prism::Composition::Recognition
             -> CandidateBinding;
 
         /**
-         * @brief 从冻结的 VLESS binding 构造拥有接入器的候选。
-         * @param Options 按值接收的候选元数据。
-         * @param Owner 共享的协议 binding。
-         * @param Mux 可选的共享 mux root。
-         * @return 成功返回候选；owner、材料或接入器不可用时返回空值。
-         * @note 构造为同步冷路径；后续接入在入站执行器运行，取消、半关闭和关闭由协议或 root owner 负责。
-         */
-        [[nodiscard]] static auto MakeVless(CandidateOptions Options,
-            std::shared_ptr<const Prism::Vless::Binding> Owner,
-            std::optional<Prism::Composition::Provider::BoundMux> Mux)
-            -> std::optional<CandidateBinding>;
-
-        /**
-         * @brief 从已经冻结的 Trojan binding 构造 recognition owner。
-         * @param Options 按值接收的候选元数据。
-         * @param Owner 共享的协议绑定。
-         * @param Mux 可选的共享多路复用根。
-         * @return 成功返回候选；绑定、材料或接入器不可用时返回空值。
-         */
-        [[nodiscard]] static auto MakeTrojan(CandidateOptions Options,
-            std::shared_ptr<const Prism::Trojan::Binding> Owner,
-            std::optional<Prism::Composition::Provider::BoundMux> Mux)
-            -> std::optional<CandidateBinding>;
-
-        /**
-         * @brief 从已经冻结的 VMess binding 构造 recognition owner。
-         * @param Options 按值接收的候选元数据。
-         * @param Owner 共享的协议绑定。
-         * @param Mux 可选的共享多路复用根。
-         * @return 成功返回候选；绑定、材料或接入器不可用时返回空值。
-         */
-        [[nodiscard]] static auto MakeVmess(CandidateOptions Options,
-            std::shared_ptr<const Prism::Vmess::Binding> Owner,
-            std::optional<Prism::Composition::Provider::BoundMux> Mux)
-            -> std::optional<CandidateBinding>;
-
-        /**
          * @brief 根据入口配置构造 AnyTLS 识别候选及接入器。
          * @param Options 按值接收的候选元数据。
          * @param Config 按值接收的入口配置。

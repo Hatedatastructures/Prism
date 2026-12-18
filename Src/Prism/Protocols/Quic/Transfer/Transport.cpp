@@ -1514,27 +1514,8 @@ namespace Prism::Quic::Detail
             const auto Failure = std::current_exception();
             if (Kind == LoopKind::Send && !SendFailure_.Failed())
             {
-                try
-                {
-                    std::rethrow_exception(Failure);
-                }
-                catch (const boost::system::system_error& Error)
-                {
-                    SendFailure_ = Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-                }
-                catch (const std::system_error& Error)
-                {
-                    SendFailure_ = Prism::Fault::FromNative(Error.code());
-                }
-                catch (const std::bad_alloc&)
-                {
-                    SendFailure_ =
-                        Prism::Fault::FromNative(std::make_error_code(std::errc::not_enough_memory));
-                }
-                catch (...)
-                {
-                    SendFailure_ = Prism::Fault::Failure{Prism::Fault::Code::IoError};
-                }
+                SendFailure_ = Prism::Fault::FromException(Failure, Prism::Fault::Code::IoError,
+                    Prism::Fault::Code::IoError);
             }
             if (Kind == LoopKind::Send)
                 SendCancellation_.reset();

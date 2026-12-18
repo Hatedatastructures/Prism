@@ -537,20 +537,6 @@ namespace Prism::Contract
             -> const Binding*;
 
         /**
-         * @brief 借用首个监听绑定的标识。
-         * @return 存在监听绑定时返回首个标识视图，否则返回空视图。
-         */
-        [[nodiscard]] auto ListenerBindingId() const noexcept
-            -> std::string_view
-        {
-            if (Listeners_.empty())
-            {
-                return {};
-            }
-            return std::string_view(Listeners_.front().Id);
-        }
-
-        /**
          * @brief 获取首个监听绑定持有的连接工厂。
          * @return 存在监听绑定时返回其共享工厂，否则返回空指针。
          */

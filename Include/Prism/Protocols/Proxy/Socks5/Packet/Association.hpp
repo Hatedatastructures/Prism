@@ -125,26 +125,6 @@ namespace Prism::Socks5
         }
 
         /**
-         * @brief 获取计入统计的客户端到上游载荷总量。
-         * @return 当前累计的载荷字节数。
-         */
-        [[nodiscard]] auto SentBytes() const noexcept
-            -> std::size_t
-        {
-            return SentBytes_;
-        }
-
-        /**
-         * @brief 获取已成功回送客户端的上游载荷总量。
-         * @return 当前累计的载荷字节数。
-         */
-        [[nodiscard]] auto ReceivedBytes() const noexcept
-            -> std::size_t
-        {
-            return RecvBytes_;
-        }
-
-        /**
          * @brief 在控制流执行器上运行一次数据面。
          * @return 等待转发及本轮退休结束；成功表示已退休，失败时返回错误。
          * @note 取消传播到目标解析及 I/O；重复运行返回 InvalidArgument。
@@ -213,21 +193,6 @@ namespace Prism::Socks5
             -> Prism::Fault::Code;
 
     private:
-        /** @brief 借用 UDP 关联接收操作所需的套接字、定时器和状态。 */
-        struct ReceiveOptions
-        {
-            /** @brief 借用的 UDP 接收套接字。 */
-            Net::ip::udp::socket& Socket;
-            /** @brief 借用的空闲计时器。 */
-            Net::steady_timer& Idle;
-            /** @brief 借用至接收结束的输出缓冲。 */
-            std::span<std::byte> Buffer;
-            /** @brief 接收包来源端点的输出位置。 */
-            Net::ip::udp::endpoint& Endpoint;
-            /** @brief 接收原生错误的输出位置。 */
-            boost::system::error_code& Error;
-        };
-
         /** @brief 借用接收窗口中的有效包及其源端点。 */
         struct AcceptedDatagram final
         {
@@ -237,15 +202,6 @@ namespace Prism::Socks5
             std::span<const std::uint8_t> Payload;
             /** @brief 发送该包的客户端端点。 */
             Net::ip::udp::endpoint Peer;
-        };
-
-        /** @brief 保存 UDP 回复构建所需的负载视图和帧缓冲。 */
-        struct ReplyWorkspace final
-        {
-            /** @brief 接收上游回复载荷的借用缓冲。 */
-            std::span<std::byte> Payload;
-            /** @brief 持有发往客户端的构建回复。 */
-            std::vector<std::uint8_t> Wire;
         };
 
         /** @brief 保存 UDP 全双工收发循环之间共享的同 strand 状态。 */
@@ -312,16 +268,6 @@ namespace Prism::Socks5
          */
         [[nodiscard]] auto ForwardIngress(const AcceptedDatagram& Packet, DuplexState& State)
             -> Net::awaitable<Prism::Fault::Code>;
-
-        /**
-         * @brief 单次网络接收（与空闲定时器竞速）
-         * @param Options 借用的 socket、缓冲区、定时器和输出状态，保持有效至协程完成。
-         * @return 等待接收或空闲超时；有值时为接收字节数，仍须检查 Options.Error；
-         *         无值表示超时或无定时器时接收失败。
-         * @note IdleTimeout 不大于零时禁用超时。
-         */
-        [[nodiscard]] auto RecvGuarded(ReceiveOptions Options)
-            -> Net::awaitable<std::optional<std::size_t>>;
 
         /**
          * @brief 等待控制连接的首次读取并请求结束关联。

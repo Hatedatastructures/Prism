@@ -225,15 +225,6 @@ namespace Prism::Account
             -> std::expected<void, Failure>;
 
         /**
-         * @brief 查找账户运行时，不存在时创建并登记。
-         * @param Id 非零账户标识。
-         * @param WorkerCount 工作线程数量，新建运行时使用该值。
-         * @return 成功返回共享持有的运行时；参数、容量、状态或分配失败时返回错误。
-         */
-        [[nodiscard]] auto FindOrCreate(const Prism::AccountId Id, const std::uint32_t WorkerCount)
-            -> std::expected<std::shared_ptr<AccountRuntime>, Failure>;
-
-        /**
          * @brief 通过准入权威撤销一个账户。
          * @param Id 待撤销的账户标识。
          * @return 成功表示撤销已由权威处理；权威不可用或撤销失败时返回错误。
@@ -262,14 +253,6 @@ namespace Prism::Account
          */
         [[nodiscard]] auto AllocatePolicyVersion() noexcept
             -> std::expected<PolicyVersion, Failure>;
-
-        /**
-         * @brief 查询账户是否已被撤销。
-         * @param Id 待查询的账户标识。
-         * @return 已撤销或权威、快照不可用时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsRevoked(const Prism::AccountId Id) const noexcept
-            -> bool;
 
     private:
         friend class AccountStore;

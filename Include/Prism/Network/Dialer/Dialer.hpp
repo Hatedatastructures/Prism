@@ -177,16 +177,6 @@ namespace Prism::Network::Dialer
         [[nodiscard]] auto Connect(Prism::Network::Target Target)
             -> Net::awaitable<std::expected<Tcp::socket, Prism::Fault::Failure>>;
 
-        /**
-         * @brief 在任何 Connect 前设置观测入口。
-         * @param Owner 按值接收的弱引用和 worker 标识；不拥有 sink 的最终关闭权。
-         */
-        auto AttachObservations(ObservationOwner Owner)
-            -> void
-        {
-            Options_.Observation = std::move(Owner);
-        }
-
     private:
         /**
          * @brief 保存单个候选的 socket 与取消槽。

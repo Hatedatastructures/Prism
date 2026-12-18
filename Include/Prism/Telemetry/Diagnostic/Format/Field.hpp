@@ -61,16 +61,6 @@ namespace Prism::Diagnose
     {
 
         /**
-         * @brief 将 UTF-8 文本限制在指定字节数内。
-         * @param Input 原始文本。
-         * @param Maximum 输出文本的最大字节数。
-         * @return 第一项为限长后的字符串，第二项表示是否截断；截断时尽量保持字符边界并附标记，
-         *         空间不足时仅保留标记前缀。
-         */
-        [[nodiscard]] auto TruncateUtf8(std::string_view Input, std::size_t Maximum)
-            -> std::pair<std::string, bool>;
-
-        /**
          * @brief 将整数、枚举或强类型 ID 转换为无符号存储值。
          * @tparam Value 输入值类型；支持枚举、提供 Value() 的 ID 类型或可转换为 uint64_t 的整数类型。
          * @param Input 待转换的值。

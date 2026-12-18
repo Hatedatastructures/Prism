@@ -130,37 +130,6 @@ namespace Prism::Shadowsocks2022::detail
         }
 
         /**
-         * @brief 确保指定长度的密文连续驻留窗口。
-         * @param Required 所需字节数，不得超过窗口容量。
-         * @return 等待补齐结束；成功返回空失败，截断或其他失败时返回原因。
-         */
-        [[nodiscard]] auto Ensure(const std::size_t Required)
-            -> Net::awaitable<Prism::Fault::Failure>
-        {
-            if (!HasLower())
-            {
-                co_return WireFailure(Error::NotOpen);
-            }
-            if (Required > ReceiveWindowSize)
-            {
-                co_return WireFailure(Error::BadLength);
-            }
-            while (Available() < Required)
-            {
-                if (PendingFailure_)
-                {
-                    if (PendingFailure_->Code == Prism::Fault::Code::Eof)
-                    {
-                        co_return TruncatedFailure(*PendingFailure_);
-                    }
-                    co_return *PendingFailure_;
-                }
-                co_await Fill();
-            }
-            co_return Prism::Fault::Failure{};
-        }
-
-        /**
          * @brief 借出并消费已驻留的密文。
          * @param Count 要消费的字节数，须不超过已确保的长度。
          * @return 内部存储视图；下次可能填充或压缩窗口的操作前使用完毕。
@@ -181,17 +150,6 @@ namespace Prism::Shadowsocks2022::detail
             -> std::size_t
         {
             return EncodedEnd_ - EncodedBegin_;
-        }
-
-        /**
-         * @brief 只读窥视窗口起始处的连续密文，不推进消费偏移。
-         * @param Count 所需字节数，须不超过 Available()。
-         * @return 内部存储只读视图。
-         */
-        [[nodiscard]] auto Peek(const std::size_t Count) const noexcept
-            -> std::span<const std::uint8_t>
-        {
-            return std::span<const std::uint8_t>(Encoded_.data() + EncodedBegin_, Count);
         }
 
         /**
@@ -298,13 +256,6 @@ namespace Prism::Shadowsocks2022::detail
             CommitFillResult(Part, Dest.size());
         }
 
-        /** @brief 获取当前绑定的中继字节流指针（供上层扁平化直接 await）。 */
-        [[nodiscard]] auto RelayStream() const noexcept
-            -> Prism::Transport::ByteStream*
-        {
-            return RelayStream_;
-        }
-
         /** @brief 获取会话底层载体共享句柄。 */
         [[nodiscard]] auto NextLayer() const noexcept
             -> Prism::IoTransport*
@@ -372,17 +323,6 @@ namespace Prism::Shadowsocks2022::detail
         }
 
         /**
-         * @brief 将不足完整记录的终态映射为协议截断。
-         * @param Cause 底层终态。
-         * @return BadMessage 及原生错误原因。
-         */
-        [[nodiscard]] static auto TruncatedFailure(Prism::Fault::Failure Cause) noexcept
-            -> Prism::Fault::Failure
-        {
-            return {Prism::Fault::Code::BadMessage, Cause.Native};
-        }
-
-        /**
          * @brief 规范化底层零字节读取或失败终态。
          * @param Cause 底层读取返回的失败事实。
          * @return 无失败或无原生原因的 EOF 转为 EOF，其他失败原样返回。
@@ -438,21 +378,6 @@ namespace Prism::Shadowsocks2022::detail
             }
             EncodedBegin_ = 0;
             EncodedEnd_ = Remaining;
-        }
-
-        /**
-         * @brief 优先从 relay 流读取，否则从会话载体读取。
-         * @param[out] Buffer 借用至读取协程完成的输出缓冲。
-         * @return 等待读取结束，交付字节数和失败事实。
-         */
-        [[nodiscard]] auto ReadLower(std::span<std::uint8_t> Buffer)
-            -> Net::awaitable<Prism::IoResult>
-        {
-            if (RelayStream_)
-            {
-                co_return co_await RelayStream_->ReadSome(Prism::AsBytes(Buffer));
-            }
-            co_return co_await Session_.NextLayer_->ReadSome(Prism::AsBytes(Buffer));
         }
 
         /**

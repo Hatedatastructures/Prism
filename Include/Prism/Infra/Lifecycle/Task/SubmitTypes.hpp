@@ -438,24 +438,7 @@ namespace Prism::Lifecycle::Detail
         [[nodiscard]] static auto FailureFromException(const std::exception_ptr Error) noexcept
             -> Prism::Fault::Failure
         {
-            try
-            {
-                if (Error)
-                    std::rethrow_exception(Error);
-            }
-            catch (const boost::system::system_error& Native)
-            {
-                return Prism::Fault::FromNative(static_cast<std::error_code>(Native.code()));
-            }
-            catch (const std::system_error& Native)
-            {
-                return Prism::Fault::FromNative(Native.code());
-            }
-            catch (...)
-            {
-                return {Prism::Fault::Code::IoError};
-            }
-            return {Prism::Fault::Code::IoError};
+            return Prism::Fault::FromException(Error, Prism::Fault::Code::IoError, Prism::Fault::Code::IoError);
         }
 
         /**

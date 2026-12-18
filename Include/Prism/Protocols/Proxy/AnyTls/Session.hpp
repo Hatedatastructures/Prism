@@ -309,43 +309,6 @@ namespace Prism::Anytls
         }
 
         /**
-         * @brief 按实际字节推进完整发送。
-         * @param Data 输入字节，须保持有效且不变至等待结束。
-         * @return 等待写入推进结束；全部字节写出且期间无失败时成功，否则返回错误。
-         * @note 失败返回前底层可能已收到部分或全部输入数据。
-         * @note 失败前可能已有部分字节写出。
-         */
-        [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-        {
-            if (!NextLayer_)
-            {
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-            }
-            std::size_t Done = 0;
-            while (Done < Data.size())
-            {
-                const auto Part = co_await NextLayer_->WriteSome(AsBytes(Data.subspan(Done)));
-                const auto N = Part.Bytes;
-                if (N > Data.size() - Done)
-                {
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, Part.Failure.Native});
-                }
-                Done += N;
-                if (Part.Failure.Failed())
-                {
-                    co_return std::unexpected(Part.Failure);
-                }
-                if (N == 0)
-                {
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
-                }
-            }
-            co_return std::expected<void, Prism::Fault::Failure>{};
-        }
-
-        /**
          * @brief 将协议错误转换为领域失败值。
          * @param Value 要转换的协议错误。
          * @return 转换后的领域码，不携带原生原因。

@@ -231,16 +231,6 @@ namespace Prism::Recognition
         auto Prepare(PrepareRequest Request)
             -> Net::awaitable<detail::ControlRaceResult<PrepareResult>>;
 
-        /**
-         * @brief 归一化提交状态并更新识别结果。
-         * @param[in,out] Result 接收提交状态和载体的结果。
-         * @param[in,out] Committed 需要归一化的提交结果。
-         * @param Handle 调用期间借用的候选句柄。
-         */
-        static auto NormalizeCommit(RecognizeResult& Result, CommitResult& Committed,
-            const CandidateHandle& Handle)
-            -> void;
-
         /** @brief 共享的识别配置。 */
         SharedProfile Profile_;
         /** @brief 提交阶段使用的诊断上下文。 */

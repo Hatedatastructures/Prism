@@ -5,6 +5,7 @@
 #include <Prism/Account/Auth/Port.hpp>
 #include <Prism/Runtime/Control/GenerationPublish.hpp>
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -158,8 +159,9 @@ namespace Prism::Testing
         auto Owned = std::make_shared<const Prism::Account::AccountMaterial>(
             Prism::Account::AccountMaterial::CreateRequest{Input.Id, std::move(Input.DisplayIdentity),
                 std::move(Materials)});
-        auto Prepared = Result->Store->PrepareUpsert(
-            Prism::Account::AccountDefinition{std::move(Owned), {.Quota = Input.Quota}});
+        const std::array Definitions{
+            Prism::Account::AccountDefinition{std::move(Owned), {.Quota = Input.Quota}}};
+        auto Prepared = Result->Store->PrepareReplacement(Definitions);
         if (!Prepared)
             throw std::runtime_error("provider account prepare failed");
         if (!Result->Store->Commit(*Prepared))

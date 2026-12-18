@@ -16,19 +16,6 @@
 
 namespace Prism::Shadowtls::Detail
 {
-    /** @brief 借用帧 HMAC 所需的密码、服务端随机数、标签和负载。 */
-    struct FrameHmacInput
-    {
-        /** @brief 用于计算认证码的密码。 */
-        std::string_view password;
-        /** @brief 长度为 32 字节的服务端随机数。 */
-        std::span<const std::uint8_t> ServerRandom;
-        /** @brief 表示客户端或服务端方向的标签。 */
-        char tag{'C'};
-        /** @brief 参与认证的载荷。 */
-        std::span<const std::uint8_t> payload;
-    };
-
     /**
      * @brief 派生流密钥（对齐 sing v3 Kdf）
      * @param Password 密码
@@ -92,48 +79,6 @@ namespace Prism::Shadowtls::Detail
         {
             Data[I] ^= Key[I % Key.size()];
         }
-    }
-
-    /**
-     * @brief 计算帧 HMAC（post-handshake 认证）
-     * @param Input 输入
-     * @return 成功返回 4 字节 HMAC；输入无效或计算失败返回全零。
-     */
-    [[nodiscard]] inline auto FrameHmac(const FrameHmacInput& Input)
-        -> std::array<std::uint8_t, HmacSize>
-    {
-        constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
-        if (Input.ServerRandom.size() != TlsRndSize || Input.password.size() > MaxInt ||
-            (Input.tag != TagClient && Input.tag != TagServer))
-        {
-            return {};
-        }
-        HMAC_CTX* Context = HMAC_CTX_new();
-        if (!Context)
-        {
-            return {};
-        }
-        bool Ok = HMAC_Init_ex(Context, Input.password.data(), static_cast<int>(Input.password.size()),
-                      EVP_sha1(), nullptr) == 1;
-        Ok = Ok && HMAC_Update(Context, Input.ServerRandom.data(), Input.ServerRandom.size()) == 1;
-        const auto TagByte = static_cast<std::uint8_t>(Input.tag);
-        Ok = Ok && HMAC_Update(Context, &TagByte, 1) == 1;
-        if (Ok && !Input.payload.empty())
-        {
-            Ok = HMAC_Update(Context, Input.payload.data(), Input.payload.size()) == 1;
-        }
-        std::array<std::uint8_t, EVP_MAX_MD_SIZE> md{};
-        std::uint32_t MdLen = 0;
-        Ok = Ok && HMAC_Final(Context, md.data(), &MdLen) == 1;
-        HMAC_CTX_free(Context);
-        if (!Ok || MdLen < HmacSize)
-        {
-            return {};
-        }
-
-        std::array<std::uint8_t, HmacSize> Output{};
-        std::memcpy(Output.data(), md.data(), HmacSize);
-        return Output;
     }
 
 } // namespace Prism::Shadowtls::Detail

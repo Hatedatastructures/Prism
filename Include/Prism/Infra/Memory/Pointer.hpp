@@ -169,16 +169,6 @@ namespace Prism::Memory
         }
 
         /**
-         * @brief 获取内联缓冲大小
-         * @return 字节数
-         */
-        [[nodiscard]] static constexpr auto GetArenaSize() noexcept
-            -> std::size_t
-        {
-            return ArenaSize;
-        }
-
-        /**
          * @brief 重置竞技场并归还其上游分配。
          * @note 调用前须结束竞技场分配的使用并销毁依赖它们的对象。
          */
@@ -232,10 +222,5 @@ namespace Prism::Memory
         /** @brief 会话持有的帧竞技场。 */
         FrameArena<ArenaSize> Arena_;
     };
-
-    /**
-     * @brief 默认 8 KiB 内联缓冲的会话内存共享指针。
-     */
-    using SharedSessionResource = std::shared_ptr<SessionResource<>>;
 
 } // namespace Prism::Memory

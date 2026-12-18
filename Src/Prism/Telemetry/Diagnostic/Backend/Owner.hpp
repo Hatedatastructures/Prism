@@ -365,66 +365,6 @@ namespace Prism::Diagnose::Detail
         }
 
         /**
-         * @brief 读取因队列失败而丢弃的审计记录数。
-         * @return 丢弃的审计记录数；无后台状态时为零。
-         */
-        [[nodiscard]] auto TerminalFailures() const noexcept
-            -> std::uint64_t
-        {
-            const auto State = SnapshotState();
-            if (State)
-            {
-                return State->TerminalFailures();
-            }
-            return 0U;
-        }
-
-        /**
-         * @brief 读取记录捕获或快照分配失败的累计次数。
-         * @return 失败次数；无后台状态时为零。
-         */
-        [[nodiscard]] auto CaptureFailures() const noexcept
-            -> std::uint64_t
-        {
-            const auto State = SnapshotState();
-            if (State)
-            {
-                return State->CaptureFailures_.load(std::memory_order_relaxed);
-            }
-            return 0U;
-        }
-
-        /**
-         * @brief 读取消息未成功渲染的累计次数。
-         * @return 代次失效、sink 缺失或 worker 异常导致的未处理项数；无状态时为零。
-         */
-        [[nodiscard]] auto RenderFailures() const noexcept
-            -> std::uint64_t
-        {
-            const auto State = SnapshotState();
-            if (State)
-            {
-                return State->RenderFailures_.load(std::memory_order_relaxed);
-            }
-            return 0U;
-        }
-
-        /**
-         * @brief 读取输出写入、刷新、清理或关闭失败的累计次数。
-         * @return 失败次数；无后台状态时为零。
-         */
-        [[nodiscard]] auto SinkFailures() const noexcept
-            -> std::uint64_t
-        {
-            const auto State = SnapshotState();
-            if (State)
-            {
-                return State->SinkFailures_.load(std::memory_order_relaxed);
-            }
-            return 0U;
-        }
-
-        /**
          * @brief 读取成功完成 sink 写出的普通消息数。
          * @return 成功写出的消息数；无后台状态时为零，不保证 fsync。
          */

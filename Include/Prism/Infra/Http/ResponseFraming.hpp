@@ -129,16 +129,6 @@ namespace Prism::Http11
         }
 
         /**
-         * @brief 查询定界是否失败。
-         * @return 当前阶段为失败时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsFailed() const noexcept
-            -> bool
-        {
-            return State_ == State::Failed;
-        }
-
-        /**
          * @brief 查询最终响应头是否已经解析。
          * @return 最终响应头已解析时为 true，否则为 false；101 响应也视为最终响应。
          */

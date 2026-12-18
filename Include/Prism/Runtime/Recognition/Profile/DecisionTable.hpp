@@ -90,23 +90,6 @@ namespace Prism::Recognition
             -> bool;
 
         /**
-         * @brief 设置首字节位图
-         * @param FirstByte 首字节
-         * @param Candidates 调用期间借用的候选位图。
-         * @return 尚未发布时返回 true；已发布时返回 false。
-         */
-        [[nodiscard]] auto SetFirstByte(std::uint8_t FirstByte, const CandidateBitmap& Candidates) noexcept
-            -> bool;
-
-        /**
-         * @brief 设置 fallback 位图
-         * @param Candidates 调用期间借用的候选位图。
-         * @return 尚未发布时返回 true；已发布时返回 false。
-         */
-        [[nodiscard]] auto SetFallback(const CandidateBitmap& Candidates) noexcept
-            -> bool;
-
-        /**
          * @brief 设置候选所需最小字节数
          * @param Id 候选编号
          * @param MinimumBytes 最小边界（至少为 1）
@@ -150,17 +133,6 @@ namespace Prism::Recognition
          */
         [[nodiscard]] auto Lookup(std::span<const std::byte> Data) const noexcept
             -> DecisionResult;
-
-        /**
-         * @brief 查询首字节的候选位图。
-         * @param FirstByte 输入首字节。
-         * @return 与 Lookup 一致，包含索引和 fallback 的并集。
-         */
-        [[nodiscard]] auto CandidatesFor(std::uint8_t FirstByte) const noexcept
-            -> CandidateBitmap
-        {
-            return Lookup(FirstByte);
-        }
 
         /**
          * @brief 查询 fallback 位图。

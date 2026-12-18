@@ -44,13 +44,6 @@ namespace Prism::Vless::Xudp
             return Begin_ != End_;
         }
 
-        /** @brief 停止后续超出当前请求长度的预读，保留已有缓存。 */
-        auto DisableReadAhead() noexcept
-            -> void
-        {
-            ReadAhead_ = false;
-        }
-
     private:
         /** @brief 入站载体共享句柄。 */
         Prism::SharedIoTransport Inbound_;
@@ -64,8 +57,6 @@ namespace Prism::Vless::Xudp
         std::size_t End_{0U};
         /** @brief 读取过程中记录的粘滞终态。 */
         std::optional<Prism::Fault::Failure> Terminal_;
-        /** @brief 是否允许预读超出当前字段的字节。 */
-        bool ReadAhead_{true};
     };
 
     /**

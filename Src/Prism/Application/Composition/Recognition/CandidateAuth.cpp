@@ -386,40 +386,6 @@ namespace Prism::Composition::Recognition
             return NoMatch(RequestData.Id);
         }
 
-        auto InspectAnytls(const Core::ProbeSnapshot& Snapshot, const std::string_view Password)
-            -> Core::MatchState
-        {
-            std::array<std::uint8_t, Prism::Anytls::PasswordHashLen> Hash{};
-            const auto Data = SnapshotBytes(Snapshot);
-            if (Data.size() < Hash.size())
-            {
-                return Core::MatchState::NeedMore;
-            }
-            std::copy_n(Data.begin(), Hash.size(), Hash.begin());
-            if (!Prism::Anytls::VerifyAuth(Password, Hash))
-            {
-                return Core::MatchState::Rejected;
-            }
-            return Core::MatchState::Authenticated;
-        }
-
-        auto PrepareAnytls(AnytlsPrepareRequest RequestData)
-            -> Core::PrepareResult
-        {
-            std::array<std::uint8_t, Prism::Anytls::PasswordHashLen> Hash{};
-            const auto Data = SnapshotBytes(RequestData.Snapshot);
-            if (Data.size() < Hash.size())
-            {
-                return NeedMore(RequestData.Id);
-            }
-            std::copy_n(Data.begin(), Hash.size(), Hash.begin());
-            if (!Prism::Anytls::VerifyAuth(RequestData.Password, Hash))
-            {
-                return NoMatch(RequestData.Id);
-            }
-            return Accepted(RequestData.Id);
-        }
-
         auto CommitFor()
             -> Core::CommitFn
         {

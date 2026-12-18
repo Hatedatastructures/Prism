@@ -32,8 +32,6 @@ namespace Prism::Statistics
         EventAppendStatus Status{EventAppendStatus::Dropped};
         /** @brief 已保存事件的序号；未保存时为零。 */
         std::uint64_t Sequence{0};
-        /** @brief 终态事件是否使用了预留容量。 */
-        bool UsedReservation{false};
 
         /**
          * @brief 判断事件是否已保存。
@@ -54,8 +52,6 @@ namespace Prism::Statistics
         std::size_t Capacity{0};
         /** @brief 为终态事件预留的容量。 */
         std::size_t TerminalReservation{0};
-        /** @brief 已被终态事件使用的预留容量。 */
-        std::size_t TerminalReserved{0};
         /** @brief 未保存的普通事件数。 */
         std::uint64_t Dropped{0};
         /** @brief 未保存的终态事件数。 */

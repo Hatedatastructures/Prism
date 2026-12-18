@@ -69,14 +69,6 @@ namespace Prism::Account
         [[nodiscard]] auto Size() const noexcept
             -> std::uint64_t;
 
-        /**
-         * @brief 归还本租约持有的部分额度。
-         * @param Amount 要归还的字节数。
-         * @return 成功无值；租约为空或归还量超过持有量时返回错误。
-         */
-        [[nodiscard]] auto Reduce(const std::uint64_t Amount) noexcept
-            -> std::expected<void, Fault::Failure>;
-
     private:
         friend class AccountLease;
         friend class StreamLease;

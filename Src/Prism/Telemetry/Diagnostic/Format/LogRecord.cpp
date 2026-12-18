@@ -68,15 +68,6 @@ namespace Prism::Diagnose::Detail
         }
     } // namespace
 
-    auto FormatHumanTimestamp(const std::uint64_t Milliseconds)
-        -> std::string
-    {
-        std::string Result;
-        Result.reserve(32U);
-        AppendHumanTimestamp(Result, Milliseconds);
-        return Result;
-    }
-
     auto BuildPayload(const SubmissionRecord& Record)
         -> std::string
     {

@@ -62,13 +62,4 @@ namespace Prism::Vmess
         const RespHeaderParseInput& Input, ResponseHeader& Output)
         -> Error;
 
-    /**
-     * @brief 构造 VMess AEAD 响应头。
-     * @param MessageValue 提供请求密钥、随机数及响应字段的消息。
-     * @param[out] Response 接收响应字节；调用时先清空，失败时保持为空。
-     * @return 构建成功返回 false，密封失败返回 true。
-     */
-    [[nodiscard]] auto MakeResponse(const Message& MessageValue, std::string& Response)
-        -> bool;
-
 } // namespace Prism::Vmess

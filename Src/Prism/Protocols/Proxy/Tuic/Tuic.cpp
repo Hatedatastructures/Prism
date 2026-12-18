@@ -45,17 +45,6 @@ namespace Prism::Tuic
         co_return std::pair{ErrorCode, std::move(Result)};
     }
 
-    auto MakeDgram(Prism::Quic::SharedDatagramProvider Provider)
-        -> std::expected<SharedDgram, Prism::Fault::Failure>
-    {
-        if (!Provider)
-        {
-            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-        }
-        auto Transport = std::make_shared<Prism::Quic::DgramLink>(std::move(Provider));
-        return SharedDgram{std::make_shared<Dgram<>>(std::move(Transport))};
-    }
-
     auto Accept(SharedIoTransport Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::tuple<Error, Message, SharedConn>>
     {

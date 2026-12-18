@@ -93,15 +93,6 @@ namespace Prism::Runtime::Detail
         auto operator=(Mailbox&&) -> Mailbox& = delete;
 
         /**
-         * @brief 尝试向邮箱提交命令。
-         * @param Generation 命令所属代次。
-         * @param CommandValue 按值接收的命令。
-         * @return 返回提交、关闭、代次拒绝或容量已满的结果；提交只表示槽位发布。
-         */
-        [[nodiscard]] auto Post(Prism::GenerationId Generation, Command CommandValue) noexcept
-            -> WorkerDispatchResult;
-
-        /**
          * @brief 尝试提交命令并报告槽位是否发布。
          * @param Generation 命令所属代次。
          * @param CommandValue 按值接收的命令。
@@ -128,13 +119,6 @@ namespace Prism::Runtime::Detail
         /** @brief 标记邮箱关闭；并发提交仍可能受理或发布空槽，不等待消费结束。 */
         auto Close() noexcept
             -> void;
-
-        /**
-         * @brief 查询邮箱关闭标志。
-         * @return 已关闭时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsClosed() const noexcept
-            -> bool;
 
         /**
          * @brief 查询邮箱槽位容量。

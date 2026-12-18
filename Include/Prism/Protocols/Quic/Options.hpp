@@ -147,48 +147,6 @@ namespace Prism::Quic
     using ServerLifecycleHandler = std::function<void(ServerLifecycleEvent)>;
 
     /**
-     * @brief 获取生命周期阶段名称。
-     * @param Stage 要查询的阶段。
-     * @return 静态名称视图；未知枚举值返回 Unknown。
-     */
-    [[nodiscard]] constexpr auto ServerLifecycleStageName(const ServerLifecycleStage Stage) noexcept
-        -> std::string_view
-    {
-        switch (Stage)
-        {
-        case ServerLifecycleStage::PacketReceived:
-            return "PacketReceived";
-        case ServerLifecycleStage::InitialRejected:
-            return "InitialRejected";
-        case ServerLifecycleStage::ServerInitialized:
-            return "ServerInitialized";
-        case ServerLifecycleStage::ServerInitializationFailed:
-            return "ServerInitializationFailed";
-        case ServerLifecycleStage::TlsInitialized:
-            return "TlsInitialized";
-        case ServerLifecycleStage::TlsInitializationFailed:
-            return "TlsInitializationFailed";
-        case ServerLifecycleStage::PacketAccepted:
-            return "PacketAccepted";
-        case ServerLifecycleStage::PacketRejected:
-            return "PacketRejected";
-        case ServerLifecycleStage::TlsHandshakeComplete:
-            return "TlsHandshakeComplete";
-        case ServerLifecycleStage::AlpnRejected:
-            return "AlpnRejected";
-        case ServerLifecycleStage::ServerNameRejected:
-            return "ServerNameRejected";
-        case ServerLifecycleStage::Established:
-            return "Established";
-        case ServerLifecycleStage::DatagramDropped:
-            return "DatagramDropped";
-        case ServerLifecycleStage::Closed:
-            return "Closed";
-        }
-        return "Unknown";
-    }
-
-    /**
      * @brief 原生 QUIC 服务端连接参数
      * @details 依赖已绑定的 UDP 入口。
      * @note 入口 socket 由 Boundary 最终关闭；TLS 和 generation 以共享句柄保活。

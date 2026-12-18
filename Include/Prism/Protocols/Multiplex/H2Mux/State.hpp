@@ -221,14 +221,6 @@ namespace Prism::Mux::H2Mux
         auto RemoveIncoming(std::int32_t StreamId)
             -> void;
 
-        /**
-         * @brief 检查指定流是否仍在待接收队列。
-         * @param StreamId 要查询的流标识。
-         * @return 队列中存在时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsIncoming(std::int32_t StreamId) const
-            -> bool;
-
         /** @brief 标记接收队列需检查并尝试唤醒接收者。 */
         auto NotifyAccept() noexcept
             -> void;

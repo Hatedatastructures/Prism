@@ -19,7 +19,6 @@ namespace Prism::Runtime
     {
         if (NextSequence_ == (std::numeric_limits<std::uint64_t>::max)())
         {
-            SequenceExhausted_.store(true, std::memory_order_release);
             return;
         }
         const auto Sequence = ++NextSequence_;

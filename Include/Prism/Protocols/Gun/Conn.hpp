@@ -11,23 +11,21 @@
 #include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Infra/Memory/Pointer.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Stream/PendingWire.hpp>
 #include <Prism/Protocols/Gun/Wire.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace Prism::Gun
 {
@@ -81,8 +79,7 @@ namespace Prism::Gun
             if (!NextLayer_)
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             Handshaken_ = false;
-            PendingWire_.clear();
-            PendingOffset_ = 0;
+            Pending_.Clear();
             PendingFailure_ = {};
             std::array<std::uint8_t, 256> Chunk{};
             std::string Header;
@@ -131,7 +128,7 @@ namespace Prism::Gun
             if ((!Config_.Path.empty() && HeaderValue(Header, ":path") != Config_.Path) ||
                 (!Config_.ServiceName.empty() && HeaderValue(Header, ":service") != Config_.ServiceName))
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
-            PreserveHandshakeTail(Header, HeaderEnd + 4);
+            Pending_.PreserveTail(Header, HeaderEnd + 4);
             Handshaken_ = true;
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
@@ -151,9 +148,9 @@ namespace Prism::Gun
                     Prism::IoResult{0, Prism::Fault::FromNative(make_error_code(Error::NotOpen))});
                 return;
             }
-            if (Buffer.empty() || PendingOffset_ < PendingWire_.size())
+            if (Buffer.empty() || Pending_.HasData())
             {
-                Prism::IoTransport::PostResult(Executor(), std::move(Handler), TakePending(Buffer));
+                Prism::IoTransport::PostResult(Executor(), std::move(Handler), Pending_.Take(Buffer));
                 return;
             }
             if (PendingFailure_.Failed())
@@ -283,78 +280,10 @@ namespace Prism::Gun
         }
 
         /**
-         * @brief 写完握手载荷并保留底层失败。
-         * @param Data 借用的待写字节，须保持有效且不变至协程完成。
-         * @return 等待写入结束；全部写入时成功，否则返回错误。
-         * @note 失败前可能已写入部分字节。
-         */
-        [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-        {
-            if (!NextLayer_)
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            std::size_t Offset = 0;
-            while (Offset < Data.size())
-            {
-                const auto Part = co_await NextLayer_->WriteSome(AsBytes(Data.subspan(Offset)));
-                if (Part.Failure.Failed())
-                    co_return std::unexpected(Part.Failure);
-                const auto Remaining = Data.size() - Offset;
-                if (Part.Bytes == 0)
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
-                if (Part.Bytes > Remaining)
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-                Offset += Part.Bytes;
-            }
-            co_return std::expected<void, Prism::Fault::Failure>{};
-        }
-
-        /**
-         * @brief 消费握手超读缓冲。
-         * @param[out] Buffer 调用期间借用的接收缓冲。
-         * @return 已复制的字节数与成功结果；空缓冲或已消费完时字节数为 0。
-         */
-        [[nodiscard]] auto TakePending(std::span<std::byte> Buffer)
-            -> Prism::IoResult
-        {
-            if (Buffer.empty() || PendingOffset_ >= PendingWire_.size())
-            {
-                return {0, {}};
-            }
-            const auto Count = (std::min)(Buffer.size(), PendingWire_.size() - PendingOffset_);
-            std::memcpy(Buffer.data(), PendingWire_.data() + PendingOffset_, Count);
-            PendingOffset_ += Count;
-            if (PendingOffset_ == PendingWire_.size())
-            {
-                PendingWire_.clear();
-                PendingOffset_ = 0;
-            }
-            return {Count, {}};
-        }
-
-        /**
-         * @brief 复制握手读取中位于指定偏移后的字节。
-         * @param Data 调用期间借用的握手输入。
-         * @param Offset 要保留的首字节位置；到达或超过末尾时保留空缓冲。
-         */
-        auto PreserveHandshakeTail(const std::string& Data, std::size_t Offset)
-            -> void
-        {
-            PendingWire_.clear();
-            PendingOffset_ = 0;
-            if (Offset < Data.size())
-            {
-                const auto* Begin = reinterpret_cast<const std::byte*>(Data.data() + Offset);
-                PendingWire_.assign(Begin, Begin + (Data.size() - Offset));
-            }
-        }
-
-        /**
-         * @brief 查找指定名称的握手头字段值并移除前导空格。
+         * @brief 查找指定名称的握手头字段值并移除首尾水平空白。
          * @param Header 调用期间借用的握手头。
          * @param Name 调用期间借用的字段名称。
          * @return 借用 Header 的字段值视图；未找到或值为空时返回空视图。
-         * @note 本函数为 noexcept；内部字符串分配异常会导致终止。
          */
         [[nodiscard]] static auto HeaderValue(std::string_view Header, std::string_view Name) noexcept
             -> std::string_view
@@ -368,13 +297,12 @@ namespace Prism::Gun
                     return {};
                 }
                 const auto Line = Header.substr(Begin, End - Begin);
-                const auto Prefix = std::string(Name) + ":";
-                if (Line.starts_with(Prefix))
+                if (Line.size() > Name.size() && Line.starts_with(Name) && Line[Name.size()] == ':')
                 {
-                    auto Value = Line.substr(Prefix.size());
+                    auto Value = Line.substr(Name.size() + 1U);
                     while (!Value.empty() && (Value.front() == ' ' || Value.front() == '\t'))
                     {
-                        Value.remove_prefix(1);
+                        Value.remove_prefix(1U);
                     }
                     return Value;
                 }
@@ -389,10 +317,8 @@ namespace Prism::Gun
         Config Config_;
         /** @brief 请求发送或校验成功后设置的握手完成标志。 */
         bool Handshaken_{false};
-        /** @brief 握手读取超出的后续数据。 */
-        std::vector<std::byte> PendingWire_;
-        /** @brief 下一次读取在预读数据中的消费位置。 */
-        std::size_t PendingOffset_{0};
+        /** @brief 握手读取超出的后续数据缓冲。 */
+        Prism::Transport::PendingWire Pending_{};
         /** @brief 握手同次读取保存的终态，预读数据耗尽后持续交付。 */
         Prism::Fault::Failure PendingFailure_{};
     };

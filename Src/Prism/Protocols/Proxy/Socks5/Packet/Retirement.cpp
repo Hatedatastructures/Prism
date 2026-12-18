@@ -166,27 +166,7 @@ namespace Prism::Socks5
     auto UdpRetire::FailureFromException(const std::exception_ptr Exception) noexcept
         -> Failure
     {
-        try
-        {
-            if (Exception)
-            {
-                std::rethrow_exception(Exception);
-            }
-        }
-        catch (const boost::system::system_error& ErrorValue)
-        {
-            const auto Native = static_cast<std::error_code>(ErrorValue.code());
-            return {Prism::Fault::ToCode(Native), Native};
-        }
-        catch (const std::system_error& ErrorValue)
-        {
-            return {Prism::Fault::ToCode(ErrorValue.code()), ErrorValue.code()};
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
+        return Prism::Fault::FromException(Exception, Prism::Fault::Code::IoError, Prism::Fault::Code::IoError);
     }
 
     UdpRetire::UdpRetire(Net::any_io_executor Executor, std::shared_ptr<Conn<>> Tcp)

@@ -274,13 +274,6 @@ namespace Prism::Runtime::Detail
             -> bool;
 
         /**
-         * @brief 尝试压实已删除且收到退休回执的记录；故障注入时保留现有快照。
-         * @param StateValue 同步借用的非空注册表状态；分配异常可能传播。
-         */
-        static auto TryCompact(const std::shared_ptr<SessionRegistryState>& StateValue)
-            -> void;
-
-        /**
          * @brief 逻辑删除当前记录并发布空映射，不请求取消或发布退休回执。
          * @param StateValue 同步借用的非空注册表状态；分配异常可能传播。
          */
@@ -326,11 +319,6 @@ namespace Prism::Runtime::Detail
          * @param Metrics 同步借用并交给回调的会话指标。
          */
         static auto DispatchMetrics(const SessionRegistryHookContext& Context, const SessionMetrics& Metrics)
-            -> void;
-
-    private:
-        /** @brief 压实已删除且收到退休回执的记录。 */
-        static auto CompactRemoved(const std::shared_ptr<SessionRegistryState>& StateValue)
             -> void;
     };
 

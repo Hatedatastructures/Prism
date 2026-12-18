@@ -75,14 +75,6 @@ namespace Prism::Quic::Detail
         CrossExecutor_ = State_ && ProtocolExecutor_ != State_->Executor;
     }
 
-    /** @brief 队列动作按状态、连接、原 executor context 的逆序析构。 */
-    struct StreamProviderActionOwner final
-    {
-        std::shared_ptr<Prism::Executor::IoContextOwner> Context;
-        std::shared_ptr<QuicSession> Connection;
-        std::shared_ptr<StreamState> State;
-    };
-
     /** @brief 包关闭/取消动作固定 channel、Native 与原 executor context。 */
     struct DatagramProviderActionOwner final
     {

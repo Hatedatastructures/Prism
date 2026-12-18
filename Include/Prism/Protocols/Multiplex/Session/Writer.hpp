@@ -38,16 +38,6 @@ namespace Prism::Mux::Detail
         Prism::Fault::Failure Terminal{};
     };
 
-    /**
-     * @brief 写入一个帧缓冲并保留底层终态。
-     * @param Raw 按值持有的底层传输共享句柄。
-     * @param Buffer 待写入帧，须保持有效且不变至协程完成。
-     * @return 等待写入结束；返回协议错误与传输终态，成功时两项均成功。
-     * @details 失败优先；零字节或超报为 BrokenPipe。
-     */
-    [[nodiscard]] auto WriteFrame(SharedIoTransport Raw, std::span<const std::uint8_t> Buffer)
-        -> Net::awaitable<FrameWriteResult>;
-
 } // namespace Prism::Mux::Detail
 
 namespace Prism::Mux

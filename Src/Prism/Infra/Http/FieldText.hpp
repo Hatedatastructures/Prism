@@ -3,6 +3,8 @@
  */
 #pragma once
 
+#include <Prism/Infra/Text/Ascii.hpp>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -48,27 +50,7 @@ namespace Prism::Http11::FieldText
             return Table;
         }
 
-        /** @brief 构造 256 个字节的 ASCII 小写折叠查找表。 */
-        [[nodiscard]] constexpr auto BuildLowerTable() noexcept
-            -> std::array<char, 256>
-        {
-            std::array<char, 256> Table{};
-            for (std::size_t Byte = 0; Byte < 256U; ++Byte)
-            {
-                if (Byte >= 'A' && Byte <= 'Z')
-                {
-                    Table[Byte] = static_cast<char>(Byte + ('a' - 'A'));
-                }
-                else
-                {
-                    Table[Byte] = static_cast<char>(Byte);
-                }
-            }
-            return Table;
-        }
-
         inline constexpr auto ByteFlags = BuildByteFlags();
-        inline constexpr auto LowerTable = BuildLowerTable();
     } // namespace Detail
 
     /** @brief 判断字节是否是 ASCII 十进制数字。
@@ -164,23 +146,7 @@ namespace Prism::Http11::FieldText
     [[nodiscard]] constexpr auto TrimOws(std::string_view Value) noexcept
         -> std::string_view
     {
-        constexpr std::string_view Ows{" \t"};
-        const auto Start = Value.find_first_not_of(Ows);
-        if (Start == std::string_view::npos)
-        {
-            return Value.substr(Value.size());
-        }
-        return Value.substr(Start, Value.find_last_not_of(Ows) - Start + 1U);
-    }
-
-    /** @brief 将 ASCII 大写字母折叠成对应的小写字母。
-     * @param Value 待比较字节。
-     * @return 小写字母或原字节。
-     */
-    [[nodiscard]] constexpr auto FoldAscii(const char Value) noexcept
-        -> char
-    {
-        return Detail::LowerTable[static_cast<unsigned char>(Value)];
+        return Prism::Text::TrimAscii(Value);
     }
 
     /** @brief 按 ASCII 大小写折叠比较两个等长字段。
@@ -192,8 +158,7 @@ namespace Prism::Http11::FieldText
         const std::string_view Right) noexcept
         -> bool
     {
-        return std::equal(Left.begin(), Left.end(), Right.begin(), Right.end(),
-            [](const char A, const char B) { return FoldAscii(A) == FoldAscii(B); });
+        return Prism::Text::EqualsInsensitive(Left, Right);
     }
 
     /** @brief 比较 Content-Type 的媒体类型部分。

@@ -278,12 +278,6 @@ namespace Prism::Application::Configuration
 
     } // namespace
 
-    auto ConfigParser::ParseJson(const std::string_view Json)
-        -> Result
-    {
-        return Parse(ParseRequest{Json, {}});
-    }
-
     auto ConfigParser::SerializeJson(const PrismConfig& Configuration)
         -> SerializationResult
     {
@@ -380,22 +374,6 @@ namespace Prism::Application::Configuration
         InlineWiper.Release();
         ConfigurationWiper.Release();
         return PrepConfig{std::move(*Configuration), std::move(Resolution)};
-    }
-
-    auto ConfigParser::LoadFile(LoadRequest Request)
-        -> Result
-    {
-        std::ifstream File(Request.Path, std::ios::binary);
-        if (!File)
-        {
-            return std::unexpected(ConfigError{ConfigurationErrorCode::FileOpen, Request.Path.string(),
-                "cannot open Prism.json"});
-        }
-
-        std::string Json;
-        Detail::SensitiveStringWiper JsonWiper(Json);
-        Json.assign(std::istreambuf_iterator<char>(File), std::istreambuf_iterator<char>());
-        return Parse(ParseRequest{Json, std::move(Request.Options)});
     }
 
 } // namespace Prism::Application::Configuration

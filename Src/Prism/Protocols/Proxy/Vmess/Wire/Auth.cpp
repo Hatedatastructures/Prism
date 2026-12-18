@@ -246,26 +246,6 @@ namespace Prism::Vmess
             return Out;
         }
 
-        [[nodiscard]] auto AesEcbDecrypt(std::span<const std::uint8_t, 16> Key,
-            std::span<const std::uint8_t, 16> Cipher)
-            -> std::array<std::uint8_t, 16>
-        {
-            std::array<std::uint8_t, 16> Out{};
-            AES_KEY AesKey{};
-            if (AES_set_decrypt_key(Key.data(), 128, &AesKey) != 0)
-            {
-                return {};
-            }
-            AES_decrypt(Cipher.data(), Out.data(), &AesKey);
-            return Out;
-        }
-
-        [[nodiscard]] auto HexNibble(const char Character) noexcept
-            -> int
-        {
-            return Prism::Text::HexNibble(Character);
-        }
-
         constexpr auto MakeCrc32Table() noexcept
             -> std::array<std::uint32_t, 256>
         {

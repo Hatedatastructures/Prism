@@ -98,16 +98,6 @@ namespace Prism::Statistics
             -> std::uint64_t;
 
         /**
-         * @brief 检查累加数值是否会溢出。
-         * @param Key 待更新的计数键。
-         * @param Delta 要累加的数值。
-         * @return 不会溢出时返回 true，否则返回 false。
-         * @note 此检查不预留条目容量。
-         */
-        [[nodiscard]] auto CanAdd(CounterKey Key, std::uint64_t Delta) const noexcept
-            -> bool;
-
-        /**
          * @brief 复制当前有效计数条目。
          * @return 各键及其数值的副本。
          */

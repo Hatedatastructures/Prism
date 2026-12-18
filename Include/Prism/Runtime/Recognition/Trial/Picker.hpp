@@ -81,16 +81,6 @@ namespace Prism::Recognition
         static auto InitializeResult(RecognizeResult& Result, const CandidateHandle& Handle)
             -> void;
 
-        /**
-         * @brief 归一化提交状态并更新识别结果。
-         * @param[in,out] Result 接收提交状态和载体的结果。
-         * @param[in,out] Committed 需要归一化的提交结果。
-         * @param Handle 调用期间借用的候选句柄。
-         */
-        static auto NormalizeCommit(RecognizeResult& Result, CommitResult& Committed,
-            const CandidateHandle& Handle)
-            -> void;
-
     private:
         /** @brief 共享的路由和候选配置。 */
         SharedProfile Profile_;

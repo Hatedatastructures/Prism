@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <Prism/Infra/Text/Ascii.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -59,14 +61,6 @@ namespace Prism::Http11::HeaderFields
          */
         [[nodiscard]] auto ConnectionContains(std::string_view Name) const noexcept
             -> bool;
-
-        /**
-         * @brief 检查 Content-Type 的媒体类型。
-         * @param Expected 同步借用的媒体类型，按 ASCII 大小写不敏感比较。
-         * @return 值非空且媒体类型匹配时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto ContentTypeIs(std::string_view Expected) const noexcept
-            -> bool;
     };
 
     /**
@@ -77,4 +71,38 @@ namespace Prism::Http11::HeaderFields
      */
     [[nodiscard]] auto Parse(std::string_view HeaderBlock)
         -> std::optional<Parsed>;
+
+    /**
+     * @brief 在 CRLF 分隔的 HTTP 首部块中按字段名查找首个匹配值。
+     * @param Header 调用期间借用的完整首部块，可包含首行。
+     * @param Name 要匹配的字段名，按 ASCII 忽略大小写比较。
+     * @return 找到时返回指向 Header 内部存储的裁剪值视图，否则返回空值。
+     */
+    [[nodiscard]] inline auto FindHeaderValue(const std::string_view Header,
+        const std::string_view Name) noexcept
+        -> std::optional<std::string_view>
+    {
+        std::size_t Begin = 0U;
+        while (Begin < Header.size())
+        {
+            const auto End = Header.find("\r\n", Begin);
+            if (End == std::string_view::npos)
+            {
+                return std::nullopt;
+            }
+            const auto Line = Header.substr(Begin, End - Begin);
+            if (Line.empty())
+            {
+                return std::nullopt;
+            }
+            const auto Colon = Line.find(':');
+            if (Colon != std::string_view::npos &&
+                Prism::Text::EqualsInsensitive(Prism::Text::TrimAscii(Line.substr(0U, Colon)), Name))
+            {
+                return Prism::Text::TrimAscii(Line.substr(Colon + 1U));
+            }
+            Begin = End + 2U;
+        }
+        return std::nullopt;
+    }
 } // namespace Prism::Http11::HeaderFields

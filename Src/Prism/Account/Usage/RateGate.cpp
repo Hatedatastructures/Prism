@@ -24,21 +24,6 @@ namespace Prism::Account
             static_cast<std::uint64_t>(GlobalLimitPerWindow % WorkerCount != 0U);
     }
 
-    auto WorkerShardedRatePolicy::MaxOvershoot() const noexcept
-        -> std::uint64_t
-    {
-        const auto Limit = PerWorkerLimit();
-        if (Limit == 0U || WorkerCount == 0U)
-        {
-            return 0U;
-        }
-        if (Limit > std::numeric_limits<std::uint64_t>::max() / WorkerCount)
-        {
-            return UINT64_MAX;
-        }
-        return Limit * WorkerCount - GlobalLimitPerWindow;
-    }
-
     RateGate::RateGate(CreateRequest Request) : Ledger_(std::move(Request.Ledger))
     {
         if (!Ledger_)
@@ -55,18 +40,6 @@ namespace Prism::Account
             }
             Previous = Request.Previous->View_;
         }
-        auto Created = Ledger_->Prepare(std::move(Request.Policy), Previous);
-        if (!Created)
-        {
-            Failure_ = Created.error();
-            return;
-        }
-        View_ = std::move(*Created);
-    }
-
-    RateGate::RateGate(CreateRequest Request, const std::shared_ptr<Detail::RateView>& Previous)
-        : Ledger_(std::move(Request.Ledger))
-    {
         auto Created = Ledger_->Prepare(std::move(Request.Policy), Previous);
         if (!Created)
         {
@@ -96,22 +69,6 @@ namespace Prism::Account
         }
         Reserved->Commit();
         return {};
-    }
-
-    auto RateGate::Reconfigure(RatePolicy Policy) const
-        -> std::expected<std::shared_ptr<const RateGate>, Fault::Failure>
-    {
-        if (!View_)
-        {
-            return std::unexpected(Failure_);
-        }
-        CreateRequest Request{std::move(Policy), Ledger_, {}};
-        auto Created = std::shared_ptr<RateGate>(new RateGate(std::move(Request), View_));
-        if (Created->Failure_.Failed())
-        {
-            return std::unexpected(Created->Failure_);
-        }
-        return std::shared_ptr<const RateGate>(std::move(Created));
     }
 
     auto RateGate::TotalUnits() const noexcept

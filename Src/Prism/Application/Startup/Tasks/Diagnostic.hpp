@@ -113,16 +113,6 @@ namespace Prism::Application
             -> Prism::Diagnose::SubmitAck;
 
         /**
-         * @brief 同步捕获并尝试提交 Audit 记录。
-         * @param Context 调用期间借用的上下文。
-         * @param Message 调用期间借用的消息文本。
-         * @return 接收、丢弃或停止等提交回执；接收不表示已写出。
-         */
-        [[nodiscard]] auto Audit(const Prism::Diagnose::LogContext& Context,
-            std::string_view Message) noexcept
-            -> Prism::Diagnose::SubmitAck;
-
-        /**
          * @brief 请求后台 worker 刷新 sink，不等待队列或文件写入完成。
          * @details 可从协程或 I/O 线程调用。
          */
@@ -182,30 +172,6 @@ namespace Prism::Application
          */
         [[nodiscard]] auto QueueHighWatermark() const noexcept
             -> std::size_t;
-
-        /** @brief 读取因队列未接收而失败的终态 Audit 记录数。 @return 丢弃次数；无后台时为零。 */
-        [[nodiscard]] auto DroppedAudits() const noexcept
-            -> std::uint64_t;
-
-        /** @brief 读取消息或上下文捕获失败的累计次数。 @return 失败次数；无后台时为零。 */
-        [[nodiscard]] auto CaptureFailures() const noexcept
-            -> std::uint64_t;
-
-        /** @brief 读取后台 worker 观察到的输出错误数。 @return 失败次数；无后台时为零。 */
-        [[nodiscard]] auto SinkFailures() const noexcept
-            -> std::uint64_t;
-
-        /** @brief 读取进程内 facade 消息格式或参数快照被拒绝的次数。 @return 累计拒绝次数。 */
-        [[nodiscard]] auto FormatFailures() const noexcept
-            -> std::uint64_t;
-
-        /** @brief 读取进程范围 facade 预约拒绝量。 @return 累计拒绝次数，不是当前后台队列拒绝量。 */
-        [[nodiscard]] auto AdmissionFailures() const noexcept
-            -> std::uint64_t;
-
-        /** @brief 读取后台无法渲染或异常导致未处理的记录数。 @return 记录数；无后台时为零。 */
-        [[nodiscard]] auto RenderFailures() const noexcept
-            -> std::uint64_t;
 
         /** @brief 读取 sink 报告写入成功的记录数。 @return 记录数；无后台时为零，不保证 fsync。 */
         [[nodiscard]] auto Written() const noexcept

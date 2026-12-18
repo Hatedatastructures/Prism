@@ -6,34 +6,6 @@
 namespace Prism::Shadowtls::Detail
 {
     template <Prism::Memory::Restrict Memory>
-    [[nodiscard]] inline auto ShadowTlsSession<Memory>::ReadHandshake()
-        -> Net::awaitable<Result<void>>
-    {
-        if (!NextLayer_)
-        {
-            co_return std::unexpected(FailureFromError(Error::NotOpen));
-        }
-        Handshaken_ = false;
-        WriteProtector_.reset();
-        Reader_.ResetProtection();
-        ServerRandom_.clear();
-        ClientHelloWire_.clear();
-        // 完整 hello：TLS 头 + 握手头 + version + random + sidLen + SessionId + 尾部
-        constexpr std::size_t HelloLen = TlsHdrsize + SessionIdStart + TlsSessionIdSz + 16;
-        std::vector<std::uint8_t> Hello(HelloLen);
-        auto Read = co_await Io::ReadExact(NextLayer_, Hello, Reader_.Terminal());
-        if (!Read)
-            co_return std::unexpected(Read.error());
-        const auto HelloSpan = AsBytes(Hello);
-        if (!VerifyClientHello(Password_, HelloSpan))
-        {
-            co_return std::unexpected(FailureFromError(Error::BadAuth, Hello.size()));
-        }
-        Handshaken_ = true;
-        co_return Result<void>{};
-    }
-
-    template <Prism::Memory::Restrict Memory>
     [[nodiscard]] inline auto ShadowTlsSession<Memory>::ReadStandardHandshake()
         -> Net::awaitable<Result<void>>
     {

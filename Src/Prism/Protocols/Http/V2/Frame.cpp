@@ -70,14 +70,6 @@ namespace Prism::Http2::Detail
             static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Input[3]));
     }
 
-    auto BuildFrame(const FrameParameters& Params)
-        -> std::vector<std::byte>
-    {
-        std::vector<std::byte> Frame;
-        (void)AppendFrame(Frame, Params);
-        return Frame;
-    }
-
     auto AppendFrame(std::vector<std::byte>& Output, const FrameParameters& Params)
         -> bool
     {

@@ -53,13 +53,6 @@ namespace Prism::Http2::Detail
         [[nodiscard]] auto Contains(std::uint32_t StreamId) const noexcept
             -> bool;
 
-        /**
-         * @brief 查询已合并区间的数量。
-         * @return 奇数和偶数流的区间总数。
-         */
-        [[nodiscard]] auto RangeCount() const noexcept
-            -> std::size_t;
-
     private:
         /** @brief 按奇偶分组并以半流 ID 合并的关闭区间。 */
         std::array<std::map<std::uint32_t, std::uint32_t>, 2> Ranges_;
@@ -88,8 +81,6 @@ namespace Prism::Http2::Detail
             std::size_t OutstandingReceive{0};
             /** @brief 已消费但尚未归还流窗口的字节数。 */
             std::size_t ConsumedReceive{0};
-            /** @brief 接收缓冲；当前实现未读写。 */
-            std::vector<std::byte> RxPending;
             /** @brief 等待流发送窗口变化的计时器弱引用。 */
             std::vector<std::weak_ptr<Net::steady_timer>> WritableWaiters;
         };

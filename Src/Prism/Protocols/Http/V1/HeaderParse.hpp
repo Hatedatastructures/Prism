@@ -13,15 +13,6 @@
 namespace Prism::Http11::detail
 {
     /**
-     * @brief 比较两个字符串，忽略大小写。
-     * @param Left 第一个字符串。
-     * @param Right 第二个字符串。
-     * @return 长度相同且逐字节小写化后相等时返回 true，否则返回 false。
-     */
-    [[nodiscard]] auto Iequals(std::string_view Left, std::string_view Right) noexcept
-        -> bool;
-
-    /**
      * @brief 从 HTTP 或 HTTPS 绝对目标提取 authority 和默认端口。
      * @param Target 待解析的目标文本。
      * @return 返回借用 Target 的 authority 视图及协议默认端口；不匹配或 authority 为空时返回空值。

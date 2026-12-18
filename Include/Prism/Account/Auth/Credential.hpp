@@ -144,16 +144,6 @@ namespace Prism::Account
         [[nodiscard]] auto IsValid() const noexcept
             -> bool;
 
-        /**
-         * @brief 获取脱敏描述。
-         * @return 固定的脱敏文本，不含凭据材料。
-         */
-        [[nodiscard]] auto Redacted() const noexcept
-            -> std::string_view
-        {
-            return "[redacted]";
-        }
-
     private:
         /**
          * @brief 把文本借用为指定类型的凭据视图。
@@ -310,16 +300,6 @@ namespace Prism::Account
             -> bool
         {
             return ConstantTimeEqual(View(), Candidate);
-        }
-
-        /**
-         * @brief 获取脱敏描述。
-         * @return 固定的脱敏文本，不含凭据材料。
-         */
-        [[nodiscard]] auto Redacted() const noexcept
-            -> std::string_view
-        {
-            return Bytes_.Redacted();
         }
 
         /**

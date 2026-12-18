@@ -21,11 +21,9 @@ PrismAddStaticTarget(PrismDiagnostic
     SOURCES
         DelayMessage.cpp
         Logger.cpp
-        LogContext.cpp
         LogOptions.cpp
         SubmitSlot.cpp
         Context/Store.cpp
-        Format/Field.cpp
         Format/Check.cpp
         Format/HdrHistogram.cpp
         Format/PrefixBuffer.cpp

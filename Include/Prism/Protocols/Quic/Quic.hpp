@@ -60,17 +60,6 @@ namespace Prism::Quic
         bool BoundedFailure{false};
         /** @brief 接收缓冲或入队失败而丢弃的包数，达到上限后饱和。 */
         std::uint64_t DroppedDatagrams{0};
-
-        /**
-         * @brief 检查所有就绪阶段及关闭状态。
-         * @return 全部就绪且未关闭、未受边界限制时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto Healthy() const noexcept
-            -> bool
-        {
-            return SocketReady && ReceiveLoopReady && HandshakeReady && ProtocolReady && !Closed &&
-                !BoundedFailure;
-        }
     };
 
     /** @brief Boundary 包分发只需的最小连接状态，避免热路径读取完整健康快照。 */

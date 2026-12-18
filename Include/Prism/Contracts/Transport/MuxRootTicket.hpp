@@ -239,13 +239,6 @@ namespace Prism::Contract
         auto Transfer() noexcept
             -> void;
 
-        /**
-         * @brief 已创建的根会话接管退休责任时，解除本请求的独立失败退休。
-         * @return 请求有效、会话已接入且已提取祖先流租约时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto AdoptByRootRetirement() noexcept
-            -> bool;
-
     private:
         /**
          * @brief 创建已领取票据的请求。

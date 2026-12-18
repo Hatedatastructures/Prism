@@ -69,10 +69,4 @@ namespace Prism::Http3
     {
         return Engine_->IsOpen();
     }
-
-    auto Session::Native() const noexcept
-        -> bool
-    {
-        return Engine_->IsOpen();
-    }
 } // namespace Prism::Http3

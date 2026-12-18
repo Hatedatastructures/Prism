@@ -190,100 +190,6 @@ namespace Prism::Runtime
         }
     }
 
-    auto SessionRegistry::StageRegistration(SessionInfo Info, std::shared_ptr<SessionControl> Control)
-        -> bool
-    {
-        if (!Control || Storage::AccountRegistrationDenied(State_, Info))
-            return false;
-
-        const auto Id = Info.Id;
-        const auto Executor = Control->Executor();
-        if (!Executor)
-            return false;
-        std::shared_ptr<EntryState> Entry;
-        try
-        {
-            Entry = std::make_shared<EntryState>(Control, *Executor);
-            auto& Shard = State_->Records.ShardFor(Id);
-            {
-                std::unique_lock Lock(Shard.Gate);
-                if (Storage::AccountRegistrationDenied(State_, Info))
-                {
-                    Lock.unlock();
-                    RollbackRegistration(Id, Entry, false);
-                    return false;
-                }
-                const auto Existing = Shard.Entries.find(Id);
-                if (Existing != Shard.Entries.end())
-                {
-                    const auto& OldEntry = Existing->second.Entry;
-                    const auto SafeToReuse = OldEntry->Removed.load(std::memory_order_seq_cst) &&
-                        OldEntry->RetirementAcknowledged.load(std::memory_order_acquire);
-                    if (!SafeToReuse)
-                        return false;
-                }
-                Shard.Entries.insert_or_assign(Id, Record{Info, Entry});
-            }
-            if (Storage::AccountRegistrationDenied(State_, Info))
-            {
-                RollbackRegistration(Id, Entry, false);
-                return false;
-            }
-            return true;
-        }
-        catch (...)
-        {
-            RollbackRegistration(Id, Entry, false);
-            return false;
-        }
-    }
-
-    auto SessionRegistry::CommitRegistration(const std::uint64_t Id)
-        -> Registration
-    {
-        const auto Found = State_->Records.FindCopy(Id);
-        if (!Found)
-            return {};
-        const auto Entry = Found->Entry;
-        if (!Entry || Entry->Removed.load(std::memory_order_seq_cst) ||
-            Entry->RegistrationPublished.load(std::memory_order_seq_cst))
-            return {};
-
-        auto Published = false;
-        try
-        {
-            if (Storage::AccountRegistrationDenied(State_, Found->Info))
-            {
-                RollbackRegistration(Id, Entry, false);
-                return {};
-            }
-            const auto Installed = Storage::InstallHooks(State_, Id, Entry);
-            if (!Installed || Storage::AccountRegistrationDenied(State_, Found->Info))
-            {
-                RollbackRegistration(Id, Entry, false);
-                return {};
-            }
-            auto Expected = false;
-            if (!Entry->RegistrationPublished.compare_exchange_strong(Expected, true,
-                    std::memory_order_seq_cst))
-                return {};
-            Storage::CountPublished(State_, Entry);
-            Published = true;
-            if (Storage::AccountRegistrationDenied(State_, Found->Info) ||
-                Entry->Removed.load(std::memory_order_seq_cst))
-            {
-                RollbackRegistration(Id, Entry, true);
-                return {};
-            }
-            return Registration(State_, Id, Entry);
-        }
-        catch (...)
-        {
-            RollbackRegistration(Id, Entry, Published);
-            return {};
-        }
-    }
-
     auto SessionRegistry::RollbackRegistration(const std::uint64_t Id,
         const std::shared_ptr<EntryState>& Entry, const bool Published) noexcept
         -> void
@@ -296,13 +202,6 @@ namespace Prism::Runtime
         else
             Detail::Retirement::AcknowledgeRejectedRegistration(Entry);
         Storage::EraseRetired(State_, Id, Entry);
-    }
-
-    auto SessionRegistry::Remove(const std::uint64_t Id)
-        -> bool
-    {
-        const auto Found = State_->Records.FindCopy(Id);
-        return Found && Storage::IsPublished(Found->Entry) && Storage::RetireRecord(State_, Found->Entry);
     }
 
     auto SessionRegistry::Cancel(const std::uint64_t Id)
@@ -387,27 +286,6 @@ namespace Prism::Runtime
         return Detail::AccountRetire::ReleaseGate(State_, Account, Runtime);
     }
 
-    auto SessionRegistry::CancelAll()
-        -> std::size_t
-    {
-        std::vector<std::shared_ptr<SessionControl>> Controls;
-        State_->Records.ForEach(
-            [&Controls](std::uint64_t, const Record& RecordValue)
-            {
-                if (auto Control = Storage::GetActiveControl(RecordValue.Entry))
-                {
-                    Controls.push_back(std::move(Control));
-                }
-            });
-        std::size_t Count = 0;
-        for (const auto& Control : Controls)
-        {
-            if (Control->Cancel())
-                ++Count;
-        }
-        return Count;
-    }
-
     auto SessionRegistry::BeginShutdown() noexcept
         -> void
     {
@@ -478,19 +356,6 @@ namespace Prism::Runtime
         -> std::size_t
     {
         return State_->ActiveCount.load(std::memory_order_acquire);
-    }
-
-    auto SessionRegistry::PendingRemovals() const noexcept
-        -> std::size_t
-    {
-        std::size_t Count = 0;
-        State_->Records.ForEach(
-            [&Count](std::uint64_t, const Record& RecordValue)
-            {
-                if (RecordValue.Entry->Removed.load(std::memory_order_seq_cst))
-                    ++Count;
-            });
-        return Count;
     }
 
     auto SessionRegistry::Snapshot() const
@@ -784,12 +649,6 @@ namespace Prism::Runtime::Detail
         return IsAccountRuntimeDenied(StateValue, Info.AccountId.Value(), Info.AccountRuntime);
     }
 
-    auto Storage::TryCompact(const std::shared_ptr<SessionRegistryState>& StateValue)
-        -> void
-    {
-        CompactRemoved(StateValue);
-    }
-
     auto Storage::ClearRecords(const std::shared_ptr<SessionRegistryState>& StateValue)
         -> void
     {
@@ -902,27 +761,6 @@ namespace Prism::Runtime::Detail
         if (const auto StateValue = Context.StateValue.lock(); StateValue && StateValue->OnMetrics)
         {
             StateValue->OnMetrics(Context.Id, Metrics);
-        }
-    }
-
-    auto Storage::CompactRemoved(const std::shared_ptr<SessionRegistryState>& StateValue)
-        -> void
-    {
-        for (auto& Shard : StateValue->Records.Shards)
-        {
-            std::unique_lock Lock(Shard.Gate);
-            for (auto It = Shard.Entries.begin(); It != Shard.Entries.end();)
-            {
-                if (It->second.Entry->Removed.load(std::memory_order_seq_cst) &&
-                    It->second.Entry->RetirementAcknowledged.load(std::memory_order_acquire))
-                {
-                    It = Shard.Entries.erase(It);
-                }
-                else
-                {
-                    ++It;
-                }
-            }
         }
     }
 

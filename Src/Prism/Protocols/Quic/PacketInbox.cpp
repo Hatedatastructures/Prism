@@ -5,7 +5,6 @@
 
 #include <Prism/Protocols/Quic/Session/Types.hpp>
 
-#include <limits>
 #include <utility>
 
 namespace Prism::Quic::Detail
@@ -24,7 +23,6 @@ namespace Prism::Quic::Detail
         if (Datagrams_.size() >= Limits_.MaxDatagrams || Data.size() > Limits_.MaxBytes ||
             PendingBytes_ > Limits_.MaxBytes - Data.size())
         {
-            CountDrop();
             return false;
         }
         try
@@ -44,7 +42,6 @@ namespace Prism::Quic::Detail
         }
         catch (...)
         {
-            CountDrop();
             return false;
         }
         PendingBytes_ += Data.size();
@@ -78,15 +75,6 @@ namespace Prism::Quic::Detail
         }
         catch (...)
         {
-        }
-    }
-
-    auto DgramInbox::CountDrop() noexcept
-        -> void
-    {
-        if (DroppedCount_ != (std::numeric_limits<std::uint64_t>::max)())
-        {
-            ++DroppedCount_;
         }
     }
 } // namespace Prism::Quic::Detail

@@ -24,39 +24,6 @@ namespace Prism::Anytls
         return Output;
     }
 
-    auto BuildAuthFrame(std::string_view Password, std::uint16_t PadLen, std::string& Output)
-        -> Error
-    {
-        const auto Hash = PasswordHash(Password);
-        Output.clear();
-        Output.reserve(AuthFrameHdrlen + PadLen);
-        Output.append(reinterpret_cast<const char*>(Hash.data()), Hash.size());
-        Output.push_back(static_cast<char>((PadLen >> 8) & 0xFF));
-        Output.push_back(static_cast<char>(PadLen & 0xFF));
-        for (std::uint16_t Index = 0; Index < PadLen; ++Index)
-        {
-            Output.push_back(static_cast<char>(Index * 13 + 7));
-        }
-        return Error::None;
-    }
-
-    auto ParseAuthFrame(std::span<const std::uint8_t> Data, std::array<std::uint8_t, PasswordHashLen>& Hash,
-        std::uint16_t& PadLen)
-        -> Error
-    {
-        if (Data.size() < AuthFrameHdrlen)
-        {
-            return Error::BadLength;
-        }
-        std::memcpy(Hash.data(), Data.data(), PasswordHashLen);
-        PadLen = static_cast<std::uint16_t>(Data[PasswordHashLen]) << 8 | Data[PasswordHashLen + 1];
-        if (Data.size() < AuthFrameHdrlen + PadLen)
-        {
-            return Error::BadLength;
-        }
-        return Error::None;
-    }
-
     auto VerifyAuth(std::string_view Password, const std::array<std::uint8_t, PasswordHashLen>& Hash)
         -> bool
     {
@@ -66,21 +33,6 @@ namespace Prism::Anytls
 
     namespace
     {
-        inline constexpr std::size_t FrameHeaderSize = 7U;
-
-        [[nodiscard]] auto EncodeFrameHeader(const Command Kind, const std::uint32_t StreamId,
-            const std::size_t PayloadSize)
-            -> std::array<std::byte, FrameHeaderSize>
-        {
-            return {std::byte{static_cast<std::uint8_t>(Kind)},
-                std::byte{static_cast<std::uint8_t>(StreamId >> 24U)},
-                std::byte{static_cast<std::uint8_t>(StreamId >> 16U)},
-                std::byte{static_cast<std::uint8_t>(StreamId >> 8U)},
-                std::byte{static_cast<std::uint8_t>(StreamId)},
-                std::byte{static_cast<std::uint8_t>(PayloadSize >> 8U)},
-                std::byte{static_cast<std::uint8_t>(PayloadSize)}};
-        }
-
         [[nodiscard]] auto FrameReadFailure(Prism::Fault::Failure Failure)
             -> std::expected<Frame, Error>
         {
@@ -213,33 +165,6 @@ namespace Prism::Anytls
             co_return FrameReadFailure(PayloadRead.error());
         }
         co_return std::move(Result);
-    }
-
-    auto Encode(Frame Value)
-        -> std::vector<std::byte>
-    {
-        if (Value.Payload.size() > 65535)
-            return {};
-        if (Value.Payload.capacity() - Value.Payload.size() >= FrameHeaderSize)
-        {
-            const auto Header = EncodeFrameHeader(Value.Kind, Value.StreamId, Value.Payload.size());
-            Value.Payload.insert(Value.Payload.begin(), Header.begin(), Header.end());
-            return std::move(Value.Payload);
-        }
-        return EncodeView(FrameView{Value.Kind, Value.StreamId, Value.Payload});
-    }
-
-    auto EncodeView(const FrameView Value)
-        -> std::vector<std::byte>
-    {
-        if (Value.Payload.size() > 65535)
-            return {};
-        const auto Header = EncodeFrameHeader(Value.Kind, Value.StreamId, Value.Payload.size());
-        std::vector<std::byte> Wire;
-        Wire.reserve(FrameHeaderSize + Value.Payload.size());
-        Wire.insert(Wire.end(), Header.begin(), Header.end());
-        Wire.insert(Wire.end(), Value.Payload.begin(), Value.Payload.end());
-        return Wire;
     }
 
 } // namespace Prism::Anytls

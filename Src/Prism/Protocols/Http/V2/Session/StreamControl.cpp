@@ -83,12 +83,6 @@ namespace Prism::Http2::Detail
         return Next != Ranges.begin() && std::prev(Next)->second >= Index;
     }
 
-    auto ClosedStreamHistory::RangeCount() const noexcept
-        -> std::size_t
-    {
-        return Ranges_[0].size() + Ranges_[1].size();
-    }
-
     StreamCtrl::StreamCtrl(ConnState& Connection, CodecState& Codec, Session& Events)
         : Connection_(Connection), Codec_(Codec), Events_(Events)
     {

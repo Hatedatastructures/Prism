@@ -47,13 +47,6 @@ namespace Prism::Shadowtls::Detail
             -> void;
 
         /**
-         * @brief 安装保护器并清除待交付明文。
-         * @param Protector 要移入的记录保护器。
-         */
-        auto SetProtection(RecProtect&& Protector)
-            -> void;
-
-        /**
          * @brief 接收握手阶段的保护器、明文和终态。
          * @param Protector 要移入的记录保护器。
          * @param Payload 要移入的待交付明文。

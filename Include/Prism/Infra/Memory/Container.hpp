@@ -10,8 +10,6 @@
 #include <memory_resource>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace Prism::Memory
@@ -85,12 +83,6 @@ namespace Prism::Memory
     template <typename Type>
     using Allocator = std::pmr::polymorphic_allocator<Type>;
 
-    /** @brief 支持并发访问的池资源。 */
-    using SynchronizedPool = std::pmr::synchronized_pool_resource;
-
-    /** @brief 需要调用方同步访问的池资源。 */
-    using UnsynchronizedPool = std::pmr::unsynchronized_pool_resource;
-
     /** @brief 批量释放分配的单调内存资源。 */
     using MonotonicBuffer = std::pmr::monotonic_buffer_resource;
 
@@ -119,25 +111,5 @@ namespace Prism::Memory
      */
     template <typename Key, typename Value, typename Compare = std::less<Key>>
     using Map = std::pmr::map<Key, Value, Compare>;
-
-    /**
-     * @brief 使用多态内存资源的哈希映射。
-     * @tparam Key 键类型。
-     * @tparam Value 值类型。
-     * @tparam Hash 哈希函数类型。
-     * @tparam KeyEqual 键相等比较类型。
-     */
-    template <typename Key, typename Value, typename Hash = std::hash<Key>,
-        typename KeyEqual = std::equal_to<Key>>
-    using UnorderedMap = std::pmr::unordered_map<Key, Value, Hash, KeyEqual>;
-
-    /**
-     * @brief 使用多态内存资源的哈希集合。
-     * @tparam Key 元素类型。
-     * @tparam Hash 哈希函数类型。
-     * @tparam KeyEqual 元素相等比较类型。
-     */
-    template <typename Key, typename Hash = std::hash<Key>, typename KeyEqual = std::equal_to<Key>>
-    using UnorderedSet = std::pmr::unordered_set<Key, Hash, KeyEqual>;
 
 } // namespace Prism::Memory

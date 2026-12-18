@@ -36,26 +36,6 @@ namespace Prism::Application::OperationsManagementQueries
     using RuntimeState = Prism::Application::App::AppState;
 
     /**
-     * @brief 按标识查找配置协议。
-     * @param Configuration 借用的配置。
-     * @param Id 调用期间借用的协议标识。
-     * @return 匹配项的借用指针；未找到时为空，配置修改或销毁后不得继续使用。
-     */
-    [[nodiscard]] auto FindProtocol(const Prism::Application::Configuration::PrismConfig& Configuration,
-        std::string_view Id)
-        -> const Prism::Contract::ProtocolConfig*;
-
-    /**
-     * @brief 按标识查找配置载体。
-     * @param Configuration 借用的配置。
-     * @param Id 调用期间借用的载体标识。
-     * @return 匹配项的借用指针；未找到时为空，配置修改或销毁后不得继续使用。
-     */
-    [[nodiscard]] auto FindCarrier(const Prism::Application::Configuration::PrismConfig& Configuration,
-        std::string_view Id)
-        -> const Prism::Contract::TransportConfig*;
-
-    /**
      * @brief 判断协议绑定是否适用于给定传输名称。
      * @param Binding 协议绑定配置。
      * @param Protocol 对应协议配置。

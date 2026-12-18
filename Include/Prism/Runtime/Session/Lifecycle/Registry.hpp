@@ -199,15 +199,6 @@ namespace Prism::Runtime
             -> Registration;
 
         /**
-         * @brief 逻辑移除指定会话的已发布登记。
-         * @param Id 会话编号。
-         * @return 本次成功标记移除为 true；登记不存在或已移除时为 false。
-         * @note 该操作不等待会话 owner 退休。
-         */
-        auto Remove(std::uint64_t Id)
-            -> bool;
-
-        /**
          * @brief 请求指定会话取消。
          * @param Id 会话编号。
          * @return 找到活动控制器且取消请求成功提交时为 true，否则为 false；不等待排空。
@@ -248,13 +239,6 @@ namespace Prism::Runtime
         [[nodiscard]] auto ReleaseAccountRuntimeGate(Prism::AccountId Account,
             Prism::Account::AccountRuntimeIdentity Runtime)
             -> std::expected<void, Prism::Fault::Failure>;
-
-        /**
-         * @brief 请求全部已注册会话取消
-         * @return 成功提交取消请求的会话数
-         */
-        auto CancelAll()
-            -> std::size_t;
 
         /**
          * @brief 原子标记停机并封止新注册
@@ -329,13 +313,6 @@ namespace Prism::Runtime
             -> std::size_t;
 
         /**
-         * @brief 统计尚未物理压实的逻辑删除记录。
-         * @return 当前记录集合中已移除的记录数。
-         */
-        [[nodiscard]] auto PendingRemovals() const noexcept
-            -> std::size_t;
-
-        /**
          * @brief 复制当前可见会话值。
          * @return 按会话编号索引的独立只读快照。
          */
@@ -365,23 +342,6 @@ namespace Prism::Runtime
 
         /** @brief 封止注册并向当前活动会话请求 shutdown 取消；不等待物理排空。 */
         void RequestShutdown() noexcept;
-
-        /**
-         * @brief 预留不可见登记记录。
-         * @param Info 会话信息及编号。
-         * @param Control 绑定有效执行器的会话控制器。
-         * @return 预留成功为 true；控制器无效、编号冲突、准入拒绝或预留失败时为 false。
-         */
-        [[nodiscard]] auto StageRegistration(SessionInfo Info, std::shared_ptr<SessionControl> Control)
-            -> bool;
-
-        /**
-         * @brief 安装 hooks 并发布登记。
-         * @param Id 已预留的会话编号。
-         * @return 成功时返回登记令牌；登记不可发布或安装失败时返回空令牌。
-         */
-        [[nodiscard]] auto CommitRegistration(std::uint64_t Id)
-            -> Registration;
 
         /**
          * @brief 退休未完成的登记并发布对应回执。

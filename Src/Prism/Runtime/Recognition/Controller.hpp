@@ -1,7 +1,11 @@
 /** @file Controller.hpp @brief 识别控制协调器的私有协程与清理实现。 */
 #pragma once
 
+#include <Prism/Infra/Executor/TimeoutWheel.hpp>
+#include <Prism/Runtime/Recognition/Candidate/Prepare.hpp>
 #include <Prism/Runtime/Recognition/Config.hpp>
+#include <Prism/Runtime/Recognition/Profile/Profile.hpp>
+#include <Prism/Telemetry/Diagnostic/LogContext.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -96,13 +100,10 @@ namespace Prism::Recognition
         /** @brief 单协程直接竞速的共享状态，防止定时器或取消通道迟到回调悬垂。 */
         struct DirectRaceState final
         {
-            /** @brief 未登记在时间轮中的哨兵槽位值。 */
-            static constexpr std::size_t InvalidWheelSlot = (std::numeric_limits<std::size_t>::max)();
-
             /** @brief 业务操作是否已结束。 */
             bool Finished{false};
-            /** @brief 当前在 CoarseRecognitionWheel 中的槽位索引，便于 O(1) 移除。 */
-            std::size_t WheelSlot{InvalidWheelSlot};
+            /** @brief 当前在超时轮中的槽位索引，便于 O(1) 移除。 */
+            std::size_t WheelSlot{Prism::Executor::InvalidWheelSlot};
             /** @brief 先行触发的控制事件。 */
             std::optional<RecognitionControlEvent> Event;
             /** @brief 取消载体动作抛出的首个异常。 */
@@ -135,123 +136,19 @@ namespace Prism::Recognition
             }
         };
 
-        /** @brief 每工作线程共享粗粒度识别超时轮（余量 >= 500ms 启用），消除 TLS 握手期每连接 steady_timer 取消投递。 */
-        struct CoarseRecognitionWheel final
+        /** @brief 识别超时轮到期回调策略。 */
+        struct RecognitionWheelTimeout final
         {
-            struct Entry final
+            static auto OnTimeout(DirectRaceState& Target) noexcept
+                -> void
             {
-                RecognitionControl::Clock::time_point Deadline;
-                std::weak_ptr<DirectRaceState> Target;
-            };
-
-            std::uintptr_t ContextTag{0U};
-            std::optional<Net::steady_timer> Timer;
-            std::vector<Entry> Entries;
-            std::size_t ActiveCount{0U};
-            bool Armed{false};
-
-            auto OnTick(const boost::system::error_code Error) noexcept -> void
-            {
-                if (Error || !Armed)
-                    return;
-                const auto Now = RecognitionControl::Clock::now();
-                std::size_t WriteIdx = 0U;
-                for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
-                {
-                    auto Target = Entries[ReadIdx].Target.lock();
-                    if (!Target || Target->Finished)
-                    {
-                        if (Target)
-                        {
-                            Target->WheelSlot = DirectRaceState::InvalidWheelSlot;
-                        }
-                        continue;
-                    }
-                    if (Now >= Entries[ReadIdx].Deadline)
-                    {
-                        Target->WheelSlot = DirectRaceState::InvalidWheelSlot;
-                        Target->Trigger(RecognitionControlEvent::TimedOut);
-                        continue;
-                    }
-                    if (WriteIdx != ReadIdx)
-                    {
-                        Entries[WriteIdx] = std::move(Entries[ReadIdx]);
-                    }
-                    Target->WheelSlot = WriteIdx;
-                    ++WriteIdx;
-                }
-                Entries.resize(WriteIdx);
-                if (ActiveCount == 0U && Entries.empty())
-                {
-                    Armed = false;
-                    Timer.reset();
-                    return;
-                }
-                ScheduleTick();
-            }
-
-            auto ScheduleTick() -> void
-            {
-                if (!Timer || !Armed)
-                    return;
-                Timer->expires_after(std::chrono::milliseconds(250));
-                Timer->async_wait([this](const boost::system::error_code Error) noexcept { OnTick(Error); });
-            }
-
-            [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
-                const RecognitionControl::Clock::time_point Deadline,
-                const std::shared_ptr<DirectRaceState>& Target) -> bool
-            {
-                const auto Tag = reinterpret_cast<std::uintptr_t>(&Executor.context());
-                if (ContextTag != Tag)
-                {
-                    if (ActiveCount != 0U)
-                        return false;
-                    Armed = false;
-                    Timer.reset();
-                    Entries.clear();
-                    ContextTag = Tag;
-                }
-                Target->WheelSlot = Entries.size();
-                Entries.push_back(Entry{Deadline, Target});
-                ++ActiveCount;
-                if (!Armed)
-                {
-                    Timer.emplace(Executor);
-                    Armed = true;
-                    ScheduleTick();
-                }
-                return true;
-            }
-
-            auto Unregister(DirectRaceState& Target) noexcept -> void
-            {
-                const auto Slot = Target.WheelSlot;
-                Target.WheelSlot = DirectRaceState::InvalidWheelSlot;
-                if (Slot < Entries.size())
-                {
-                    const auto Last = Entries.size() - 1U;
-                    if (Slot != Last)
-                    {
-                        Entries[Slot] = std::move(Entries[Last]);
-                        if (auto Moved = Entries[Slot].Target.lock())
-                        {
-                            Moved->WheelSlot = Slot;
-                        }
-                    }
-                    Entries.pop_back();
-                }
-                if (ActiveCount == 0U)
-                    return;
-                --ActiveCount;
-                if (ActiveCount == 0U)
-                {
-                    Armed = false;
-                    Entries.clear();
-                    Timer.reset();
-                }
+                Target.Trigger(RecognitionControlEvent::TimedOut);
             }
         };
+
+        /** @brief 每工作线程共享粗粒度识别超时轮（余量 >= 500ms 启用）。 */
+        using CoarseRecognitionWheel =
+            Prism::Executor::CoarseTimeoutWheel<DirectRaceState, RecognitionWheelTimeout>;
 
         [[nodiscard]] inline auto GetThreadRecognitionWheel() noexcept -> CoarseRecognitionWheel&
         {
@@ -490,6 +387,110 @@ namespace Prism::Recognition
          */
         auto SetControlStatus(RecognizeResult& Result, RecognitionControlEvent Event)
             -> void;
+
+        /** @brief 控制终态检查所需的借用上下文。 */
+        struct TerminalCheckRequest final
+        {
+            /** @brief 待更新的识别结果，须非空。 */
+            RecognizeResult* Result{nullptr};
+            /** @brief 当前识别控制配置，须非空。 */
+            const RecognitionControl* Control{nullptr};
+            /** @brief 有效截止时刻。 */
+            RecognitionControl::Clock::time_point Deadline{RecognitionControl::Clock::time_point::max()};
+            /** @brief 当前探测缓冲，须非空。 */
+            ProbeBuf* Buffer{nullptr};
+            /** @brief 当前入站载体，须非空。 */
+            const SharedIoTransport* Inbound{nullptr};
+            /** @brief 命中控制终态时是否触发取消回调。 */
+            bool InvokeCancel{true};
+        };
+
+        /** @brief 候选提交共享流程所需的按值与借用输入。 */
+        struct CommitPreparedInput final
+        {
+            /** @brief 当前识别结果。 */
+            RecognizeResult Result;
+            /** @brief 已完成准备阶段的候选。 */
+            CandidatePrep Prepared;
+            /** @brief 目标候选句柄。 */
+            CandidateHandle Handle;
+            /** @brief 原始入站载体。 */
+            SharedIoTransport Inbound;
+            /** @brief 控制取消与超时配置。 */
+            RecognitionControl Control;
+            /** @brief 借用至提交完成的探测缓冲，须非空。 */
+            ProbeBuf* Buffer{nullptr};
+            /** @brief 有效截止时刻。 */
+            RecognitionControl::Clock::time_point Deadline{RecognitionControl::Clock::time_point::max()};
+            /** @brief 提交上下文使用的诊断日志上下文。 */
+            Prism::Diagnose::LogContext Trace;
+            /** @brief 是否保留结果中已记录的 ECH 标记。 */
+            bool PreserveEchOffered{false};
+        };
+
+        /**
+         * @brief 合并调用方截止时刻与识别超时预算。
+         * @param Budget 调用期间借用的识别预算。
+         * @param Control 调用期间借用的控制配置。
+         * @return 有效截止时刻；预算未启用时沿用调用方截止时刻。
+         */
+        [[nodiscard]] auto EffectiveDeadline(const RecognitionBudget& Budget,
+            const RecognitionControl& Control) noexcept
+            -> RecognitionControl::Clock::time_point;
+
+        /**
+         * @brief 按有效截止时刻计算剩余识别预算。
+         * @param Budget 调用期间借用的原始预算。
+         * @param Deadline 有效截止时刻。
+         * @return 预算副本；截止时刻已到时超时值为零。
+         */
+        [[nodiscard]] auto RemainingBudget(const RecognitionBudget& Budget,
+            RecognitionControl::Clock::time_point Deadline) noexcept
+            -> RecognitionBudget;
+
+        /**
+         * @brief 将候选身份、协议和 scheme 写入识别结果。
+         * @param[in,out] Result 接收字段的识别结果。
+         * @param Handle 调用期间借用的候选句柄。
+         */
+        auto InitializeCandidateResult(RecognizeResult& Result, const CandidateHandle& Handle)
+            -> void;
+
+        /**
+         * @brief 检查取消或超时并构造带回放的终态。
+         * @param Request 调用期间借用的结果、控制、缓冲和入站载体。
+         * @return 已设置控制终态时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto SetControlTerminal(TerminalCheckRequest Request)
+            -> bool;
+
+        /** @brief 归一化候选提交结果所需的借用目标与选项。 */
+        struct NormalizeCommitRequest final
+        {
+            /** @brief 接收提交状态和载体的识别结果，须非空。 */
+            RecognizeResult* Result{nullptr};
+            /** @brief 需要归一化的提交结果，须非空。 */
+            CommitResult* Committed{nullptr};
+            /** @brief 对应的候选句柄。 */
+            CandidateHandle Handle;
+            /** @brief 为 true 时保留结果中原有的 ECH 标记。 */
+            bool PreserveEchOffered{false};
+        };
+
+        /**
+         * @brief 归一化候选提交结果并写入识别结果。
+         * @param Request 包含目标结果、提交结果、候选句柄与保留选项的请求。
+         */
+        auto NormalizeCommitResult(NormalizeCommitRequest Request)
+            -> void;
+
+        /**
+         * @brief 提交已准备候选并统一处理受控终态及载体清理。
+         * @param Request 提交输入；其中缓冲借用至等待结束。
+         * @return 等待提交或控制处理结束并返回识别结果。
+         */
+        [[nodiscard]] auto CommitPreparedCandidate(CommitPreparedInput Request)
+            -> Net::awaitable<RecognizeResult>;
 
     } // namespace detail
 } // namespace Prism::Recognition

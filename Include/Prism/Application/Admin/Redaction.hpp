@@ -57,14 +57,6 @@ namespace Prism::Operations
         -> GenerationSnapshot;
 
     /**
-     * @brief 复制进程快照；此重载不改写字段。
-     * @param Value 同步借用的输入快照。
-     * @return 保持原值的快照副本。
-     */
-    [[nodiscard]] auto Redact(const ProcessSnapshot& Value)
-        -> ProcessSnapshot;
-
-    /**
      * @brief 复制 worker 快照；此重载不改写字段。
      * @param Value 同步借用的输入快照。
      * @return 保持原值的快照副本。

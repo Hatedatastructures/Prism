@@ -906,28 +906,6 @@ namespace Prism::Recognition
         return Fallback_.Set(Id);
     }
 
-    auto DecisionTable::SetFirstByte(const std::uint8_t FirstByte, const CandidateBitmap& Candidates) noexcept
-        -> bool
-    {
-        if (Sealed_)
-        {
-            return false;
-        }
-        FirstByte_[FirstByte] = Candidates;
-        return true;
-    }
-
-    auto DecisionTable::SetFallback(const CandidateBitmap& Candidates) noexcept
-        -> bool
-    {
-        if (Sealed_)
-        {
-            return false;
-        }
-        Fallback_ = Candidates;
-        return true;
-    }
-
     auto DecisionTable::SetMinimumBytes(const CandidateId Id, const std::size_t MinimumBytes) noexcept
         -> bool
     {

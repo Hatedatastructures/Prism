@@ -62,33 +62,6 @@ namespace Prism::Text
             Value == '_' || Value == '-';
     }
 
-    auto EqualsInsensitive(const std::string_view Left, const std::string_view Right) noexcept
-        -> bool
-    {
-        if (Left.size() != Right.size())
-        {
-            return false;
-        }
-        for (std::size_t Index = 0U; Index < Left.size(); ++Index)
-        {
-            auto A = static_cast<unsigned char>(Left[Index]);
-            auto B = static_cast<unsigned char>(Right[Index]);
-            if (A >= 'A' && A <= 'Z')
-            {
-                A += 'a' - 'A';
-            }
-            if (B >= 'A' && B <= 'Z')
-            {
-                B += 'a' - 'A';
-            }
-            if (A != B)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     auto IsSensitiveField(const std::string_view Name) noexcept
         -> bool
     {

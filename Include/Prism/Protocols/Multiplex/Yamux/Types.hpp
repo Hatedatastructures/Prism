@@ -69,13 +69,6 @@ namespace Prism::Mux::Yamux
         return (FlagsValue & FlagValue) != Flags::None;
     }
 
-    /** @brief yamux GoAway 终止原因码。 */
-    enum class AwayCode : std::uint32_t
-    {
-        /** @brief 因协议错误终止会话。 */
-        ProtocolError = 1,
-    };
-
     /** @brief yamux 帧头；字段名称与聚合初始化顺序属于 wire 契约。 */
     struct FrameHeader
     {
@@ -89,15 +82,5 @@ namespace Prism::Mux::Yamux
         std::uint32_t StreamId{0};
         /** @brief 帧类型对应的长度、窗口增量、ping 标识或终止原因。 */
         std::uint32_t length{0};
-
-        /**
-         * @brief 检查帧是否使用会话级流标识。
-         * @return 流标识为零时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsSession() const noexcept
-            -> bool
-        {
-            return StreamId == 0;
-        }
     };
 } // namespace Prism::Mux::Yamux

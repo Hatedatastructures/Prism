@@ -8,6 +8,7 @@
 #include <Prism/Application/Configuration/Validation/Secret.hpp>
 #include <Prism/Application/Configuration/ValidationCheck/Capability.hpp>
 #include <Prism/Application/Configuration/ValidationCheck/Protocol.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -36,7 +37,7 @@ namespace Prism::Application::Configuration::Validation
     {
         if (!Pattern.starts_with("*."))
         {
-            return EqualAsciiInsensitive(Pattern, Name);
+            return Prism::Text::EqualsInsensitive(Pattern, Name);
         }
         const auto Suffix = Pattern.substr(2U);
         if (Name.size() <= Suffix.size() + 1U)
@@ -45,7 +46,7 @@ namespace Prism::Application::Configuration::Validation
         }
         const auto PrefixSize = Name.size() - Suffix.size() - 1U;
         return Name[PrefixSize] == '.' && Name.substr(0, PrefixSize).find('.') == std::string_view::npos &&
-            EqualAsciiInsensitive(Name.substr(PrefixSize + 1U), Suffix);
+            Prism::Text::EqualsInsensitive(Name.substr(PrefixSize + 1U), Suffix);
     }
 
     /**
@@ -66,7 +67,7 @@ namespace Prism::Application::Configuration::Validation
         const bool RightWildcard = Right.starts_with("*.");
         if (LeftWildcard && RightWildcard)
         {
-            return EqualAsciiInsensitive(Left.substr(2U), Right.substr(2U));
+            return Prism::Text::EqualsInsensitive(Left.substr(2U), Right.substr(2U));
         }
         if (LeftWildcard)
         {
@@ -76,7 +77,7 @@ namespace Prism::Application::Configuration::Validation
         {
             return ServerNamePatternMatches(Right, Left);
         }
-        return EqualAsciiInsensitive(Left, Right);
+        return Prism::Text::EqualsInsensitive(Left, Right);
     }
 
     /**

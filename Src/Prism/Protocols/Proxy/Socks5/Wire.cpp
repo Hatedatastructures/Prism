@@ -74,45 +74,6 @@ namespace Prism::Socks5
         return Error::None;
     }
 
-    [[nodiscard]] auto ParseGreeting(std::span<const std::uint8_t> Data, Greeting& Output,
-        std::size_t& Consumed)
-        -> Error
-    {
-        if (Data.size() < 2)
-        {
-            return Error::NeedMore;
-        }
-        Output.Ver = Data[0];
-        if (Output.Ver != Version)
-        {
-            return Error::BadMagic;
-        }
-        const auto NMethods = Data[1];
-        if (Data.size() < 2 + NMethods)
-        {
-            return Error::NeedMore;
-        }
-        Output.Methods.assign(Data.begin() + 2, Data.begin() + 2 + NMethods);
-        Consumed = 2 + NMethods;
-        return Error::None;
-    }
-
-    [[nodiscard]] auto ParseMethodReply(std::span<const std::uint8_t> Data, MethodReply& Output)
-        -> Error
-    {
-        if (Data.size() < 2)
-        {
-            return Error::NeedMore;
-        }
-        Output.Ver = Data[0];
-        if (Output.Ver != Version)
-        {
-            return Error::BadMagic;
-        }
-        Output.Method = static_cast<AuthMethod>(Data[1]);
-        return Error::None;
-    }
-
     [[nodiscard]] auto BuildRequest(const Request& RequestValue)
         -> std::vector<std::uint8_t>
     {
@@ -162,34 +123,6 @@ namespace Prism::Socks5
         return Output;
     }
 
-    [[nodiscard]] auto ParseReply(std::span<const std::uint8_t> Data, Reply& Output, std::size_t& Consumed)
-        -> Error
-    {
-        if (Data.size() < 4)
-        {
-            return Error::NeedMore;
-        }
-        Output.Ver = Data[0];
-        if (Output.Ver != Version)
-        {
-            return Error::BadMagic;
-        }
-        Output.Code = static_cast<ReplyCode>(Data[1]);
-        Output.Rsv = Data[2];
-        if (Output.Rsv != 0)
-        {
-            return Error::BadMessage;
-        }
-        std::size_t AddressConsumed = 0;
-        const auto ErrorCode = ParseAddress(Data.subspan(3), Output.Bind, AddressConsumed);
-        if (ErrorCode != Error::None)
-        {
-            return ErrorCode;
-        }
-        Consumed = 3 + AddressConsumed;
-        return Error::None;
-    }
-
     [[nodiscard]] auto BuildUdpDatagram(const Address& Target, std::span<const std::uint8_t> Payload)
         -> std::vector<std::uint8_t>
     {
@@ -222,24 +155,6 @@ namespace Prism::Socks5
         }
         Payload = Data.subspan(3 + AddressConsumed);
         return Error::None;
-    }
-
-    [[nodiscard]] auto ParseUserpassReply(std::span<const std::uint8_t> Data)
-        -> Error
-    {
-        if (Data.size() < 2)
-        {
-            return Error::NeedMore;
-        }
-        if (Data[0] != 0x01)
-        {
-            return Error::BadMagic;
-        }
-        if (Data[1] == 0x00)
-        {
-            return Error::None;
-        }
-        return Error::BadAuth;
     }
 
 } // namespace Prism::Socks5

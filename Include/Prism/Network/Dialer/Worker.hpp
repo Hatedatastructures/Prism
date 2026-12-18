@@ -84,16 +84,6 @@ namespace Prism::Network::Services
             return Resolver_;
         }
 
-        /**
-         * @brief Worker 启动前绑定进程统计 owner；后续各阶段只发送数值报告。
-         * @param Owner 按值移交给拨号器的观测所有者。
-         */
-        auto AttachObservations(Prism::Network::Dialer::ObservationOwner Owner)
-            -> void
-        {
-            Dialer_.AttachObservations(std::move(Owner));
-        }
-
     private:
         /** @brief 此 worker 共享持有的 DNS 解析器。 */
         std::shared_ptr<Prism::Network::Dns::Resolver> Resolver_;

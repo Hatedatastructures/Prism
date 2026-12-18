@@ -107,14 +107,6 @@ namespace Prism::Transport
         }
 
         /**
-         * @brief 在冷移交点移出 socket。
-         * @return 成功时返回 socket；不存在或被其他借用占用时返回空值。
-         * @details 调用前须停止所有 I/O。
-         */
-        [[nodiscard]] auto ReleaseSocket() noexcept
-            -> std::optional<SocketType>;
-
-        /**
          * @brief 在原 worker 借出直接 socket 字节流。
          * @return 成功返回借用流；执行域、空闲状态或预约条件不满足时为空。
          * @details 借用期间不转移 socket 关闭权。

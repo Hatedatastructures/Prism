@@ -203,16 +203,6 @@ namespace Prism::Diagnose::Detail
             }
         }
 
-        /**
-         * @brief 读取已预留的快照总数。
-         * @return 当前预留的额度数，包含缓存与在途快照。
-         */
-        [[nodiscard]] auto Allocated() const noexcept
-            -> std::size_t
-        {
-            return Allocated_.load(std::memory_order_acquire);
-        }
-
     private:
         /** @brief 空闲快照缓存槽数量。 */
         static constexpr std::size_t CacheCapacity = 32U;

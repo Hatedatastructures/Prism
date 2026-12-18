@@ -513,12 +513,6 @@ namespace Prism::Vless::Xudp
         return Activity_->IsRetired();
     }
 
-    [[nodiscard]] auto RootSession::UsesBorrowedCarrier() const noexcept
-        -> bool
-    {
-        return State_->Borrowed != nullptr;
-    }
-
     auto RootSession::Cancel() noexcept
         -> void
     {
@@ -630,15 +624,7 @@ namespace Prism::Vless::Xudp
                 co_return Prism::IoResult{Done, *Terminal_};
             if (!Inbound_)
                 co_return Prism::IoResult{Done, {Prism::Fault::Code::InvalidArgument}};
-            const auto Limit = [&]() -> std::size_t
-            {
-                if (ReadAhead_)
-                {
-                    return Buffer_.size();
-                }
-                return (std::min)(Buffer_.size(), Output.size() - Done);
-            }();
-            const auto Space = std::span(Buffer_).first(Limit);
+            const auto Space = std::span(Buffer_);
             Prism::IoResult Part;
             if (Borrowed_)
             {
@@ -762,14 +748,6 @@ namespace Prism::Vless::Xudp
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
         }
         co_return Result;
-    }
-
-    [[nodiscard]] auto ReadFrame(Prism::SharedIoTransport Inbound)
-        -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>
-    {
-        FrameRead Input(std::move(Inbound));
-        Input.DisableReadAhead();
-        co_return co_await ReadBufferedFrame(Input);
     }
 
     [[nodiscard]] auto EncodeReply(Reply Value)

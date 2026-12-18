@@ -66,8 +66,6 @@ namespace Prism::Diagnose
     {
         /** @brief 无符号整数或强类型 ID 的数值表示。 */
         Unsigned,
-        /** @brief 枚举底层值的无符号表示。 */
-        Enumeration,
         /** @brief 独立存储的布尔值。 */
         Boolean,
         /** @brief 按字段 MaxLength 限制的短 UTF-8 文本。 */

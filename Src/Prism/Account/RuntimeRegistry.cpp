@@ -282,49 +282,6 @@ namespace Prism::Account
         return {};
     }
 
-    auto RuntimeReg::FindOrCreate(const Prism::AccountId Id, const std::uint32_t WorkerCount)
-        -> std::expected<std::shared_ptr<AccountRuntime>, Failure>
-    {
-        if (!Id || WorkerCount == 0U || WorkerCount > WorkerShardedRatePolicy::MaxWorkerCount)
-        {
-            return std::unexpected(Failure{Code::InvalidArgument});
-        }
-        Mutation Guard(Mutation_);
-        if (!Guard.Acquired())
-        {
-            return std::unexpected(MakeFailure(FailureReason::Busy));
-        }
-        if (Closed_)
-        {
-            return std::unexpected(Failure{Code::Canceled});
-        }
-        if (const auto It = Runtimes_.find(Id); It != Runtimes_.end())
-        {
-            if (auto Runtime = It->second.lock())
-            {
-                return Runtime;
-            }
-            Runtimes_.erase(It);
-        }
-        std::erase_if(Runtimes_, [](const auto& Entry) { return Entry.second.expired(); });
-        if (Runtimes_.size() == MaxRuntimeRecords)
-        {
-            return std::unexpected(MakeFailure(FailureReason::Accounts));
-        }
-        try
-        {
-            auto Runtime = std::make_shared<AccountRuntime>(Id, WorkerCount);
-            Runtime->AttachAuthority(Authority_);
-            Runtime->AttachPolicySource(PolicySource_);
-            Runtimes_.emplace(Id, Runtime);
-            return Runtime;
-        }
-        catch (...)
-        {
-            return std::unexpected(Failure{Code::ResourceUnavailable});
-        }
-    }
-
     auto RuntimeReg::Revoke(const Prism::AccountId Id) noexcept
         -> std::expected<void, Failure>
     {
@@ -392,18 +349,6 @@ namespace Prism::Account
                 return PolicyVersion{Current};
             }
         }
-    }
-
-    auto RuntimeReg::IsRevoked(const Prism::AccountId Id) const noexcept
-        -> bool
-    {
-        const auto Authority = Authority_.lock();
-        if (!Authority)
-        {
-            return true;
-        }
-        const auto Snapshot = Authority->Load();
-        return !Snapshot || Snapshot->IsRevoked(Id);
     }
 
     auto RuntimeReg::PrepareRuntimeBindings(const std::span<const RuntimeBindingRequest> Bindings)

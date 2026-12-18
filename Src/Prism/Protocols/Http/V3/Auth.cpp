@@ -4,7 +4,6 @@
  */
 #include <Prism/Protocols/Http/V3/Auth.hpp>
 
-#include <cstring>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -14,8 +13,7 @@ namespace Prism::Http3
 {
 
     HeaderBlock::HeaderBlock(std::shared_ptr<Prism::Memory::SessionResource<>> OwnerValue)
-        : Owner(RequireOwner(std::move(OwnerValue))), Fields(Owner->Arena()),
-          Storage_(std::make_unique<ReservedStorage>())
+        : Owner(RequireOwner(std::move(OwnerValue))), Fields(Owner->Arena())
     {
         Fields.reserve(HeaderLimits::MaxHeaderFields);
     }
@@ -23,26 +21,15 @@ namespace Prism::Http3
     auto HeaderBlock::TryAppend(const std::string_view Name, const std::string_view Value) noexcept
         -> std::expected<void, Prism::Fault::Failure>
     {
-        if (!Storage_ || Fields.size() >= HeaderLimits::MaxHeaderFields ||
+        if (Fields.size() >= HeaderLimits::MaxHeaderFields ||
             Name.size() > HeaderLimits::MaxFieldBytes || Value.size() > HeaderLimits::MaxFieldBytes)
         {
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::OversizedMsg});
         }
-        if (Name.size() > HeaderLimits::MaxHeaderSectionBytes - Storage_->ByteCount ||
-            Value.size() > HeaderLimits::MaxHeaderSectionBytes - Storage_->ByteCount - Name.size())
+        if (Name.size() > HeaderLimits::MaxHeaderSectionBytes - ByteCount_ ||
+            Value.size() > HeaderLimits::MaxHeaderSectionBytes - ByteCount_ - Name.size())
         {
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::OversizedMsg});
-        }
-        const auto Index = Storage_->FieldCount;
-        const auto NameOffset = Storage_->ByteCount;
-        if (!Name.empty())
-        {
-            std::memcpy(Storage_->Bytes.data() + NameOffset, Name.data(), Name.size());
-        }
-        const auto ValueOffset = NameOffset + Name.size();
-        if (!Value.empty())
-        {
-            std::memcpy(Storage_->Bytes.data() + ValueOffset, Value.data(), Value.size());
         }
         try
         {
@@ -56,9 +43,7 @@ namespace Prism::Http3
         {
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
         }
-        Storage_->Fields[Index] = FieldRange{NameOffset, Name.size(), ValueOffset, Value.size()};
-        Storage_->ByteCount += Name.size() + Value.size();
-        ++Storage_->FieldCount;
+        ByteCount_ += Name.size() + Value.size();
         return {};
     }
 
@@ -66,11 +51,7 @@ namespace Prism::Http3
         -> void
     {
         Fields.clear();
-        if (Storage_)
-        {
-            Storage_->ByteCount = 0;
-            Storage_->FieldCount = 0;
-        }
+        ByteCount_ = 0;
     }
 
     auto HeaderBlock::ByteSize() const noexcept

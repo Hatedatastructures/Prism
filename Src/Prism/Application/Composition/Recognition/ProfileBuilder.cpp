@@ -2,6 +2,7 @@
 
 #include <Prism/Application/Composition/Recognition/CandidateFactory.hpp>
 #include <Prism/Application/Composition/Recognition/ProfileBuilder.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Runtime/Recognition/Profile/Profile.hpp>
 #include <Prism/Runtime/Recognition/Profile/Types.hpp>
 
@@ -17,83 +18,13 @@
 
 namespace Prism::Composition::Recognition
 {
-    namespace
-    {
-        /**
-         * @brief 检查字节是否为 ASCII 大写字母。
-         * @param Byte 待检查的字节。
-         * @return 属于 A 至 Z 时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsAsciiUpper(const unsigned char Byte) noexcept
-            -> bool
-        {
-            return Byte >= 'A' && Byte <= 'Z';
-        }
-    } // namespace
-
     namespace detail
     {
-
-        auto NormalizeProtocol(const std::string_view Value)
-            -> std::string
-        {
-            if (Value.empty())
-            {
-                return {};
-            }
-            std::string Result;
-            Result.reserve(Value.size());
-            for (const auto Character : Value)
-            {
-                const auto Byte = static_cast<unsigned char>(Character);
-                const bool Letter = (Byte >= 'A' && Byte <= 'Z') || (Byte >= 'a' && Byte <= 'z');
-                const bool Digit = Byte >= '0' && Byte <= '9';
-                if (!Letter && !Digit && Byte != '-' && Byte != '_')
-                {
-                    return {};
-                }
-                auto Lower = Byte;
-                if (IsAsciiUpper(Byte))
-                {
-                    Lower = static_cast<unsigned char>(Byte + ('a' - 'A'));
-                }
-                Result.push_back(static_cast<char>(Lower));
-            }
-            return Result;
-        }
-
-        auto NormalizeScheme(const std::string_view Value)
-            -> std::string
-        {
-            if (Value.empty())
-            {
-                return {};
-            }
-            std::string Result;
-            Result.reserve(Value.size());
-            for (const auto Character : Value)
-            {
-                const auto Byte = static_cast<unsigned char>(Character);
-                const bool Letter = (Byte >= 'A' && Byte <= 'Z') || (Byte >= 'a' && Byte <= 'z');
-                const bool Digit = Byte >= '0' && Byte <= '9';
-                if (!Letter && !Digit && Byte != '-' && Byte != '_')
-                {
-                    return {};
-                }
-                auto Lower = Byte;
-                if (IsAsciiUpper(Byte))
-                {
-                    Lower = static_cast<unsigned char>(Byte + ('a' - 'A'));
-                }
-                Result.push_back(static_cast<char>(Lower));
-            }
-            return Result;
-        }
 
         auto ParseProtocol(const std::string_view Value)
             -> std::optional<Prism::Contract::ProtocolType>
         {
-            const auto Name = NormalizeProtocol(Value);
+            const auto Name = Prism::Text::NormalizeIdentifier(Value);
             if (Name == "http")
             {
                 return Prism::Contract::ProtocolType::Http;
@@ -190,7 +121,7 @@ namespace Prism::Composition::Recognition
             {
                 Binding.Spec.Protocol = *Protocol;
             }
-            const auto Scheme = NormalizeScheme(Candidate.Scheme);
+            const auto Scheme = Prism::Text::NormalizeIdentifier(Candidate.Scheme);
             if (!Scheme.empty())
             {
                 Binding.Spec.Scheme = Scheme;
@@ -329,10 +260,10 @@ namespace Prism::Composition::Recognition
             {
                 return std::unexpected(Core::ProfileError::MissingResolver);
             }
-            const auto Scheme = detail::NormalizeScheme(Candidate.Scheme);
+            const auto Scheme = Prism::Text::NormalizeIdentifier(Candidate.Scheme);
             if (!Candidate.Scheme.empty() &&
                 (Scheme.empty() || Binding->Spec.Kind != Core::CandidateKind::TlsCarrier ||
-                    detail::NormalizeScheme(Binding->Spec.Scheme) != Scheme))
+                    Prism::Text::NormalizeIdentifier(Binding->Spec.Scheme) != Scheme))
             {
                 return std::unexpected(Core::ProfileError::MissingResolver);
             }
@@ -386,12 +317,6 @@ namespace Prism::Composition::Recognition
         Options.Budget = Definition.Budget;
         Options.Routes = Definition.Routes;
         return Build(std::move(Bindings), std::move(Options));
-    }
-
-    auto BuildProfile(std::vector<CandidateBinding> Bindings, ProfileBuilderOptions Options)
-        -> std::expected<ProfileBuildResult, Core::ProfileError>
-    {
-        return ProfileBuilder::Build(std::move(Bindings), std::move(Options));
     }
 
 } // namespace Prism::Composition::Recognition

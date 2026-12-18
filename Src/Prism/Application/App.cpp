@@ -355,26 +355,10 @@ namespace Prism::Application
         return State_ && State_->Phase.load(std::memory_order_acquire) == RuntimePhase::Ready;
     }
 
-    auto App::IsStopping() const noexcept
-        -> bool
-    {
-        if (!State_)
-        {
-            return false;
-        }
-        return State_->Phase.load(std::memory_order_acquire) == RuntimePhase::Stopping;
-    }
-
     auto App::IsStopped() const noexcept
         -> bool
     {
         return State_ && State_->ResourcesFinalized.load(std::memory_order_acquire);
-    }
-
-    auto App::LastError() const noexcept
-        -> const std::optional<StartupError>&
-    {
-        return LastError_;
     }
 
 } // namespace Prism::Application

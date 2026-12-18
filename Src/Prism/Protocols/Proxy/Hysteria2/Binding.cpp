@@ -51,27 +51,8 @@ namespace Prism::Hysteria2
     [[nodiscard]] auto Binding::Create(Prism::Contract::QuicAcceptRequest Request)
         -> std::expected<Prism::Contract::QuicConnectionLease, Prism::Contract::ProviderFailure>
     {
-        auto Value = Prepared_.load();
-        if (!Value)
-        {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::DispatchUnavailable, {}, "Quic.Accept"});
-        }
-        auto Prep = Prism::Protocols::PrepareQuicAccept(
-            Prism::Protocols::QuicAcceptPrepContext{Value->Input, Value->Services.Network, Lifetime_},
+        return Prism::Protocols::CreateQuicBindingSession<QuicSession>(Prepared_, Lifetime_,
             std::move(Request));
-        if (!Prep)
-        {
-            return std::unexpected(Prep.error());
-        }
-        auto Owner = std::make_shared<QuicSession>(Value, std::move(*Prep));
-        Owner->Build();
-        if (!Lifetime_->Track(Owner))
-        {
-            return std::unexpected(Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled,
-                Value->Input.Instance, "Quic.Accept"});
-        }
-        return Prism::Contract::QuicConnectionLease(std::move(Owner));
     }
 
     auto Binding::Close() noexcept
@@ -83,13 +64,7 @@ namespace Prism::Hysteria2
     [[nodiscard]] auto Binding::RouteHints() const
         -> Prism::Contract::QuicRouteHints
     {
-        const auto State = Prepared_.load(std::memory_order_acquire);
-        if (!State)
-        {
-            return {};
-        }
-        return Prism::Contract::QuicRouteHints{State->Input.Config.Alpn, State->Input.Config.ServerName,
-            false};
+        return Prism::Protocols::QuicRouteHintsOf(Prepared_);
     }
 
     [[nodiscard]] auto Binding::IsRetired() const noexcept
@@ -101,40 +76,13 @@ namespace Prism::Hysteria2
     [[nodiscard]] auto Binding::Drain()
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
-        Close();
-        const auto Drained = co_await Lifetime_->Drain();
-        if (Lifetime_->IsRetired())
-        {
-            Prepared_.store({}, std::memory_order_release);
-        }
-        if (!Drained)
-        {
-            co_return std::unexpected(Drained.error());
-        }
-        co_return std::expected<void, Prism::Fault::Failure>{};
+        co_return co_await Prism::Protocols::DrainQuicBinding(Prepared_, Lifetime_);
     }
 
     [[nodiscard]] auto Bind(Prepared Value, std::stop_token Stop)
         -> std::expected<std::shared_ptr<Binding>, Prism::Contract::ProviderFailure>
     {
-        if (Stop.stop_requested())
-        {
-            return std::unexpected(Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled,
-                Value.Input.Instance, "Bind"});
-        }
-        auto Verified = Prepare(std::move(Value.Input), std::move(Value.Services));
-        if (!Verified)
-        {
-            return std::unexpected(Verified.error());
-        }
-        auto Result = std::make_shared<Binding>(std::move(*Verified));
-        if (Stop.stop_requested())
-        {
-            Result->Close();
-            return std::unexpected(
-                Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled, {}, "Bind"});
-        }
-        return Result;
+        return Prism::Protocols::BindQuicProvider<Binding>(std::move(Value), Stop, Prepare);
     }
 
 } // namespace Prism::Hysteria2

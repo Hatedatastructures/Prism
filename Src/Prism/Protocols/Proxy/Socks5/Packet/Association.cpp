@@ -567,36 +567,6 @@ namespace Prism::Socks5
         co_return Prism::Fault::Code::Canceled;
     }
 
-    [[nodiscard]] auto UdpAssoc::RecvGuarded(ReceiveOptions Options)
-        -> Net::awaitable<std::optional<std::size_t>>
-    {
-        using boost::asio::experimental::awaitable_operators::operator||;
-        if (Opts_.IdleTimeout.count() <= 0)
-        {
-            try
-            {
-                co_return co_await Options.Socket.async_receive_from(Net::buffer(Options.Buffer),
-                    Options.Endpoint, Net::use_awaitable);
-            }
-            catch (const boost::system::system_error& ErrorValue)
-            {
-                Options.Error = ErrorValue.code();
-                co_return std::nullopt;
-            }
-        }
-        Options.Idle.expires_after(Opts_.IdleTimeout);
-        auto Receive = Options.Socket.async_receive_from(Net::buffer(Options.Buffer), Options.Endpoint,
-            Net::redirect_error(Net::use_awaitable, Options.Error));
-        auto Wait = Options.Idle.async_wait(Net::use_awaitable);
-        auto Result = co_await (std::move(Receive) || std::move(Wait));
-        Options.Idle.cancel();
-        if (Result.index() == 1)
-        {
-            co_return std::nullopt; // 空闲超时
-        }
-        co_return std::get<0>(Result);
-    }
-
     [[nodiscard]] auto UdpAssoc::TcpWatch()
         -> Net::awaitable<Prism::Fault::Code>
     {

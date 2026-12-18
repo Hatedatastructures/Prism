@@ -94,15 +94,4 @@ namespace Prism::Shadowsocks2022
         std::span<const std::uint8_t> Payload = {})
         -> std::vector<std::uint8_t>;
 
-    /**
-     * @brief 解析变长头明文
-     * @param Data 变长头明文
-     * @param[out] Output 输出目标地址；失败时可能已部分写入。
-     * @param[out] Payload 成功时接收剩余载荷视图；使用期间 Data 底层存储须保持有效。
-     * @return 成功返回 None；数据不足或地址无效时返回对应错误。
-     */
-    [[nodiscard]] auto ParseVarHeader(std::span<const std::uint8_t> Data, Address& Output,
-        std::span<const std::uint8_t>& Payload)
-        -> Error;
-
 } // namespace Prism::Shadowsocks2022

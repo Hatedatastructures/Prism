@@ -209,29 +209,12 @@ namespace Prism::Account
             -> std::expected<CredentialIndexView, Failure>;
 
         /**
-         * @brief 准备新增账户或替换该账户的完整材料。
-         * @param Definition 按值接收的账户材料与策略。
-         * @return 成功返回候选更新；配置、容量、封存或并发变更失败时返回错误。
-         * @note 候选更新须提交后才发布认证快照。
-         */
-        [[nodiscard]] auto PrepareUpsert(AccountDefinition Definition)
-            -> std::expected<PreparedAccountUpdate, Failure>;
-
-        /**
          * @brief 准备替换完整账户集合及其凭据索引。
          * @param Definitions 调用期间借用的完整账户定义集合。
          * @return 成功返回候选更新；配置、容量、封存或并发变更失败时返回错误。
          * @note 准备不发布候选快照，已有租约保留旧绑定。
          */
         [[nodiscard]] auto PrepareReplacement(const std::span<const AccountDefinition> Definitions)
-            -> std::expected<PreparedAccountUpdate, Failure>;
-
-        /**
-         * @brief 准备从候选快照移除账户。
-         * @param Id 要移除的非零账户标识。
-         * @return 成功返回候选更新；账户不存在、封存或并发变更时返回错误。
-         */
-        [[nodiscard]] auto PrepareRemove(const Prism::AccountId Id)
             -> std::expected<PreparedAccountUpdate, Failure>;
 
         /**
@@ -315,14 +298,6 @@ namespace Prism::Account
          */
         [[nodiscard]] auto EnsureScope(const CredentialScope Scope)
             -> std::expected<std::size_t, Failure>;
-
-        /**
-         * @brief 按账户标识获取运行时的内部声明。
-         * @param Id 目标账户标识。
-         * @return 运行时句柄或错误；当前声明没有定义。
-         */
-        [[nodiscard]] auto RuntimeFor(const Prism::AccountId Id)
-            -> std::expected<std::shared_ptr<AccountRuntime>, Failure>;
 
         /**
          * @brief 根据材料、策略和基础快照准备账户绑定。

@@ -251,32 +251,4 @@ namespace Prism::Trojan
         return Output;
     }
 
-    [[nodiscard]] auto ParseUdpPkt(std::span<const std::uint8_t> Data, Address& Target,
-        std::span<const std::uint8_t>& Payload)
-        -> Error
-    {
-        std::size_t AddressConsumed = 0;
-        const auto AddressError = ParseAddress(Data, Target, AddressConsumed);
-        if (AddressError != Error::None)
-        {
-            return AddressError;
-        }
-        if (Data.size() - AddressConsumed < 4)
-        {
-            return Error::NeedMore;
-        }
-        const auto Length = static_cast<std::size_t>(Data[AddressConsumed]) << 8 | Data[AddressConsumed + 1];
-        if (Data[AddressConsumed + 2] != '\r' || Data[AddressConsumed + 3] != '\n')
-        {
-            return Error::BadMagic;
-        }
-        const auto PayloadStart = AddressConsumed + 4;
-        if (Data.size() - PayloadStart < Length)
-        {
-            return Error::NeedMore;
-        }
-        Payload = Data.subspan(PayloadStart, Length);
-        return Error::None;
-    }
-
 } // namespace Prism::Trojan

@@ -147,21 +147,4 @@ namespace Prism::Socks5
         co_return AcceptedConnection{std::move(*Handshake), SharedConn(std::move(Connection))};
     }
 
-    [[nodiscard]] auto AcceptPacket(SharedIoTransport Upstream, const ServerConfig& Config)
-        -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>
-    {
-        auto Accepted = co_await Accept(std::move(Upstream), Config);
-        if (!Accepted)
-        {
-            co_return std::unexpected(Accepted.error());
-        }
-        if (Accepted->RequestValue.Cmd != Command::UdpAssociate)
-        {
-            (void)Accepted->Connection->Close();
-            co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadMessage));
-        }
-        co_return AcceptedDatagram{std::move(Accepted->RequestValue),
-            std::make_shared<Dgram<>>(std::move(Accepted->Connection))};
-    }
-
 } // namespace Prism::Socks5

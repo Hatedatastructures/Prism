@@ -28,8 +28,6 @@ namespace Prism::Operations::HttpConnection::Detail
     {
         /** @brief 等待计时器的结果。 */
         TimerWait,
-        /** @brief 取消计时器的结果。 */
-        TimerCancel,
         /** @brief 到期后取消 socket 操作的结果。 */
         SocketCancel,
     };

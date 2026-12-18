@@ -26,17 +26,6 @@ namespace Prism::Hysteria2
         {
             Headers.Fields.push_back({std::string(Name), std::move(Value)});
         }
-
-        [[nodiscard]] auto ParseUnsigned(const std::string_view Value, std::uint64_t& Output)
-            -> bool
-        {
-            if (Value.empty())
-            {
-                return false;
-            }
-            const auto Result = std::from_chars(Value.data(), Value.data() + Value.size(), Output);
-            return Result.ec == std::errc{} && Result.ptr == Value.data() + Value.size();
-        }
     } // namespace
 
     auto WriteAuthFrameVarint(std::span<std::byte> Output, std::size_t& Offset, const std::uint64_t Value)
@@ -159,84 +148,6 @@ namespace Prism::Hysteria2
         return MethodCount == 1 && AuthorityCount == 1 && PathCount == 1 && SchemeCount == 1 &&
             CredentialCount == 1 && RateCount <= 1 && Output.Method == "POST" && Output.Path == "/auth" &&
             !Output.Credential.empty();
-    }
-
-    auto BuildAuthRequest(ClientAuthOptions Options)
-        -> Prism::Http3::RequestHead
-    {
-        auto Owner = std::make_shared<Prism::Memory::SessionResource<>>();
-        Prism::Http3::HeaderBlock Headers(Owner);
-        AddHeader(Headers, ":method", "POST");
-        AddHeader(Headers, ":scheme", "https");
-        AddHeader(Headers, ":authority", std::move(Options.Authority));
-        AddHeader(Headers, ":path", "/auth");
-        AddHeader(Headers, "hysteria-auth", std::move(Options.Password));
-        AddHeader(Headers, "hysteria-cc-rx", std::to_string(Options.ReceiveRate));
-        if (!Options.Padding.empty())
-        {
-            AddHeader(Headers, "hysteria-padding", std::move(Options.Padding));
-        }
-        AddHeader(Headers, "content-length", "0");
-        AddHeader(Headers, "accept-encoding", "gzip");
-        AddHeader(Headers, "user-agent", "Go-http-client/3.0");
-        return Prism::Http3::RequestHead{std::move(Headers), true};
-    }
-
-    auto ParseAuthResponse(Prism::Http3::ResponseHead Response)
-        -> std::expected<AuthResponse, AuthError>
-    {
-        if (Response.Status != 233)
-        {
-            return std::unexpected(AuthError::InvalidResponse);
-        }
-        AuthResponse Result;
-        std::string_view Udp;
-        std::string_view ReceiveRate;
-        std::size_t UdpCount = 0;
-        std::size_t ReceiveRateCount = 0;
-        std::size_t PaddingCount = 0;
-        for (const auto& Field : Response.Headers.Fields)
-        {
-            const std::string_view Name{Field.Name.data(), Field.Name.size()};
-            const std::string_view Value{Field.value.data(), Field.value.size()};
-            if (Name == "hysteria-udp")
-            {
-                Udp = Value;
-                ++UdpCount;
-            }
-            else if (Name == "hysteria-cc-rx")
-            {
-                ReceiveRate = Value;
-                ++ReceiveRateCount;
-            }
-            else if (Name == "hysteria-padding")
-            {
-                ++PaddingCount;
-            }
-        }
-        if (UdpCount > 1 || ReceiveRateCount > 1 || PaddingCount > 1)
-        {
-            return std::unexpected(AuthError::InvalidResponse);
-        }
-        if (!Udp.empty() && Udp != "true" && Udp != "false")
-        {
-            return std::unexpected(AuthError::InvalidResponse);
-        }
-        Result.UdpEnabled = Udp == "true";
-        if (ReceiveRate == "auto")
-        {
-            Result.ReceiveRate = AutomaticReceiveRate{};
-        }
-        else if (!ReceiveRate.empty())
-        {
-            std::uint64_t NumericRate = 0;
-            if (!ParseUnsigned(ReceiveRate, NumericRate))
-            {
-                return std::unexpected(AuthError::InvalidResponse);
-            }
-            Result.ReceiveRate = NumericRate;
-        }
-        return Result;
     }
 
     auto BuildAuthFailureResponse(const std::int64_t StreamId, const AuthError Error)

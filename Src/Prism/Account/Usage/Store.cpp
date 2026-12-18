@@ -205,46 +205,6 @@ namespace Prism::Account
         return CredentialIndexView(State_, *Ordinal);
     }
 
-    auto AccountStore::PrepareUpsert(AccountDefinition Definition)
-        -> std::expected<PreparedAccountUpdate, Failure>
-    {
-        Mutation Guard(Mutation_);
-        if (!Guard.Acquired())
-        {
-            return std::unexpected(MakeFailure(FailureReason::Busy));
-        }
-        if (!State_->Accepting.load(std::memory_order_acquire))
-        {
-            return std::unexpected(Failure{Code::Canceled});
-        }
-        const auto Base = State_->Snapshot.load(std::memory_order_acquire);
-        auto Next = std::make_shared<Detail::AccountSnapshot>(*Base);
-        const auto Built = BuildBinding(std::move(Definition), Base);
-        if (!Built)
-        {
-            return std::unexpected(Built.error());
-        }
-        bool Replaced = false;
-        for (auto& Binding : Next->Bindings)
-        {
-            if (Binding->AccountId() == (*Built)->AccountId())
-            {
-                Binding = *Built;
-                Replaced = true;
-                break;
-            }
-        }
-        if (!Replaced)
-        {
-            if (Next->Bindings.size() == Options_.MaxAccounts)
-            {
-                return std::unexpected(MakeFailure(FailureReason::Accounts));
-            }
-            Next->Bindings.push_back(*Built);
-        }
-        return FinishPrepared(Base, std::move(Next));
-    }
-
     auto AccountStore::PrepareReplacement(const std::span<const AccountDefinition> Definitions)
         -> std::expected<PreparedAccountUpdate, Failure>
     {
@@ -278,30 +238,6 @@ namespace Prism::Account
             }
             Next->Bindings.push_back(std::move(*Built));
         }
-        return FinishPrepared(Base, std::move(Next));
-    }
-
-    auto AccountStore::PrepareRemove(const Prism::AccountId Id)
-        -> std::expected<PreparedAccountUpdate, Failure>
-    {
-        Mutation Guard(Mutation_);
-        if (!Guard.Acquired())
-        {
-            return std::unexpected(MakeFailure(FailureReason::Busy));
-        }
-        if (!State_->Accepting.load(std::memory_order_acquire))
-        {
-            return std::unexpected(Failure{Code::Canceled});
-        }
-        const auto Base = State_->Snapshot.load(std::memory_order_acquire);
-        auto Next = std::make_shared<Detail::AccountSnapshot>(*Base);
-        const auto It = std::find_if(Next->Bindings.begin(), Next->Bindings.end(),
-            [Id](const auto& Binding) { return Binding->AccountId() == Id; });
-        if (!Id || It == Next->Bindings.end())
-        {
-            return std::unexpected(Failure{Code::AuthFailed});
-        }
-        Next->Bindings.erase(It);
         return FinishPrepared(Base, std::move(Next));
     }
 

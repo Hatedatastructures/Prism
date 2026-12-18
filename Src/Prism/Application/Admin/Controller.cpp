@@ -313,24 +313,7 @@ namespace Prism::Operations
     auto Controller::FailureFromException(const std::exception_ptr& Exception) noexcept
         -> Prism::Fault::Failure
     {
-        if (!Exception)
-            return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
-        try
-        {
-            std::rethrow_exception(Exception);
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error& Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (...)
-        {
-            return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
-        }
+        return Prism::Fault::FromException(Exception, Prism::Fault::Code::Blocked, Prism::Fault::Code::Blocked);
     }
 
     auto Controller::WaitUntil(const Deadline Limit)

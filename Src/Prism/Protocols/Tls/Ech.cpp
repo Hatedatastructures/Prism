@@ -1,8 +1,7 @@
 /**
  * @file Ech.cpp
- * @brief ECH 密钥生成、文件 prepare 和 Native TLS context 安装实现。
+ * @brief ECH 密钥文件 prepare 和 Native TLS context 安装实现。
  */
-#include <Prism/Protocols/Tls/EchHello.hpp>
 #include <Prism/Protocols/Tls/EchPrepare.hpp>
 
 #include <openssl/crypto.h>
@@ -62,26 +61,6 @@ namespace
             return HpkeKeyPtr(nullptr, &HpkeKeyFree);
         }
         return HpkeKeyPtr(Key, &HpkeKeyFree);
-    }
-
-    /**
-     * @brief 为单个 ECHConfig 添加两字节长度前缀。
-     * @param EchConfig 序列化配置。
-     * @return 带长度前缀的配置；长度超过 65535 字节时为空。
-     */
-    auto BuildConfigList(const std::span<const std::uint8_t> EchConfig)
-        -> std::vector<std::uint8_t>
-    {
-        if (EchConfig.size() > 0xFFFF)
-        {
-            return {};
-        }
-        std::vector<std::uint8_t> List;
-        List.reserve(2 + EchConfig.size());
-        List.push_back(static_cast<std::uint8_t>(EchConfig.size() >> 8));
-        List.push_back(static_cast<std::uint8_t>(EchConfig.size() & 0xFF));
-        List.insert(List.end(), EchConfig.begin(), EchConfig.end());
-        return List;
     }
 
     /**
@@ -190,82 +169,6 @@ namespace
 namespace Prism::Ech::Detail
 {
 
-    auto GenerateKeypair(const std::string_view PublicName, const std::size_t MaxNameLen, EchKeypair& Output)
-        -> Prism::Fault::Code
-    {
-        auto* RawKey = EVP_HPKE_KEY_new();
-        if (!RawKey)
-        {
-            return Prism::Fault::Code::CryptoError;
-        }
-        if (!EVP_HPKE_KEY_generate(RawKey, EVP_hpke_x25519_hkdf_sha256()))
-        {
-            EVP_HPKE_KEY_free(RawKey);
-            return Prism::Fault::Code::CryptoError;
-        }
-        HpkeKeyPtr Key(RawKey, &HpkeKeyFree);
-
-        std::array<std::uint8_t, PrivateKeyLen> PrivateKey{};
-        std::size_t PrivateLen = 0;
-        if (!EVP_HPKE_KEY_private_key(Key.get(), PrivateKey.data(), &PrivateLen, PrivateKey.size()))
-        {
-            return Prism::Fault::Code::CryptoError;
-        }
-
-        std::uint8_t ConfigId = 0;
-        if (RAND_bytes(&ConfigId, 1) != 1)
-        {
-            return Prism::Fault::Code::CryptoError;
-        }
-        std::uint8_t* ConfigOut = nullptr;
-        std::size_t ConfigLen = 0;
-        if (!SSL_marshal_ech_config(&ConfigOut, &ConfigLen, ConfigId, Key.get(),
-                std::string(PublicName).c_str(), MaxNameLen))
-        {
-            return Prism::Fault::Code::CryptoError;
-        }
-
-        std::copy(PrivateKey.begin(), PrivateKey.end(), Output.PrivateKey.begin());
-        Output.EchConfig.assign(ConfigOut, ConfigOut + ConfigLen);
-        OPENSSL_free(ConfigOut);
-        Output.EchConfigList = BuildConfigList(Output.EchConfig);
-        if (Output.EchConfigList.empty())
-        {
-            Output.EchConfig.clear();
-            return Prism::Fault::Code::InvalidArgument;
-        }
-        return Prism::Fault::Code::Success;
-    }
-
-    auto KeypairFromPrivate(const KeypairParameters& Params)
-        -> Prism::Fault::Code
-    {
-        auto Key = MakeHpkeKey(Params.PrivateKey);
-        if (!Key)
-        {
-            return Prism::Fault::Code::CryptoError;
-        }
-
-        std::uint8_t* ConfigOut = nullptr;
-        std::size_t ConfigLen = 0;
-        if (!SSL_marshal_ech_config(&ConfigOut, &ConfigLen, 0, Key.get(),
-                std::string(Params.PublicName).c_str(), Params.MaxNameLen))
-        {
-            return Prism::Fault::Code::CryptoError;
-        }
-
-        std::copy(Params.PrivateKey.begin(), Params.PrivateKey.end(), Params.Out.PrivateKey.begin());
-        Params.Out.EchConfig.assign(ConfigOut, ConfigOut + ConfigLen);
-        OPENSSL_free(ConfigOut);
-        Params.Out.EchConfigList = BuildConfigList(Params.Out.EchConfig);
-        if (Params.Out.EchConfigList.empty())
-        {
-            Params.Out.EchConfig.clear();
-            return Prism::Fault::Code::InvalidArgument;
-        }
-        return Prism::Fault::Code::Success;
-    }
-
     auto MakeEchKeys(const std::span<const std::uint8_t, PrivateKeyLen> PrivateKey,
         const std::span<const std::uint8_t> EchConfig)
         -> EchKeys
@@ -307,110 +210,6 @@ namespace Prism::Ech::Detail
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConfigErr});
         }
         return std::move(Keys);
-    }
-
-    auto ContainsEchExtension(const std::span<const std::byte> Raw)
-        -> bool
-    {
-        // TLS 记录头：5 字节
-        if (Raw.size() < 5 || std::to_integer<std::uint8_t>(Raw[0]) != 0x16)
-        {
-            return false;
-        }
-        const auto RecordLen = (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[3])) << 8) |
-            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[4]));
-        if (RecordLen < 4 || RecordLen > Raw.size() - 5)
-        {
-            return false;
-        }
-        std::size_t Off = 5;
-        // handshake_type + handshake_len(3)
-        if (Off > 5 + RecordLen || 5 + RecordLen - Off < 4 || std::to_integer<std::uint8_t>(Raw[Off]) != 0x01)
-        {
-            return false;
-        }
-        const auto HsLen = (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Raw[Off + 1])) << 16) |
-            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Raw[Off + 2])) << 8) |
-            static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Raw[Off + 3]));
-        Off += 4;
-        if (HsLen > 5 + RecordLen - Off)
-        {
-            return false;
-        }
-        const auto HandshakeEnd = Off + HsLen;
-        // LegacyVersion(2) + random(32)
-        if (Off > HandshakeEnd || HandshakeEnd - Off < 34)
-        {
-            return false;
-        }
-        Off += 34;
-        // SessionId
-        if (Off >= HandshakeEnd)
-        {
-            return false;
-        }
-        const auto SidLen = std::to_integer<std::uint8_t>(Raw[Off]);
-        ++Off;
-        if (SidLen > HandshakeEnd - Off)
-        {
-            return false;
-        }
-        Off += SidLen;
-        // cipher_suites
-        if (Off > HandshakeEnd || HandshakeEnd - Off < 2)
-        {
-            return false;
-        }
-        const auto CsLen = (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off])) << 8) |
-            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off + 1]));
-        if (CsLen > HandshakeEnd - Off - 2)
-        {
-            return false;
-        }
-        Off += 2 + CsLen;
-        // compression_methods
-        if (Off >= HandshakeEnd)
-        {
-            return false;
-        }
-        const auto CompLen = std::to_integer<std::uint8_t>(Raw[Off]);
-        ++Off;
-        if (CompLen > HandshakeEnd - Off)
-        {
-            return false;
-        }
-        Off += CompLen;
-        // extensions
-        if (Off > HandshakeEnd || HandshakeEnd - Off < 2)
-        {
-            return false;
-        }
-        const auto ExtLen = (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off])) << 8) |
-            static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off + 1]));
-        Off += 2;
-        if (Off > HandshakeEnd || ExtLen > HandshakeEnd - Off)
-        {
-            return false;
-        }
-        // 扫描扩展项
-        const std::size_t End = Off + ExtLen;
-        while (End - Off >= 4)
-        {
-            const auto Type = (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off])) << 8) |
-                static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off + 1]));
-            const auto Len = (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off + 2])) << 8) |
-                static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(Raw[Off + 3]));
-            if (Len > End - Off - 4)
-            {
-                return false;
-            }
-            if (Type == EchExtensionType)
-            {
-                return true;
-            }
-            Off += 4 + Len;
-        }
-        return false;
     }
 
 } // namespace Prism::Ech::Detail

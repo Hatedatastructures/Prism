@@ -11,21 +11,10 @@
 #include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Infra/Memory/Pointer.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
-#include <Prism/Protocols/Multiplex/Session/FlowControl.hpp>
-#include <Prism/Protocols/Multiplex/Session/Frames.hpp>
-#include <Prism/Protocols/Multiplex/Session/Session.hpp>
-#include <Prism/Protocols/Multiplex/Session/State.hpp>
-#include <Prism/Protocols/Multiplex/Session/Teardown.hpp>
-#include <Prism/Protocols/Multiplex/Session/Writer.hpp>
-#include <Prism/Protocols/Multiplex/StreamTransfer.hpp>
-#include <Prism/Protocols/Multiplex/Types.hpp>
+#include <Prism/Protocols/Multiplex/Session/Endpoint.hpp>
 
-#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
-#include <boost/asio/co_spawn.hpp>
-#include <boost/asio/detached.hpp>
 
-#include <cstddef>
 #include <expected>
 #include <memory>
 #include <utility>
@@ -41,14 +30,13 @@ namespace Prism::Mux
      * @details 服务端主动分配偶数流 ID。
      */
     template <typename C, Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class Server
+    class Server : public Detail::EndpointBase<C, Memory>
     {
     public:
         /** @brief 使用当前构建与解析和内存策略的会话类型。 */
-        using SessionType = Prism::Mux::Session<C, Memory>;
-
+        using SessionType = typename Detail::EndpointBase<C, Memory>::SessionType;
         /** @brief 会话使用的内存策略类型。 */
-        using MemoryType = Memory;
+        using MemoryType = typename Detail::EndpointBase<C, Memory>::MemoryType;
 
         /**
          * @brief 绑定新传输并请求关闭旧会话。
@@ -64,34 +52,7 @@ namespace Prism::Mux
         [[nodiscard]] auto Accept(SharedIoTransport Raw, const SessionOptions& Options = {})
             -> std::expected<void, Prism::Fault::Failure>
         {
-            if (!Raw)
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            if (Session_ && Raw == Raw_.lock())
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            if (Session_ && Options.Registry && Session_->Tasks() == Options.Registry)
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            if (Session_)
-            {
-                const auto Requested = Session_->RequestClose();
-                if (!Requested)
-                    return std::unexpected(Requested.error());
-            }
-            auto OptionsValue = Options;
-            OptionsValue.Role = Prism::Mux::Role::Server;
-            const auto Input = Raw;
-            auto Next = SessionType::Create(std::move(Raw), OptionsValue);
-            if (!Next)
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-            if (!Next->IsOpen())
-            {
-                const auto Requested = Next->RequestClose();
-                if (!Requested)
-                    return std::unexpected(Requested.error());
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-            }
-            Session_ = std::move(Next);
-            Raw_ = Input;
-            return {};
+            return this->InstallSession(std::move(Raw), Options, Prism::Mux::Role::Server);
         }
 
         /**
@@ -102,56 +63,17 @@ namespace Prism::Mux
         auto AcceptStream()
             -> Net::awaitable<SharedIoTransport>
         {
-            if (!Session_)
+            if (!this->Session_)
             {
                 co_return nullptr;
             }
-            auto Handle = co_await Session_->AcceptStream();
+            auto Handle = co_await this->Session_->AcceptStream();
             if (!Handle)
             {
                 co_return nullptr;
             }
             co_return std::make_shared<StreamTx>(std::move(Handle));
         }
-
-        /**
-         * @brief 请求当前会话最终关闭；空容器视为已关闭。
-         * @return 关闭命令接管结果；失败时保留会话以供在原执行域重试。
-         * @note 本调用不执行半关闭、不等待实际退栈；可经 Session()->Close() 等待回执。
-         */
-        [[nodiscard]] auto Close() noexcept
-            -> std::expected<void, Prism::Fault::Failure>
-        {
-            if (!Session_)
-                return {};
-            return Session_->RequestClose();
-        }
-
-        /**
-         * @brief 查询会话是否打开。
-         * @return 会话可用返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsOpen() const
-            -> bool
-        {
-            return Session_ && Session_->IsOpen();
-        }
-
-        /**
-         * @brief 获取当前会话。
-         * @return 共享会话；尚未绑定时返回空指针。
-         */
-        [[nodiscard]] auto Session() const noexcept
-            -> std::shared_ptr<SessionType>
-        {
-            return Session_;
-        }
-
-    private:
-        /** @brief 当前持有的会话。 */
-        std::shared_ptr<SessionType> Session_;
-        /** @brief 用于识别重复绑定的底层载体弱引用。 */
-        std::weak_ptr<Prism::IoTransport> Raw_;
     };
 
     /**

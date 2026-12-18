@@ -2,9 +2,9 @@
 
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/ShadowTls.hpp>
+#include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
 
-#include <charconv>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -70,53 +70,6 @@ namespace Prism::Composition::Recognition
             return Run(Request{Dial, Target});
         }
 
-        auto ParseShadowtlsPort(const std::string_view Value)
-            -> std::optional<std::uint16_t>
-        {
-            std::uint32_t Port = 0;
-            const auto [End, Error] = std::from_chars(Value.data(), Value.data() + Value.size(), Port);
-            if (Value.empty() || Error != std::errc{} || End != Value.data() + Value.size() || Port == 0U ||
-                Port > 65535U)
-            {
-                return std::nullopt;
-            }
-            return static_cast<std::uint16_t>(Port);
-        }
-
-        auto ParseShadowtlsHostPort(const std::string_view Value)
-            -> std::optional<ShadowtlsHostPort>
-        {
-            std::string_view Host;
-            std::string_view PortText;
-            if (!Value.empty() && Value.front() == '[')
-            {
-                const auto Close = Value.find(']');
-                if (Close == std::string_view::npos || Close + 2U > Value.size() || Value[Close + 1U] != ':')
-                {
-                    return std::nullopt;
-                }
-                Host = Value.substr(1U, Close - 1U);
-                PortText = Value.substr(Close + 2U);
-            }
-            else
-            {
-                const auto Colon = Value.rfind(':');
-                if (Colon == std::string_view::npos || Colon == 0U || Colon + 1U >= Value.size() ||
-                    Value.find(':') != Colon)
-                {
-                    return std::nullopt;
-                }
-                Host = Value.substr(0, Colon);
-                PortText = Value.substr(Colon + 1U);
-            }
-            const auto Port = ParseShadowtlsPort(PortText);
-            if (Host.empty() || !Port)
-            {
-                return std::nullopt;
-            }
-            return ShadowtlsHostPort{std::string(Host), *Port};
-        }
-
     } // namespace detail
 
     auto MakeConfiguredShadowtlsServerAccept(ShadowtlsCarrierOptions Options)
@@ -130,7 +83,7 @@ namespace Prism::Composition::Recognition
         {
             return std::unexpected(ShadowtlsCarrierBuildError::MissingDial);
         }
-        const auto Destination = detail::ParseShadowtlsHostPort(Options.HandshakeDest);
+        const auto Destination = Prism::Text::ParseHostPort(Options.HandshakeDest);
         if (!Destination)
         {
             return std::unexpected(ShadowtlsCarrierBuildError::InvalidDestination);

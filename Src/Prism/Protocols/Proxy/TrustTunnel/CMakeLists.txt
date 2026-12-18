@@ -5,12 +5,10 @@ set(PrismProtocolTrusttunnelHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Http2/Server.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Admission.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Session.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Packet.hpp"
 )
 PrismAddStaticTarget(PrismProtocolTrusttunnel
     SOURCES
         Http2/Accept.cpp
-        Packet.cpp
         Http2/Transport.cpp
         Admission.cpp
         Tunnel.cpp

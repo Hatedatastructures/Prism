@@ -82,25 +82,11 @@ namespace Prism::Network::Dns::Detail
             -> void;
 
         /**
-         * @brief 设置解析策略
-         * @param QueryMode Fallback、First 或 Fastest
-         */
-        auto SetMode(const Mode QueryMode)
-            -> void;
-
-        /**
          * @brief 设置默认超时
          * @param Timeout 毫秒数
          */
         auto SetTimeout(const std::chrono::milliseconds Timeout)
             -> void;
-
-        /**
-         * @brief 返回当前上游数量
-         * @return 上游服务器列表大小
-         */
-        [[nodiscard]] auto ServerCount() const
-            -> std::size_t;
 
         /**
          * @brief 返回闲置连接总数

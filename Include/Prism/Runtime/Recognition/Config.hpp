@@ -75,17 +75,6 @@ namespace Prism::Recognition
         {
             return Cancelled && Cancelled();
         }
-
-        /**
-         * @brief 查询总截止时刻是否已到。
-         * @param Now 用于比较的单调时钟时刻。
-         * @return 已设置截止时刻且 Now 不早于它时为 true，否则为 false。
-         */
-        [[nodiscard]] auto IsExpired(Clock::time_point Now = Clock::now()) const noexcept
-            -> bool
-        {
-            return Deadline != Clock::time_point::max() && Now >= Deadline;
-        }
     };
 
     /** @brief 控制竞速使用的取消配置与有效截止时刻。 */

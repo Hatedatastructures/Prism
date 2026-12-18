@@ -248,7 +248,4 @@ namespace Prism::Quic
         SharedDatagramProvider Provider_;
     };
 
-    /** @brief 包适配器共享指针。 */
-    using SharedDgramLink = std::shared_ptr<DgramLink>;
-
 } // namespace Prism::Quic

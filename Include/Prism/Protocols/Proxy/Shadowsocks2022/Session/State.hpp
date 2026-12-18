@@ -60,8 +60,7 @@ namespace Prism::Shadowsocks2022::detail
          */
         explicit ConnSess(ConnOpts Options)
             : Executor_(std::move(Options.Executor)), Psk_(Options.Psk), TimeWindow_(Options.TimeWindow),
-              AuthOwner_(std::move(Options.AuthenticatorOwner)), PlainRx_(std::pmr::new_delete_resource()),
-              UdpRx_(std::pmr::new_delete_resource()), UdpBuf_(std::pmr::new_delete_resource())
+              AuthOwner_(std::move(Options.AuthenticatorOwner)), PlainRx_(std::pmr::new_delete_resource())
         {
             // 可增长缓冲逐块归还；不能把扩容后的旧块留在单调会话竞技场。
         }
@@ -160,14 +159,6 @@ namespace Prism::Shadowsocks2022::detail
         Buffer PlainRx_;
         /** @brief 明文缓冲已交付的字节数。 */
         std::size_t PlainOff_{0};
-        /** @brief 接收中的 UDP 构建报文缓冲。 */
-        Buffer UdpRx_;
-        /** @brief 发送 UDP 报文时递增的包标识。 */
-        std::uint64_t UdpPktId_{0};
-        /** @brief 从底层流读取后尚待消费的 UDP 字节。 */
-        Buffer UdpBuf_;
-        /** @brief UDP 读缓存中尚待消费的字节数。 */
-        std::size_t UdpUsed_{0};
         /** @brief 当前会话是否已完成握手。 */
         bool Handshaken_{false};
         /** @brief 读取记录时是否已观察到流结束。 */

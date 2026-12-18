@@ -26,25 +26,7 @@ namespace Prism::Protocol::Common
         [[nodiscard]] auto FailureFromException(const std::exception_ptr Exception) noexcept
             -> Prism::Fault::Failure
         {
-            try
-            {
-                if (Exception)
-                    std::rethrow_exception(Exception);
-            }
-            catch (const boost::system::system_error& Error)
-            {
-                const auto Native = static_cast<std::error_code>(Error.code());
-                return {Prism::Fault::ToCode(Native), Native};
-            }
-            catch (const std::system_error& Error)
-            {
-                return {Prism::Fault::ToCode(Error.code()), Error.code()};
-            }
-            catch (...)
-            {
-                return {Prism::Fault::Code::IoError};
-            }
-            return {Prism::Fault::Code::IoError};
+            return Prism::Fault::FromException(Exception, Prism::Fault::Code::IoError, Prism::Fault::Code::IoError);
         }
 
         auto PublishFatal(const Net::any_io_executor& Executor, const std::exception_ptr Exception) noexcept

@@ -74,15 +74,6 @@ namespace Prism::Tuic
         -> Net::awaitable<std::pair<Error, SharedConn>>;
 
     /**
-     * @brief 从 QUIC 包提供者创建包连接。
-     * @param Provider 已认证 QUIC 会话的提供者，按值接收共享所有权。
-     * @return 成功返回包连接；空提供者返回 InvalidArgument。
-     * @details 调用方负责关闭连接并等待排空。
-     */
-    [[nodiscard]] auto MakeDgram(Prism::Quic::SharedDatagramProvider Provider)
-        -> std::expected<SharedDgram, Prism::Fault::Failure>;
-
-    /**
      * @brief 接收服务端流连接并完成 Connect 握手
      * @param Upstream 共享持有的上游载体。
      * @param Config 服务端配置，须保持有效至协程完成。

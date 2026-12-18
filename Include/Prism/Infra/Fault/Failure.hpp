@@ -77,6 +77,19 @@ namespace Prism::Fault
         Code Empty = Code::Success) noexcept
         -> Failure;
 
+    /**
+     * @brief 将当前活跃异常转换为领域失败并保留原生系统错误码。
+     * @param Fallback 无法识别的异常类型映射的领域错误码。
+     * @param Empty 无活跃异常时返回的领域错误码。
+     * @return 对应的领域失败值。
+     */
+    [[nodiscard]] inline auto CurrentException(const Code Fallback = Code::IoError,
+        const Code Empty = Code::Success) noexcept
+        -> Failure
+    {
+        return FromException(std::current_exception(), Fallback, Empty);
+    }
+
     /** @brief owner 保活期间保存首个真实失败；发布后不可修改，不保存动态错误文本。 */
     class FailState final
     {

@@ -21,9 +21,6 @@ namespace Prism::Vmess
     /** @brief VMess 协议版本号。 */
     inline constexpr std::uint8_t ProtocolVersion = 0x01;
 
-    /** @brief AEAD 头长度常量（字节）。 */
-    inline constexpr std::size_t AeadMinHeaderLen = 100;
-
     /** @brief 认证时间戳允许的偏差（秒）。 */
     inline constexpr std::int64_t TimeTolerance = 120;
 
@@ -35,12 +32,6 @@ namespace Prism::Vmess
 
     /** @brief 认证头长度（字节，含 CRC32）。 */
     inline constexpr std::size_t AuthHeaderLen = 16;
-
-    /** @brief 请求随机数长度（字节）。 */
-    inline constexpr std::size_t RequestNonceLen = 16;
-
-    /** @brief 请求密钥长度（字节）。 */
-    inline constexpr std::size_t RequestKeyLen = 16;
 
     /** @brief 分块长度上限（字节）。 */
     inline constexpr std::size_t MaxChunkLen = 16384;
@@ -155,8 +146,6 @@ namespace Prism::Vmess
         std::uint8_t reserved{0};
         /** @brief 请求的目标地址。 */
         Address Target;
-        /** @brief 请求头结构保存的填充字节。 */
-        std::vector<std::uint8_t> padding;
     };
 
     /** @brief 表示解密后的 VMess 响应头。 */

@@ -43,9 +43,6 @@ namespace Prism::Trusttunnel
 namespace Prism::Trusttunnel
 {
 
-    /** @brief 标准 Base64 编码表。 */
-    inline constexpr char base64_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
     /**
      * @brief 构造 Basic 认证头值。
      * @param Username 用户名。

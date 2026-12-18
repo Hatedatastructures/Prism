@@ -130,7 +130,6 @@ namespace Prism::Lifecycle
         CompletedAt_.store(CurrentTimestamp(), std::memory_order_release);
         Failure_ = Failure;
         Outcome_.store(ResultValue, std::memory_order_release);
-        CompletionCount_.fetch_add(1, std::memory_order_relaxed);
         Phase_.store(TaskPhase::Completed, std::memory_order_release);
         Completed_.store(true, std::memory_order_release);
         return true;
@@ -144,7 +143,6 @@ namespace Prism::Lifecycle
         CompletedAt_.store(CurrentTimestamp(), std::memory_order_release);
         Failure_ = {};
         Outcome_.store(TaskOutcome::Quarantined, std::memory_order_release);
-        CompletionCount_.fetch_add(1, std::memory_order_relaxed);
         Phase_.store(TaskPhase::Quarantined, std::memory_order_release);
         Completed_.store(true, std::memory_order_release);
         return true;
