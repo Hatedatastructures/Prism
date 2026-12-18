@@ -207,13 +207,13 @@ enum class ReadStatus
 
 | 项目 | 判定依据 |
 | --- | --- |
-| 文件、函数、lambda 的行数和函数参数硬上限 | `Scripts/CheckStyle.mjs` 在所选目录按 C++ 语法树检查。 |
-| 代码命名、参数数目候选、`[[nodiscard]]` 和部分文档覆盖 | `Scripts/CheckRules.mjs` 报告待审条目，由评审逐一判定。 |
-| 改动的 `@details` 长度 | `Scripts/CheckDoxy.mjs` 对照 Git 差异检查。 |
-| 模块依赖与源码登记 | `Scripts/CheckRules.mjs`、`Scripts/CheckEdges.mjs` 和 `Scripts/CheckReach.mjs`。 |
+| 文件、函数、lambda 的行数和函数参数硬上限 | `Scripts/Quality/SyntaxStyle.mjs` 在所选目录按 C++ 语法树检查。 |
+| 代码命名、参数数目候选、`[[nodiscard]]` 和部分文档覆盖 | `Scripts/Quality/CodeConventions.mjs` 报告待审条目，由评审逐一判定。 |
+| 改动的 `@details` 长度 | `Scripts/Quality/DoxygenDetails.mjs` 对照 Git 差异检查。 |
+| 模块依赖与源码登记 | `Scripts/Quality/CodeConventions.mjs`、`Scripts/Architecture/TargetBoundaries.mjs` 和 `Scripts/Architecture/Reachability.mjs`。 |
 | 头文件可独立包含 | 用所属目标的现有编译参数，检查以该头文件为唯一 include 的翻译单元。 |
-| 文档路径和行号 | `Scripts/CheckDocs.mjs` 和 `Scripts/CheckCites.mjs`。 |
+| 文档路径和行号 | `Scripts/Docs/PathLinks.mjs` 和 `Scripts/Docs/LineCitations.mjs`。 |
 | 文件名长度、条件分支、声明组织、实际排版、逐符号注释覆盖及契约语义 | 逐项对照本规范人工核对，排版可用 `clang-format` 辅助。 |
 | 跨挂起点的保活、关闭等生命周期行为 | 按[所有权规范](Ownership.md)对照实现和调用方。 |
 
-第三方命名和 ABI 例外以实际契约为据，ABI 例外按 `Scripts/AbiRules.mjs` 中的登记核对。
+第三方命名和 ABI 例外以实际契约为据，ABI 例外按 `Scripts/Quality/Support/ForeignAbi.mjs` 中的登记核对。

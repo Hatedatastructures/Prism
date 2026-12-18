@@ -58,52 +58,132 @@ namespace Prism::Application::Reload::RestartPolicy
         return LeftCount == RightCount;
     }
 
+    namespace
+    {
+        /**
+         * @brief 对比运行时配置字段并追加需重启项。
+         * @param Current 当前运行配置中的运行时段。
+         * @param Candidate 候选配置中的运行时段。
+         * @param[in,out] Fields 累计需重启字段名的输出列表。
+         */
+        auto AppendRuntimeRestartFields(const Configuration::RuntimeConfiguration& Current,
+            const Configuration::RuntimeConfiguration& Candidate, std::vector<std::string>& Fields)
+            -> void
+        {
+            if (Current.WorkerCount != Candidate.WorkerCount)
+            {
+                Fields.emplace_back("Runtime.WorkerCount");
+            }
+            if (Current.MaxConnections != Candidate.MaxConnections)
+            {
+                Fields.emplace_back("Runtime.MaxConnections");
+            }
+            if (Current.MaxConnectionsPerIp != Candidate.MaxConnectionsPerIp)
+            {
+                Fields.emplace_back("Runtime.MaxConnectionsPerIp");
+            }
+            if (Current.MaxAdmissionsPerIpPerSecond != Candidate.MaxAdmissionsPerIpPerSecond)
+            {
+                Fields.emplace_back("Runtime.MaxAdmissionsPerIpPerSecond");
+            }
+            if (Current.IngressBurstPerIp != Candidate.IngressBurstPerIp)
+            {
+                Fields.emplace_back("Runtime.IngressBurstPerIp");
+            }
+            if (Current.AuthFailureThreshold != Candidate.AuthFailureThreshold)
+            {
+                Fields.emplace_back("Runtime.AuthFailureThreshold");
+            }
+            if (Current.AuthBanSeconds != Candidate.AuthBanSeconds)
+            {
+                Fields.emplace_back("Runtime.AuthBanSeconds");
+            }
+            if (Current.BytePool.InitialBytes != Candidate.BytePool.InitialBytes)
+            {
+                Fields.emplace_back("Runtime.BytePool.InitialBytes");
+            }
+            if (Current.BytePool.GrowthBytes != Candidate.BytePool.GrowthBytes)
+            {
+                Fields.emplace_back("Runtime.BytePool.GrowthBytes");
+            }
+            if (Current.BytePool.LimitBytes != Candidate.BytePool.LimitBytes)
+            {
+                Fields.emplace_back("Runtime.BytePool.LimitBytes");
+            }
+        }
+
+        /**
+         * @brief 对比管理服务及管理员认证字段并追加需重启项。
+         * @param Current 当前运行配置中的管理服务段。
+         * @param Candidate 候选配置中的管理服务段。
+         * @param[in,out] Fields 累计需重启字段名的输出列表。
+         */
+        auto AppendOperationsRestartFields(const Configuration::OperationsConfiguration& Current,
+            const Configuration::OperationsConfiguration& Candidate, std::vector<std::string>& Fields)
+            -> void
+        {
+            if (Current.Enabled != Candidate.Enabled)
+            {
+                Fields.emplace_back("Operations.Enabled");
+            }
+            if (Current.Endpoint != Candidate.Endpoint)
+            {
+                Fields.emplace_back("Operations.Endpoint");
+            }
+            if (Current.Timeout != Candidate.Timeout)
+            {
+                Fields.emplace_back("Operations.Timeout");
+            }
+            if (Current.MaxConnections != Candidate.MaxConnections)
+            {
+                Fields.emplace_back("Operations.MaxConnections");
+            }
+            if (Current.Auth.PasswordHash != Candidate.Auth.PasswordHash)
+            {
+                Fields.emplace_back("Operations.Auth.PasswordHash");
+            }
+            if (Current.Auth.PasswordSecretRef != Candidate.Auth.PasswordSecretRef)
+            {
+                Fields.emplace_back("Operations.Auth.PasswordSecretRef");
+            }
+            if (Current.Auth.SessionIdleSeconds != Candidate.Auth.SessionIdleSeconds)
+            {
+                Fields.emplace_back("Operations.Auth.SessionIdleSeconds");
+            }
+            if (Current.Auth.SessionMaxSeconds != Candidate.Auth.SessionMaxSeconds)
+            {
+                Fields.emplace_back("Operations.Auth.SessionMaxSeconds");
+            }
+            if (Current.Auth.MaxActiveSessions != Candidate.Auth.MaxActiveSessions)
+            {
+                Fields.emplace_back("Operations.Auth.MaxActiveSessions");
+            }
+            if (Current.Auth.MaxAuthFailures != Candidate.Auth.MaxAuthFailures)
+            {
+                Fields.emplace_back("Operations.Auth.MaxAuthFailures");
+            }
+            if (Current.Auth.AuthBanSeconds != Candidate.Auth.AuthBanSeconds)
+            {
+                Fields.emplace_back("Operations.Auth.AuthBanSeconds");
+            }
+            if (Current.Auth.GlobalLockThreshold != Candidate.Auth.GlobalLockThreshold)
+            {
+                Fields.emplace_back("Operations.Auth.GlobalLockThreshold");
+            }
+            if (Current.Auth.GlobalLockSeconds != Candidate.Auth.GlobalLockSeconds)
+            {
+                Fields.emplace_back("Operations.Auth.GlobalLockSeconds");
+            }
+        }
+    } // namespace
+
     auto RestartRequiredFields(const Input Request)
         -> std::vector<std::string>
     {
         std::vector<std::string> Fields;
         const auto& Current = Request.Current;
         const auto& Candidate = Request.Candidate;
-        if (Current.Runtime.WorkerCount != Candidate.Runtime.WorkerCount)
-        {
-            Fields.emplace_back("Runtime.WorkerCount");
-        }
-        if (Current.Runtime.MaxConnections != Candidate.Runtime.MaxConnections)
-        {
-            Fields.emplace_back("Runtime.MaxConnections");
-        }
-        if (Current.Runtime.MaxConnectionsPerIp != Candidate.Runtime.MaxConnectionsPerIp)
-        {
-            Fields.emplace_back("Runtime.MaxConnectionsPerIp");
-        }
-        if (Current.Runtime.MaxAdmissionsPerIpPerSecond != Candidate.Runtime.MaxAdmissionsPerIpPerSecond)
-        {
-            Fields.emplace_back("Runtime.MaxAdmissionsPerIpPerSecond");
-        }
-        if (Current.Runtime.IngressBurstPerIp != Candidate.Runtime.IngressBurstPerIp)
-        {
-            Fields.emplace_back("Runtime.IngressBurstPerIp");
-        }
-        if (Current.Runtime.AuthFailureThreshold != Candidate.Runtime.AuthFailureThreshold)
-        {
-            Fields.emplace_back("Runtime.AuthFailureThreshold");
-        }
-        if (Current.Runtime.AuthBanSeconds != Candidate.Runtime.AuthBanSeconds)
-        {
-            Fields.emplace_back("Runtime.AuthBanSeconds");
-        }
-        if (Current.Runtime.BytePool.InitialBytes != Candidate.Runtime.BytePool.InitialBytes)
-        {
-            Fields.emplace_back("Runtime.BytePool.InitialBytes");
-        }
-        if (Current.Runtime.BytePool.GrowthBytes != Candidate.Runtime.BytePool.GrowthBytes)
-        {
-            Fields.emplace_back("Runtime.BytePool.GrowthBytes");
-        }
-        if (Current.Runtime.BytePool.LimitBytes != Candidate.Runtime.BytePool.LimitBytes)
-        {
-            Fields.emplace_back("Runtime.BytePool.LimitBytes");
-        }
+        AppendRuntimeRestartFields(Current.Runtime, Candidate.Runtime, Fields);
         if (!SameListenerShape(Current.Listeners.Tcp, Candidate.Listeners.Tcp))
         {
             Fields.emplace_back("Listeners.Tcp");
@@ -116,30 +196,7 @@ namespace Prism::Application::Reload::RestartPolicy
         {
             Fields.emplace_back("Listeners.Quic");
         }
-        if (Current.Operations.Enabled != Candidate.Operations.Enabled)
-        {
-            Fields.emplace_back("Operations.Enabled");
-        }
-        if (Current.Operations.Endpoint != Candidate.Operations.Endpoint)
-        {
-            Fields.emplace_back("Operations.Endpoint");
-        }
-        if (Current.Operations.Timeout != Candidate.Operations.Timeout)
-        {
-            Fields.emplace_back("Operations.Timeout");
-        }
-        if (Current.Operations.MaxConnections != Candidate.Operations.MaxConnections)
-        {
-            Fields.emplace_back("Operations.MaxConnections");
-        }
-        if (Current.Operations.ExposeBootstrapToken != Candidate.Operations.ExposeBootstrapToken)
-        {
-            Fields.emplace_back("Operations.ExposeBootstrapToken");
-        }
-        if (Current.Operations.WebDirectory != Candidate.Operations.WebDirectory)
-        {
-            Fields.emplace_back("Operations.WebDirectory");
-        }
+        AppendOperationsRestartFields(Current.Operations, Candidate.Operations, Fields);
         if (Current.Storage.Directory != Candidate.Storage.Directory)
         {
             Fields.emplace_back("Storage.Directory");

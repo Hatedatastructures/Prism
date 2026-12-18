@@ -156,6 +156,14 @@ namespace Prism::Operations::RequestParserDetail
             }
             Request.IdempotencyKey = Value;
         }
+        else if (Prism::Text::EqualsInsensitive(Name, "x-prism-incarnation"))
+        {
+            if (!Request.Incarnation.empty() || Value.empty())
+            {
+                return ParseStatus::Malformed;
+            }
+            Request.Incarnation = Value;
+        }
         else if (Prism::Text::EqualsInsensitive(Name, "x-correlation-id") ||
             Prism::Text::EqualsInsensitive(Name, "correlation-id"))
         {
@@ -261,16 +269,33 @@ namespace Prism::Operations::RequestParserDetail
             return HeaderStatus;
         }
 
-        // 仅允许配置重载请求携带请求体。
+        // 按目标路径严格限制允许携带 JSON 正文的路由与最大字节上限。
         if (Request.ContentLength != 0U)
         {
             const auto QueryStart = Request.Target.find('?');
             const auto Path = Request.Target.substr(0, QueryStart);
-
-            const bool Supported = Path == "/Operations/Reload" || Path == "/Operations/UsageAdjustments";
-            if (Request.Method != "POST" || !Supported || Request.ContentType != "application/json")
+            const bool IsJsonContent = Prism::Text::EqualsInsensitive(Request.ContentType, "application/json") ||
+                Prism::Text::EqualsInsensitive(Request.ContentType, "application/json; charset=utf-8");
+            std::size_t MaxBody = 0U;
+            if (Path == "/Operations/Reload")
+            {
+                MaxBody = MaxReloadBodyBytes;
+            }
+            else if (Path == "/Operations/UsageAdjustments")
+            {
+                MaxBody = MaxAdjustmentBodyBytes;
+            }
+            else if (Path == "/Operations/Auth/Login")
+            {
+                MaxBody = MaxLoginBodyBytes;
+            }
+            if (Request.Method != "POST" || MaxBody == 0U || !IsJsonContent)
             {
                 return ParseStatus::Malformed;
+            }
+            if (Request.ContentLength > MaxBody)
+            {
+                return ParseStatus::Oversized;
             }
         }
 

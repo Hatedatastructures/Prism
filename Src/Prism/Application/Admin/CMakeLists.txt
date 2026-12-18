@@ -25,9 +25,7 @@ PrismAddStaticTarget(PrismOperations
         Routes/Json/Flow.cpp
         Http/ReplyDone.cpp
         Http/Router.cpp
-        Web/Catalog.cpp
-        Web/Loader.cpp
-        Web/Response.cpp
+        SessionStore.cpp
     HEADERS
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Controller.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Http/JsonWriter.hpp"
@@ -60,9 +58,7 @@ PrismAddStaticTarget(PrismOperations
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Routes/Scope.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Routes/Json/Flow.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Model/Scope.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Web/Catalog.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Web/Loader.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Web/Response.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/SessionStore.hpp"
     PRIVATE_HEADERS
         "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/Lifecycle.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/Detail/RequestLifecycle.hpp"

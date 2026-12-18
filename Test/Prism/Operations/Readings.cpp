@@ -532,7 +532,7 @@ namespace
         EXPECT_FALSE(Route("/Operations/AccountUsage?account_key=x&cycle=previous"));
     }
 
-    TEST(OperationsReadings, CapabilityListReflectsSamplingAndAuthorization)
+    TEST(OperationsReadings, CapabilityListReflectsSamplingAndNeverLeaksCommandToken)
     {
         Ops::BootstrapIdentity::Options Options;
         Options.InstanceKey = "fixture";
@@ -542,17 +542,18 @@ namespace
         EXPECT_EQ(Disabled->find("history.read"), std::string::npos);
         EXPECT_EQ(Disabled->find("history.batch"), std::string::npos);
         EXPECT_NE(Disabled->find("accounts.usage.read"), std::string::npos);
-        EXPECT_EQ(Disabled->find("accounts.usage.adjust"), std::string::npos);
-        EXPECT_EQ(Disabled->find("process.drain"), std::string::npos);
-        EXPECT_EQ(Disabled->find("configuration.reload."), std::string::npos);
+        EXPECT_NE(Disabled->find("accounts.usage.adjust"), std::string::npos);
+        EXPECT_NE(Disabled->find("process.drain"), std::string::npos);
+        EXPECT_NE(Disabled->find("configuration.reload."), std::string::npos);
         EXPECT_EQ(Disabled->find("command_token"), std::string::npos);
         Options.HistoryEnabled = true;
-        const auto Enabled = Ops::HttpDetail::SerializeBootstrap(Ops::BootstrapIdentity{Options});
+        const auto Enabled = Ops::HttpDetail::SerializeMetadata(Ops::BootstrapIdentity{Options});
         ASSERT_TRUE(Enabled);
         EXPECT_NE(Enabled->find("history.read"), std::string::npos);
         EXPECT_NE(Enabled->find("history.batch"), std::string::npos);
         EXPECT_NE(Enabled->find("accounts.usage.adjust"), std::string::npos);
         EXPECT_NE(Enabled->find("process.drain"), std::string::npos);
+        EXPECT_EQ(Enabled->find("command_token"), std::string::npos);
     }
 
     TEST(OperationsReadings, AdjustmentRequiresExplicitRevisionCycleAndIdempotencyKey)

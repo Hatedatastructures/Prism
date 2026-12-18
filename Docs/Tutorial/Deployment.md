@@ -1,6 +1,6 @@
 # 部署
 
-部署目录至少需要 Prism 可执行文件、配置文件，以及配置引用的证书和密钥。启用 Web 控制台时，还要部署 `PrismWeb` 生成的完整资源目录。确认二进制和配置来自同一版本；程序以第一个位置参数读取配置，不传参数时读取可执行文件旁的 `Prism.json`。
+部署目录至少需要 Prism 可执行文件、配置文件，以及配置引用的证书和密钥。确认二进制和配置来自同一版本；程序以第一个位置参数读取配置，不传参数时读取可执行文件旁的 `Prism.json`。
 
 下面的步骤以 Linux `systemd` 为例。部署时要把路径、账户和端口替换为自己的值；不要把仓库里的回环演示配置不经修改就当成生产配置。
 
@@ -9,7 +9,7 @@
 1. **服务从哪里运行**：安装二进制的位置，例如 `/opt/prism/Prism`。
 2. **服务读取哪份配置**：建议使用明确的绝对路径，例如 `/etc/prism/Prism.json`，这样不会误读可执行文件旁的另一份配置。
 3. **运行账户能访问什么**：服务账户应能读取配置、证书和私钥，并且只在需要的位置写日志和运行数据。
-4. **哪些端口对谁开放**：检查代理 listener、管理 endpoint 和防火墙规则。只有明确要提供远程代理服务时，才将代理入口绑定到可远程访问的地址；管理入口通常只应留在本机或受控管理网。
+4. **哪些端口对谁开放**：检查代理 listener、管理 endpoint 和防火墙规则。只有明确要提供远程代理服务时，才将代理入口绑定到可远程访问的地址；管理入口强制仅绑定本机回环地址，不得直接对外开放。
 
 示例配置中的 `127.0.0.1` 只能接受本机连接。若客户端在另一台设备上，需按你的网络环境配置服务器可达地址和防火墙；改监听地址后务必更换演示密码并确认认证已启用。
 
@@ -21,7 +21,7 @@
 - 公网入口应使用带加密的协议或承载。启用原生 TLS 时，使用客户端信任且覆盖所用主机名的证书，保留 `NativeTls.MinVersion: "TLS1.2"`，或在客户端均支持时设为 `"TLS1.3"`。
 - Reality 客户端与服务器应同步系统时间。服务端会检查认证时间戳，允许前后 120 秒偏差。
 - 确认证书、私钥、日志和 `Storage.Directory` 对运行 Prism 的账户有最小必要读写权限。优先使用绝对目录，避免服务的工作目录变化导致相对路径落到意外位置。
-- 保持 `Operations.Enabled: false` 和 `Operations.ExposeBootstrapToken: false`，按需要启用。管理端口只监听回环地址，部署时保持本机访问，避免通过反向代理或端口映射暴露管理查询和 Bootstrap。Web 资源目录及启用步骤见[管理 API 与 Web 控制台指南](Operations.md)。
+- 保持 `Operations.Enabled: false`，按需要启用。启用时须按 Fail-Closed 策略在 `Operations.Auth.PasswordHash`（RFC 7914 `scrypt`）与 `Operations.Auth.PasswordSecretRef`（`PRISM_SECRET_<REF>`，至少 12 位且拒绝内联 `Secrets` map）间二选一；管理端口强制仅监听回环地址（`127.0.0.1`、`localhost`、`::1`），所有 `/Operations/*` 端点（除 `POST /Operations/Auth/Login` 外）均须携带 Bearer 会话令牌，且 `Operations.*` / `Operations.Auth.*` 改动必须重启生效。避免直接暴露管理端口；详细认证与防护策略见[管理 API 指南](Operations.md)。
 - 停机服务管理器应发送 `SIGTERM` 或等效正常停止信号；`TimeoutStopSec` 等等待期限应长于配置里的 `Shutdown.Timeout`，为 drain 留出时间。
 
 ## Linux systemd 示例
@@ -92,7 +92,7 @@ TimeoutStopSec=15s
 WantedBy=multi-user.target
 ```
 
-配置中的 `SecretRef` 例如 `operator` 对应 `prism.env` 中的 `PRISM_SECRET_OPERATOR`。限制凭据文件读取权限，并确保 Prism 账户只能访问所需的配置、证书、日志和数据目录。若配置使用相对日志路径，日志会相对于 `WorkingDirectory` 解析。
+配置中的 `SecretRef` 例如 `operator` 对应 `prism.env` 中的 `PRISM_SECRET_OPERATOR`；若启用管理 API 并使用 `Operations.Auth.PasswordSecretRef`，同样按 `PRISM_SECRET_<REF>` 规则写入 `prism.env`（最少 12 字符、非弱口令），切勿向 `Prism.json` 写入明文密码。限制凭据文件读取权限，并确保 Prism 账户只能访问所需的配置、证书、日志和数据目录。若配置使用相对日志路径，日志会相对于 `WorkingDirectory` 解析。
 
 安装 unit 后可用以下命令加载并启动服务、查看日志或正常停止：
 
@@ -117,10 +117,6 @@ sudo journalctl -u prism -n 100 --no-pager
 首次部署建议先以前台方式启动同一二进制和配置，确认配置校验与监听成功，再交给 systemd 管理。`Restart=on-failure` 不会修复配置错误；若反复重启，先检查 `journalctl -u prism` 中首个配置错误。
 
 如果前台启动正常、systemd 启动失败，优先比较两种启动方式的**配置路径、工作目录、环境变量、文件权限和用户身份**。systemd 使用 `User=prism`，它看不到只在管理员交互式终端里设置的环境变量，也不能读取权限不足的证书或配置。
-
-## Web 资源
-
-`PrismWeb` 是可选 CMake target。构建它需要 Node.js 和 npm；核心 `Prism` target 不需要前端依赖。资源默认生成在构建目录 `Web/`，将 `Operations.WebDirectory` 配置到部署后的资源目录。未构建或未配置 Web 资源时，Operations API 可以独立运行。
 
 ## Windows 服务
 

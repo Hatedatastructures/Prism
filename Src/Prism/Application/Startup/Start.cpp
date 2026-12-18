@@ -264,20 +264,6 @@ namespace Prism::Application
                 LastError_ = Storage.error();
                 return std::unexpected(*LastError_);
             }
-            Runtime->OperationsWebDirectory = Options_.OperationsWebDirectory;
-            if (Config.Operations.WebDirectory)
-            {
-                const auto& ConfiguredDirectory = *Config.Operations.WebDirectory;
-                if (ConfiguredDirectory.empty())
-                {
-                    Runtime->OperationsWebDirectory = std::filesystem::path{};
-                }
-                else
-                {
-                    Runtime->OperationsWebDirectory = BoundaryStartup::ResolveConfigurationPath(
-                        Options_.ConfigurationPath, ConfiguredDirectory);
-                }
-            }
             const auto Started = Startup::RunStartup(Runtime, *Phase, Options_.ConfigurationPath);
             if (!Started)
             {

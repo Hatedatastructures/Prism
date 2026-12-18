@@ -24,7 +24,6 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 要构建服务端和默认启用的功能测试目标，构建默认目标，不要只指定 `Prism`：
 
 ```powershell
-Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 cmake --build build --config Release -j 32
 ```
 
@@ -55,10 +54,9 @@ ctest --test-dir build --output-on-failure -j 32 -LE 'benchmark|perf|stress|inte
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 ```
 
-在 Windows PowerShell 中，每次构建前先检查当前时间，并使用当前仓库规定的 `-j 32`：
+在 Windows PowerShell 中，使用当前仓库规定的 `-j 32` 构建 `Prism`：
 
 ```powershell
-Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 cmake --build build --config Release --target Prism -j 32
 ```
 
@@ -98,7 +96,7 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 | `ProtocolCodecPropertyTest` | [`ProtocolCodecProp.cpp`](../Test/Property/ProtocolCodecProp.cpp) | VMess 认证头、Shadowsocks 2022 分段/填充/批量解密、Trojan 缓冲握手与分段、Hysteria2 流水线首部、TrustTunnel 数据报分帧、Restls 基础哈希与篡改拒绝 |
 | `TransportPropertyTest` | [`TransportProp.cpp`](../Test/Property/TransportProp.cpp) | TLS ClientHello 扩展与 fuzz 安全、ReplayIo 取消与回退、ProbeBuf 携带 EOF 保留字节、XHTTP 预绑定写队列上限与结束顺序、PrefixRelay 流前缀与尾部、ByteStream 同步快路径等价性 |
 | `LifecyclePropertyTest` | [`LifecycleProp.cpp`](../Test/Property/LifecycleProp.cpp) | SessionRegistry 分片并发、IoActivity 位图槽位饱和与排空、Strand SOO、DNS LRU 缓存与规则引擎、BytePool 多线程零泄漏、FastAllocator 多线程完整性 |
-| `RecoveryPropertyTest` | [`RecoveryProp.cpp`](../Test/Property/RecoveryProp.cpp) | 失败停机保活、H2Mux 读复位和写失败、QUIC 半关闭和空数据报通道、协议别名计数、EDNS 记录数、慢上游取消、Restls 拒绝原因、静态资源完整性、空闲回收和日志额度 |
+| `RecoveryPropertyTest` | [`RecoveryProp.cpp`](../Test/Property/RecoveryProp.cpp) | 失败停机保活、H2Mux 读复位和写失败、QUIC 半关闭和空数据报通道、协议别名计数、EDNS 记录数、慢上游取消、Restls 拒绝原因、空闲回收和日志额度 |
 | `ConcurrencyPropertyTest` | [`ConcurrencyProp.cpp`](../Test/Property/ConcurrencyProp.cpp) | LeasePool 64 槽并发、RateGate 无时钟反转、CloseStore 64 分片线性化、SerialIoExecutor、GenPublish、FutexSpinMutex 与 PrepAction 无丢失唤醒 |
 | `RecognitionPropertyTest` | [`RecognitionProp.cpp`](../Test/Property/RecognitionProp.cpp) | 零拷贝 ClientHello 视图与扁平路由、SIMD/SWAR 协议门控、单端口全协议快速分类与防死锁、RFC 9001 QUIC Initial 提取与单端口多 QUIC 分流 |
 | `CompositePropertyTest` | [`CompositeProp.cpp`](../Test/Property/CompositeProp.cpp) | MuxProvider `Auto` 多模式协商、PeelChain 多层代理嵌套零拷贝剥离与 LIFO 排空、密码学证据优先于 SOCKS5 `0x05` 碰撞 |
@@ -108,7 +106,7 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 
 ### 源码包含路径的大小写
 
-在仓库根运行 `node --test Scripts/Tests/ReachTest.mjs` 可单独验证[源码门禁](../Scripts/CheckReach.mjs)。[属性测试](../Scripts/Tests/ReachTest.mjs)枚举引号包含的 C++ 源文件路径，分别改变目录名、文件名和扩展名的大小写。它同时检查相对于调用文件和相对于目标 include 目录的两种查找方式。CI 先运行这些夹具，再检查仓库本身。
+在仓库根运行 `node --test Scripts/Architecture/Tests/VerifyReachability.mjs` 可单独验证[源码门禁](../Scripts/Architecture/Reachability.mjs)。[属性测试](../Scripts/Architecture/Tests/VerifyReachability.mjs)枚举引号包含的 C++ 源文件路径，分别改变目录名、文件名和扩展名的大小写。它同时检查相对于调用文件和相对于目标 include 目录的两种查找方式。CI 先运行这些夹具，再检查仓库本身。
 
 ## 可选验收层
 

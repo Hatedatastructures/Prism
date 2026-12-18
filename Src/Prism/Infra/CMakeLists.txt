@@ -36,6 +36,7 @@ set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Base64.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Hkdf.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Operation.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/PasswordHash.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Random.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/ReplayFilter.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Http/RequestFields.hpp"
@@ -75,6 +76,7 @@ PrismAddStaticTarget(PrismFoundation
         Crypto/Base64.cpp
         Crypto/Hkdf.cpp
         Crypto/Operation.cpp
+        Crypto/PasswordHash.cpp
         Http/CodingList.cpp
         Http/RequestFields.cpp
         Http/ResponseFields.cpp

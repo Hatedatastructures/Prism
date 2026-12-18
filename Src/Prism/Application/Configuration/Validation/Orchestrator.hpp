@@ -5,6 +5,7 @@
 #pragma once
 
 #include <Prism/Application/Configuration/ReferenceGraph.hpp>
+#include <Prism/Application/Configuration/Validation/AdminAuth.hpp>
 #include <Prism/Application/Configuration/Validation/Reference.hpp>
 #include <Prism/Application/Configuration/Validation/Schema.hpp>
 #include <Prism/Application/Configuration/ValidationCheck/Capability.hpp>
@@ -388,6 +389,10 @@ namespace Prism::Application::Configuration::Validation
             return ResultValue;
         }
         if (const auto ResultValue = ValidateDnsAndPublicSettings(Configuration); !ResultValue)
+        {
+            return ResultValue;
+        }
+        if (const auto ResultValue = ValidateOperationsAuth(Configuration, Request.Options); !ResultValue)
         {
             return ResultValue;
         }

@@ -2,8 +2,6 @@
  * @file RecoveryProp.cpp
  * @brief 连接终态、进程失败清理及空闲存储的回归验证。
  */
-#include <Prism/Application/Admin/Web/Loader.hpp>
-#include <Prism/Application/Admin/Web/Response.hpp>
 #include <Prism/Application/Assembly/Network.hpp>
 #include <Prism/Application/Commands/Query/Admin.hpp>
 #include <Prism/Application/Startup/State.hpp>
@@ -502,49 +500,6 @@ namespace
                 });
             Releaser.join();
         }
-    }
-
-    TEST(RecoveryPropertyTest, WebServesOnlyTheValidatedBytesAfterStartup)
-    {
-        namespace Web = Prism::Operations::Web;
-        namespace Fs = std::filesystem;
-        const auto Stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        const auto Root = Fs::current_path() / ("PrismWebCheck-" + std::to_string(Stamp));
-        ASSERT_TRUE(Fs::create_directory(Root));
-        struct OwnedCatalog final
-        {
-            const Fs::path& Directory;
-
-            ~OwnedCatalog()
-            {
-                std::error_code Ignored;
-                Fs::remove(Directory / "index.html", Ignored);
-                Fs::remove(Directory / "catalog.json", Ignored);
-                Fs::remove(Directory, Ignored);
-            }
-        } Cleanup{Root};
-        std::ofstream(Root / "index.html", std::ios::binary) << "hello";
-        std::ofstream(Root / "catalog.json")
-            << R"({"version":1,"assets":[{"path":"index.html","content_type":"text/html; charset=utf-8",)"
-            << R"("sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",)"
-            << R"("size":5,"immutable":false}]})";
-        auto Resources = Web::LoadCatalog(Root);
-        ASSERT_TRUE(Resources.has_value());
-        const auto Original = Web::MakeResourceResponse(**Resources, "/workers");
-        ASSERT_TRUE(Original.has_value());
-        EXPECT_TRUE(Original->ends_with("\r\n\r\nhello"));
-        EXPECT_FALSE(Web::MakeResourceResponse(**Resources, "/Operations/Metadata"));
-        EXPECT_FALSE(Web::MakeResourceResponse(**Resources, "/../index.html"));
-        std::ofstream(Root / "index.html", std::ios::binary) << "world";
-        const auto Changed = Web::MakeResourceResponse(**Resources, "/");
-        ASSERT_TRUE(Changed.has_value());
-        EXPECT_TRUE(Changed->starts_with("HTTP/1.1 503"));
-        EXPECT_EQ(Changed->find("world"), std::string::npos);
-        EXPECT_FALSE(Web::LoadCatalog(Root));
-        ASSERT_TRUE(Fs::remove(Root / "index.html"));
-        const auto Missing = Web::MakeResourceResponse(**Resources, "/index.html");
-        ASSERT_TRUE(Missing.has_value());
-        EXPECT_TRUE(Missing->starts_with("HTTP/1.1 503"));
     }
 
     TEST(RecoveryPropertyTest, DelayedMessagesKeepTypedArgumentsAndBoundedRender)

@@ -72,4 +72,29 @@ namespace Prism::Operations::HttpDetail
     [[nodiscard]] auto MakeErrorResponse(int Status, std::string_view Message,
         Prism::RequestId Correlation = {})
         -> std::string;
+
+    /**
+     * @brief 生成附带 WWW-Authenticate 头的 401 未认证响应。
+     * @return 含严格安全头的 401 HTTP 响应文本。
+     */
+    [[nodiscard]] auto MakeUnauthorizedResponse()
+        -> std::string;
+
+    /**
+     * @brief 生成附带 Retry-After 头的 429 限流或锁定响应。
+     * @param RetryAfterSeconds 建议客户端等待的最短秒数。
+     * @return 含严格安全头与 Retry-After 的 429 HTTP 响应文本。
+     */
+    [[nodiscard]] auto MakeRateLimitedResponse(std::uint64_t RetryAfterSeconds)
+        -> std::string;
+
+    /**
+     * @brief 生成附带 Retry-After 头的 503 繁忙响应。
+     * @param Message 同步借用的错误码文本。
+     * @param RetryAfterSeconds 建议客户端等待的最短秒数。
+     * @return 含严格安全头与 Retry-After 的 503 HTTP 响应文本。
+     */
+    [[nodiscard]] auto MakeRetryableErrorResponse(int Status, std::string_view Message,
+        std::uint64_t RetryAfterSeconds)
+        -> std::string;
 } // namespace Prism::Operations::HttpDetail

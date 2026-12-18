@@ -187,8 +187,8 @@ TCP 会话在入站准入结束时报告认证结果。QUIC Registry 在接纳�
 
 | 以前的位置或名字 | 当前入口 |
 | --- | --- |
-| `Runtime/RecognitionAdmit.cpp` | [`Runtime/Session/Recognition/RecognitionAdmit.cpp`](../../Src/Prism/Runtime/Session/Lifecycle/Admission.cpp) |
+| `Runtime/RecognitionAdmit.cpp` | [`Runtime/Session/Lifecycle/Admission.cpp`](../../Src/Prism/Runtime/Session/Lifecycle/Admission.cpp) |
 | `Runtime/DataRelay.cpp` | [`Runtime/Session/DataRelay.cpp`](../../Src/Prism/Runtime/Session/DataRelay.cpp) |
 | `Runtime/CloseRule.cpp` | [`Runtime/Session/Lifecycle/CloseRule.cpp`](../../Src/Prism/Runtime/Session/Lifecycle/CloseRule.cpp) |
-| `Composition/Provider/ProviderInstancePreparation.cpp` | [`Composition/Provider/Instance/Prepare.cpp`](../../Src/Prism/Application/Composition/InstancePrepare.cpp) |
+| `Composition/Provider/ProviderInstancePreparation.cpp` | [`Application/Composition/InstancePrepare.cpp`](../../Src/Prism/Application/Composition/InstancePrepare.cpp) |
 | SOCKS5 旧 `Socks5.hpp` 内联的 `Accept()`、`Connect()` | [`Src/Prism/Protocols/Proxy/Socks5/Socks5.cpp`](../../Src/Prism/Protocols/Proxy/Socks5/Socks5.cpp)。[`ConnHs`](../../Include/Prism/Protocols/Proxy/Socks5/Session/Handshake.hpp) 仍是头文件中的模板实现。 |

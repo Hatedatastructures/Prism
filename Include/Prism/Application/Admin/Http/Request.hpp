@@ -40,5 +40,7 @@ namespace Prism::Operations
         bool ContentLengthSeen{false};
         /** @brief 由调用方指定的幂等键，随本次请求缓冲失效。 */
         std::string_view IdempotencyKey{};
+        /** @brief 由调用方指定的进程启动代次标识，用于防跨重启重放。 */
+        std::string_view Incarnation{};
     };
 } // namespace Prism::Operations

@@ -65,7 +65,7 @@ namespace Prism::Operations::HttpDetail
             -> bool;
 
         /**
-         * @brief 写入带引号的精确十进制数，避免浏览器浮点精度损失。
+         * @brief 写入带引号的精确十进制数，避免 JSON 浮点精度损失。
          * @param Value 待写入的 64 位无符号数。
          * @return 本次写入完成为 true；转换失败或超出预算为 false，可能留下部分片段。
          */

@@ -43,7 +43,7 @@ Test/Prism/, Test/Prism/Benchmark/, Test/Performance/, Test/Property/, Test/Test
 
 ## 验证
 
-用 `node Scripts/CheckStyle.mjs --scope <测试目录>` 检查修改的测试目录。构建对应目标后，先用 `ctest --test-dir build -N -R '<筛选式>'` 核对命中范围，再按[构建与测试](../../../Docs/Testing.md)的命令运行。按[验证与证据](../../../Docs/Standards/Execute.md#验证与证据)分别记录聚焦、全量、互操作、压力和性能结果。
+用 `node Scripts/Quality/SyntaxStyle.mjs --scope <测试目录>` 检查修改的测试目录。构建对应目标后，先用 `ctest --test-dir build -N -R '<筛选式>'` 核对命中范围，再按[构建与测试](../../../Docs/Testing.md)的命令运行。按[验证与证据](../../../Docs/Standards/Execute.md#验证与证据)分别记录聚焦、全量、互操作、压力和性能结果。
 
 ## 相关 Skill
 

@@ -357,15 +357,27 @@ struct glz::meta<Prism::Application::Configuration::StatisticsConfiguration>
     static constexpr auto value = glz::object("Enabled", &T::Enabled, "Interval", &T::Interval);
 };
 
-/** @brief 映射管理服务的入口、期限和 Web 目录配置。 */
+/** @brief 映射管理员认证密码源、会话期限与防攻击策略字段。 */
+template <>
+struct glz::meta<Prism::Application::Configuration::AdminAuthConfig>
+{
+    using T = Prism::Application::Configuration::AdminAuthConfig;
+    /** @brief 管理员密码哈希、秘密引用、会话期限和防暴破限额字段映射。 */
+    static constexpr auto value = glz::object("PasswordHash", &T::PasswordHash, "PasswordSecretRef",
+        &T::PasswordSecretRef, "SessionIdleSeconds", &T::SessionIdleSeconds, "SessionMaxSeconds",
+        &T::SessionMaxSeconds, "MaxActiveSessions", &T::MaxActiveSessions, "MaxAuthFailures",
+        &T::MaxAuthFailures, "AuthBanSeconds", &T::AuthBanSeconds, "GlobalLockThreshold",
+        &T::GlobalLockThreshold, "GlobalLockSeconds", &T::GlobalLockSeconds);
+};
+
+/** @brief 映射管理服务的入口、期限和管理员认证配置。 */
 template <>
 struct glz::meta<Prism::Application::Configuration::OperationsConfiguration>
 {
     using T = Prism::Application::Configuration::OperationsConfiguration;
-    /** @brief 管理服务的开关、地址、超时和 Web 目录字段映射。 */
+    /** @brief 管理服务的开关、地址、超时、并发上限和管理员认证字段映射。 */
     static constexpr auto value = glz::object("Enabled", &T::Enabled, "Endpoint", &T::Endpoint, "Timeout",
-        &T::Timeout, "MaxConnections", &T::MaxConnections, "ExposeBootstrapToken",
-        &T::ExposeBootstrapToken, "WebDirectory", &T::WebDirectory);
+        &T::Timeout, "MaxConnections", &T::MaxConnections, "Auth", &T::Auth);
 };
 
 /** @brief 映射存储目录和历史数据容量上限。 */

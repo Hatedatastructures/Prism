@@ -631,6 +631,8 @@ namespace Prism::Operations::HttpDetail
             return "Accepted";
         case 400:
             return "Bad Request";
+        case 401:
+            return "Unauthorized";
         case 403:
             return "Forbidden";
         case 404:
@@ -639,10 +641,12 @@ namespace Prism::Operations::HttpDetail
             return "Conflict";
         case 405:
             return "Method Not Allowed";
-        case 504:
-            return "Gateway Timeout";
         case 413:
             return "Payload Too Large";
+        case 429:
+            return "Too Many Requests";
+        case 504:
+            return "Gateway Timeout";
         case 500:
             return "Internal Server Error";
         case 501:
@@ -654,17 +658,39 @@ namespace Prism::Operations::HttpDetail
         }
     }
 
+    namespace
+    {
+        [[nodiscard]] auto BuildHttpResponse(const int Status, std::string_view ExtraHeaders,
+            std::string Body)
+            -> std::string
+        {
+            std::string Result;
+            Result.reserve(320U + ExtraHeaders.size() + Body.size());
+            Result.append("HTTP/1.1 ").append(std::to_string(Status)).push_back(' ');
+            Result.append(HttpReason(Status));
+            Result.append("\r\nContent-Type: application/json");
+            Result.append("\r\nConnection: close");
+            Result.append("\r\nCache-Control: no-store");
+            Result.append("\r\nPragma: no-cache");
+            Result.append("\r\nX-Content-Type-Options: nosniff");
+            Result.append("\r\nX-Frame-Options: DENY");
+            Result.append("\r\nReferrer-Policy: no-referrer");
+            Result.append("\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'");
+            if (!ExtraHeaders.empty())
+            {
+                Result.append("\r\n").append(ExtraHeaders);
+            }
+            Result.append("\r\nContent-Length: ");
+            Result.append(std::to_string(Body.size())).append("\r\n\r\n");
+            Result.append(std::move(Body));
+            return Result;
+        }
+    } // namespace
+
     [[nodiscard]] auto MakeResponse(const int Status, std::string Body)
         -> std::string
     {
-        std::string Result;
-        Result.reserve(96U + Body.size());
-        Result.append("HTTP/1.1 ").append(std::to_string(Status)).push_back(' ');
-        Result.append(HttpReason(Status));
-        Result.append("\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
-        Result.append(std::to_string(Body.size())).append("\r\n\r\n");
-        Result.append(std::move(Body));
-        return Result;
+        return BuildHttpResponse(Status, {}, std::move(Body));
     }
 
     [[nodiscard]] auto MakeErrorBody(const std::string_view Message, const Prism::RequestId Correlation)
@@ -690,5 +716,35 @@ namespace Prism::Operations::HttpDetail
             return MakeResponse(Status, "{\"error\":\"internal\"}");
         }
         return MakeResponse(Status, std::move(*Body));
+    }
+
+    [[nodiscard]] auto MakeUnauthorizedResponse()
+        -> std::string
+    {
+        return BuildHttpResponse(401, "WWW-Authenticate: Bearer realm=\"PrismOperations\"",
+            "{\"error\":\"unauthorized\"}");
+    }
+
+    [[nodiscard]] auto MakeRateLimitedResponse(const std::uint64_t RetryAfterSeconds)
+        -> std::string
+    {
+        const std::uint64_t Clamped = std::max<std::uint64_t>(1ULL, RetryAfterSeconds);
+        const std::string Header = "Retry-After: " + std::to_string(Clamped);
+        const std::string Body = "{\"error\":\"rate_limited\",\"retry_after\":" + std::to_string(Clamped) + "}";
+        return BuildHttpResponse(429, Header, Body);
+    }
+
+    [[nodiscard]] auto MakeRetryableErrorResponse(const int Status, const std::string_view Message,
+        const std::uint64_t RetryAfterSeconds)
+        -> std::string
+    {
+        const std::uint64_t Clamped = std::max<std::uint64_t>(1ULL, RetryAfterSeconds);
+        const std::string Header = "Retry-After: " + std::to_string(Clamped);
+        auto Body = MakeErrorBody(Message, {});
+        if (!Body)
+        {
+            return BuildHttpResponse(Status, Header, "{\"error\":\"service_unavailable\"}");
+        }
+        return BuildHttpResponse(Status, Header, std::move(*Body));
     }
 } // namespace Prism::Operations::HttpDetail

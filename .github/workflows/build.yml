@@ -27,10 +27,10 @@ jobs:
           fetch-depth: 0
 
       - name: G7 Header Registration
-        run: pwsh Scripts/CheckHeads.ps1
+        run: node Scripts/Architecture/HeaderOwnership.mjs
 
       - name: Prism Source Contracts
-        run: pwsh Scripts/CheckCtr.ps1
+        run: node Scripts/Architecture/SourceContracts.mjs
 
       - name: Install C++ syntax parser
         run: npm install --ignore-scripts --no-save --no-package-lock --prefix "$RUNNER_TEMP/prism-style" @colbymchenry/codegraph@1.5.0
@@ -40,23 +40,23 @@ jobs:
         env:
           PRISM_DOXYGEN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: >-
-          node Scripts/CheckDoxy.mjs --base "$PRISM_DOXYGEN_BASE"
+          node Scripts/Quality/DoxygenDetails.mjs --base "$PRISM_DOXYGEN_BASE"
           --parser-lib "$RUNNER_TEMP/prism-style/node_modules/@colbymchenry/codegraph-linux-x64/lib"
 
       - name: Prism Source and Documentation Gates
         run: |
-          node Scripts/CheckRules.mjs
-          node Scripts/CheckEdges.mjs
-          node --test Scripts/Tests/ReachTest.mjs
-          node Scripts/CheckReach.mjs
-          node Scripts/CheckDocs.mjs --include-docs
-          node Scripts/CheckCites.mjs --include-docs
-          node Scripts/CheckHooks.mjs
-          pwsh Scripts/Skills.ps1
-          bash Scripts/AuditAsync.sh
+          node Scripts/Quality/CodeConventions.mjs
+          node Scripts/Architecture/TargetBoundaries.mjs
+          node --test Scripts/Architecture/Tests/VerifyReachability.mjs
+          node Scripts/Architecture/Reachability.mjs
+          node Scripts/Docs/PathLinks.mjs --include-docs
+          node Scripts/Docs/LineCitations.mjs --include-docs
+          node Scripts/Docs/SkillAnchors.mjs
+          node Scripts/Docs/AgentSkills.mjs
+          node Scripts/Quality/CoroutineAudit.mjs
 
       - name: Workflow Syntax Check
-        run: pwsh Scripts/Workflow.ps1
+        run: node Scripts/Ci/WorkflowGate.mjs
 
   build-windows:
     needs: gate
@@ -84,12 +84,12 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build/_deps
-          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/PatchNg*.cmake') }}
+          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/Deps/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-cmake-deps-
 
       - name: G7 Header Registration Check
-        run: pwsh Scripts/CheckHeads.ps1
+        run: node Scripts/Architecture/HeaderOwnership.mjs
 
       - name: Configure
         shell: pwsh
@@ -172,12 +172,12 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build/_deps
-          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/PatchNg*.cmake') }}
+          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/Deps/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-cmake-deps-
 
       - name: G7 Header Registration Check
-        run: pwsh Scripts/CheckHeads.ps1
+        run: node Scripts/Architecture/HeaderOwnership.mjs
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 -DPRISM_ENABLE_BENCHMARK=OFF

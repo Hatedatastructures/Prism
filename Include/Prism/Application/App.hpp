@@ -97,8 +97,6 @@ namespace Prism::Application
          * @note 引用文本仅在回调期间借用；空结果、空字符串或异常视为未解析。
          */
         std::function<std::optional<std::string>(std::string_view)> SecretResolver{};
-        /** @brief 配置未覆盖时使用的管理资源目录；空值不提供静态页面。 */
-        std::filesystem::path OperationsWebDirectory;
     };
 
     /**

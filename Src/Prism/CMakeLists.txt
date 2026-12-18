@@ -67,7 +67,6 @@ add_custom_command(TARGET Prism POST_BUILD
     VERBATIM)
 
 include(CMake/PrismLinks.cmake)
-include(CMake/PrismWeb.cmake)
 
 CollectPrismDirectoryTargets("${CMAKE_CURRENT_SOURCE_DIR}" _PrismProductionTargets)
 foreach(_PrismTarget IN LISTS _PrismProductionTargets)

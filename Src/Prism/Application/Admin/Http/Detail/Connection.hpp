@@ -48,9 +48,8 @@ namespace Prism::Operations
               OperationsRouter(std::move(OptionsValue.OperationsRouter)),
               ReadDeadline(OptionsValue.ReadDeadline), DrainTimeout(OptionsValue.DrainTimeout),
               Bootstrap(std::move(OptionsValue.Bootstrap)),
-              WebResources(std::move(OptionsValue.WebResources)),
+              Sessions(std::move(OptionsValue.Sessions)),
               MaxConnections(OptionsValue.MaxConnections),
-              ExposeBootstrapToken(OptionsValue.ExposeBootstrapToken),
               Ingress(std::move(OptionsValue.Ingress)),
               Acceptor(StateStrand), DrainTimer(StateStrand)
         {
@@ -72,12 +71,10 @@ namespace Prism::Operations
         std::chrono::milliseconds DrainTimeout;
         /** @brief 可共享的只读引导身份。 */
         std::shared_ptr<const BootstrapIdentity> Bootstrap;
-        /** @brief 可选的共享只读 Web 资源目录。 */
-        std::shared_ptr<const Web::Catalog> WebResources;
+        /** @brief 共享的管理员会话存储与认证守卫。 */
+        std::shared_ptr<SessionStore> Sessions;
         /** @brief 同时允许的最大活动 HTTP 连接数；0 表示不限。 */
         std::size_t MaxConnections{32};
-        /** @brief 是否允许读取 /Operations/Bootstrap 中的命令凭据。 */
-        bool ExposeBootstrapToken{false};
         /** @brief 可选的按源 IP 限流与认证失败封禁守卫。 */
         std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
         /** @brief 所有连接共享的请求预算。 */

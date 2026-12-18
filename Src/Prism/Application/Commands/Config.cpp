@@ -68,11 +68,15 @@ namespace Prism::Application::OperationsConfiguration
         for (auto& Account : Candidate.Accounts)
         {
             if (!Account.SecretRef.empty())
+            {
                 continue;
+            }
             for (const auto& Existing : Current.Accounts)
             {
                 if (Existing.Id != Account.Id)
+                {
                     continue;
+                }
                 Account.Credential = Existing.Credential;
                 Account.Credentials = Existing.Credentials;
                 break;
@@ -81,14 +85,24 @@ namespace Prism::Application::OperationsConfiguration
         for (auto& Protocol : Candidate.Protocols)
         {
             if (!Protocol.Quic || !Protocol.Quic->Uuid.empty())
+            {
                 continue;
+            }
             for (const auto& Existing : Current.Protocols)
             {
                 if (Existing.Id != Protocol.Id || !Existing.Quic)
+                {
                     continue;
+                }
                 Protocol.Quic->Uuid = Existing.Quic->Uuid;
                 break;
             }
+        }
+        const bool PreserveAdminHash = Candidate.Operations.Auth.PasswordHash.empty() &&
+            Candidate.Operations.Auth.PasswordSecretRef.empty();
+        if (PreserveAdminHash)
+        {
+            Candidate.Operations.Auth.PasswordHash = Current.Operations.Auth.PasswordHash;
         }
     }
 
@@ -131,7 +145,22 @@ namespace Prism::Application::OperationsConfiguration
         Result.Logging = Source.Logging;
         Result.Trace = Source.Trace;
         Result.Statistics = Source.Statistics;
-        Result.Operations = Source.Operations;
+        Result.Operations = OperationsReference{
+            .Enabled = Source.Operations.Enabled,
+            .Endpoint = Source.Operations.Endpoint,
+            .Timeout = Source.Operations.Timeout,
+            .MaxConnections = Source.Operations.MaxConnections,
+            .Auth = AdminAuthReference{
+                .PasswordSecretRef = Source.Operations.Auth.PasswordSecretRef,
+                .SessionIdleSeconds = Source.Operations.Auth.SessionIdleSeconds,
+                .SessionMaxSeconds = Source.Operations.Auth.SessionMaxSeconds,
+                .MaxActiveSessions = Source.Operations.Auth.MaxActiveSessions,
+                .MaxAuthFailures = Source.Operations.Auth.MaxAuthFailures,
+                .AuthBanSeconds = Source.Operations.Auth.AuthBanSeconds,
+                .GlobalLockThreshold = Source.Operations.Auth.GlobalLockThreshold,
+                .GlobalLockSeconds = Source.Operations.Auth.GlobalLockSeconds,
+            },
+        };
         Result.Storage = Source.Storage;
         Result.HotReload = Source.HotReload;
         Result.Shutdown = Source.Shutdown;

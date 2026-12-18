@@ -1,6 +1,6 @@
 # 配置
 
-可直接从[`Examples/Socks5.json`](Examples/Socks5.json)开始。它是一份完整的本机 SOCKS5 TCP 示例：监听 `127.0.0.1:1080`，用户名为 `local`，演示密码为 `change-me`，UDP、QUIC、Operations 和 Web 控制台均关闭。演示密码只允许用于回环 listener；部署前应换成 `SecretRef` 并检查监听地址。
+可直接从[`Examples/Socks5.json`](Examples/Socks5.json)开始。它是一份完整的本机 SOCKS5 TCP 示例：监听 `127.0.0.1:1080`，用户名为 `local`，演示密码为 `change-me`，UDP、QUIC 和 Operations 管理 API 均关闭。演示密码只允许用于回环 listener；部署前应换成 `SecretRef` 并检查监听地址。
 
 ## 先看懂配置的几块内容
 
@@ -33,10 +33,10 @@
 | `Routes` | 预留的路由配置区域。 | 当前必须保持空数组；非空数组会被启动校验拒绝。 |
 | `Dns` | 配置上游域名解析服务器。 | `AllowPrivateOutbound: false` 时会自动为 DNS 注入私有、回环与云元数据黑名单网段。 |
 | `Logging`、`Trace`、`Statistics` | 控制日志、请求关联信息和统计采样。 | 相对日志目录按进程的工作目录解析，不一定相对配置文件目录。 |
-| `Operations` | 可选 HTTP 管理 API 和 Web 资源目录。 | 默认关闭（`Prism.json` 中 `Enabled: false` 且 `ExposeBootstrapToken: false`），并受 `MaxConnections` 与认证失败封禁限制；启用前先确认 endpoint 的网络可达范围。 |
+| `Operations` | 可选的纯回环 HTTP 管理 API 及其认证与防爆破参数。 | 默认关闭（`Prism.json` 中 `Enabled: false`）。仅允许回环地址（`127.0.0.1`、`localhost`、`::1`）；启用时必须在 `Auth.PasswordHash`（RFC 7914 `scrypt`）与 `Auth.PasswordSecretRef`（`PRISM_SECRET_<REF>`）之间二选一，严禁明文密码，否则启动按 Fail-Closed 失败。 |
 | `HotReload`、`Shutdown`、`Storage` | 控制配置发布确认、停机期限和持久化数据目录。 | 修改磁盘上的 JSON 不会自动让运行中的进程重新读取；可热重载范围仍受配置类型限制。 |
 
-运行时的每 IP 并发、速率、突发及认证失败封禁参数在启动时装配。修改这些参数，或修改管理面的超时、并发上限和 Bootstrap 令牌开关时，重载会返回 `RestartRequired`。`Runtime.AllowPrivateOutbound` 和 `NativeTls.MinVersion` 随候选代次装配。
+运行时的每 IP 并发、速率、突发及认证失败封禁参数在启动时装配。修改这些参数，或修改任何 `Operations.*` 与 `Operations.Auth.*` 字段时，重载会返回 `RestartRequired`，必须重启进程才会生效。`Runtime.AllowPrivateOutbound` 和 `NativeTls.MinVersion` 随候选代次装配。
 
 `BytePool` 的租约在使用结束后立即归还，可由后续请求复用。应用每 5 秒检查一次，持续空闲约 5–10 秒的整段存储可逐批释放；每次最多释放 32 段、通常不超过 2 MiB，单段本身大于 2 MiB 时则一次释放该段。仍有租约的分段会保留，其他空闲分段仍可回收；之后有新请求时再按配置增长。池容量指标不包含 worker 的 PMR 缓存、其他库分配和操作系统内存，因此池容量下降不保证进程工作集同步等额下降。
 
@@ -48,7 +48,7 @@ JSON 中 `true`/`false` 是开关，端口和超时是数字，字符串要用�
 
 **按协议隔离 TCP 入口**：可以在 `Listeners.Tcp` 中为不同协议配置不同端口，并在每个入口的 `Recognition` 中设置 `Mode: "Configured"` 与对应的 `ConfiguredCandidate`。`ConfiguredCandidate: -1` 仅在该配置只有一个候选时自动选择；候选不唯一时应明确指定 ID。多个 TCP listener 共用同一会话注册表与连接总上限，且 `Timeout` 必须一致。启动就绪行中的 `tcp_ports` 会列出所有 TCP 端口。
 
-原配置中的顶层 `Recognition` 应移入对应的 `Listeners.Tcp[]` 项。管理台从进程读回的配置也使用 listener 所属的字段。修改 `Storage.Directory` 或 `Storage.HistoryMaxBytes` 后，需要重启 Prism 才会重新打开持久化账本。
+原配置中的顶层 `Recognition` 应移入对应的 `Listeners.Tcp[]` 项。管理 API 从进程读回的配置也使用 listener 所属的字段。修改 `Storage.Directory` 或 `Storage.HistoryMaxBytes` 后，需要重启 Prism 才会重新打开持久化账本。
 
 **修改 SOCKS5 登录信息**：把账户对象的 `Id` 改为要使用的用户名；本机演示时也可以把 `Credential` 改成自己的临时密码。随后 curl 的 `--proxy-user` 必须使用同一组用户名和密码。不要把这种直接写入 JSON 的方式用于生产凭据。
 
@@ -59,18 +59,6 @@ JSON 中 `true`/`false` 是开关，端口和超时是数字，字符串要用�
 `Runtime.BytePool` 以 64 KiB 为块，启动时只建立管理信息。首个租约触发 `InitialBytes`，容量不足时按 `GrowthBytes` 增长，`LimitBytes` 约束字节池。进程还需要网络、统计、TLS 和代码映像等内存。短连接负载可从 256 KiB 初始段、512 KiB 增长段开始测量。较小分段能更早释放空闲空间，持续大流量下要同时核对分配频率和吞吐。
 
 应用对多个 `Dns.Servers` 并发查询，采用首个通过报文校验且含地址的响应，取消并等待其余查询退出。仍按 `AllowPrivateOutbound` 过滤解析结果。指定单个上游时直接查询该服务器，未指定时使用系统解析。
-
-## 临时导入 Mihomo 订阅
-
-在受信任的私网内，可以用 [ClientImport.mjs](../../Scripts/ClientImport.mjs) 把仓库根目录的 `Client.yaml` 提供给同网段设备。脚本使用本机 Node.js 24 和随 npm 安装的二维码模块，要求配置中的数字节点指向同一个本机私网 IPv4 地址。请先核对配置、网卡和端口，确保配置仅包含要交给该设备的客户端凭据。
-
-```powershell
-node Scripts/ClientImport.mjs
-```
-
-在交互终端输入 `Y` 确认后，命令行会显示供客户端导入订阅的二维码。分享只允许同一子网、同一 /24 内的设备读取，15 分钟到期或完成首次下载即关闭。链接经局域网 HTTP 传输，配置包含凭据，二维码和订阅文件均须保密。订阅到期后已导入的配置仍在客户端，下一次更新需要重新生成并扫码。
-
-需要提前备好图片时，先用 `node Scripts/ClientImport.mjs --prepare build/Prism-Mihomo.png` 离线生成一个尚不存在的文件，保留旁边的 `.pending` 校验文件。这一步不会打开端口。扫码前双击 [ClientImport.cmd](../../Scripts/ClientImport.cmd)，或在交互终端运行 `node Scripts/ClientImport.mjs --activate build/Prism-Mihomo.png`。确认后等窗口显示「分享已开启」再扫。使用过的图片不能再次开启分享。
 
 ## 生产凭据
 
@@ -116,6 +104,8 @@ export PRISM_SECRET_OPERATOR='<从安全存储注入的值>'
 
 启动时若报错 `SecretRef cannot be resolved`，先检查配置里 `SecretRef` 的拼写，再检查环境变量名是否按上述规则转换，以及该变量是否真的传给了 Prism 进程。检查时只确认变量“存在”，不要打印它的内容。
 
+管理 API 的 `Operations.Auth` 同样严禁在 JSON 中存放明文密码：启用 `Operations.Enabled: true` 时，必须在 `Auth.PasswordHash`（通过 `Prism --hash-admin-password` 生成的 `scrypt$<N>$<r>$<p>$<salt_hex>$<hash_hex>`）与 `Auth.PasswordSecretRef`（环境变量 `PRISM_SECRET_<REF>`，最少 12 字符、拒绝内置示例弱口令且不允许内联 `Secrets` map）之间二选一。`GET /Operations/Configuration` 仅返回省略 `Auth.PasswordHash` 的公开脱敏视图（保留 `PasswordSecretRef` 及非敏感会话 TTL、限流与锁定参数，以保持与 `POST /Operations/Reload` 严格配置解析的往返兼容），绝不输出哈希值。详情见[管理 API](Operations.md)。
+
 ## 限制和路径
 
 - 非空 `Routes` 暂不支持。启动错误若指向 `Routes`，请改为空数组；不能通过填写 `Match`/`Target` 启用路由。
@@ -123,6 +113,6 @@ export PRISM_SECRET_OPERATOR='<从安全存储注入的值>'
 - QUIC 协议需要配置 QUIC listener、`Protocols[].Quic` 凭据选项和 `UdpEnabled: true` 的协议 binding；当前接入使用 ALPN `h3`。
 - `Protocols[].Quic.HandshakeTimeoutMs` 和 `IdleTimeoutMs` 分别限制握手时间与连接空闲时间，默认 5000 和 30000 毫秒，均须大于零。空闲期限会与客户端的 QUIC 传输参数协商；长期不发送数据的连接可能到期关闭，可按需要调整并配置客户端保活。热重载后的新值用于新建连接，已建立的连接沿用原有期限。
 - 证书和密钥路径应指向部署主机上的实际文件，并确保 Prism 进程可读。
-- `Operations.WebDirectory` 为相对路径时，按配置文件目录解析；未构建或未配置 Web 资源不影响独立管理 API。
+- `Operations.Endpoint` 强制仅允许回环地址（`127.0.0.1`、`localhost`、`::1`），且所有 `Operations.*` 和 `Operations.Auth.*` 字段均需重启进程生效。
 
 本页描述当前配置结构，不代表配置中列出的所有功能组合都已通过第三方客户端互操作。需要核对当前 Mihomo 测试模板时，见[协议支持说明](Protocols.md)和[构建与测试](../Testing.md)。

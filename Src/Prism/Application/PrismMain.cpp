@@ -4,7 +4,10 @@
  */
 
 #include <Prism/Application/App.hpp>
+#include <Prism/Infra/Crypto/PasswordHash.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+
+#include <openssl/mem.h>
 
 #include <array>
 #include <cctype>
@@ -27,9 +30,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif defined(__APPLE__)
+#else
+#include <termios.h>
+#include <unistd.h>
+#if defined(__APPLE__)
 // GCC 14 无法解析 macOS SDK 中 dyld.h 间接引入的 Mach 断言。
 extern "C" int _NSGetExecutablePath(char* Buffer, std::uint32_t* BufferSize);
+#endif
 #endif
 
 namespace Prism::Application::Main
@@ -156,6 +163,143 @@ namespace
 #endif
     }
 
+    /** @brief 作用域内关闭交互式终端的输入回显并在退出时恢复原模式。 */
+    class ScopedTerminalNoEcho final
+    {
+    public:
+        /** @brief 检测标准输入是否为交互终端并尝试关闭回显。 */
+        ScopedTerminalNoEcho() noexcept
+        {
+#if defined(_WIN32)
+            Handle_ = GetStdHandle(STD_INPUT_HANDLE);
+            const bool ValidHandle = Handle_ != nullptr && Handle_ != INVALID_HANDLE_VALUE;
+            if (ValidHandle && GetConsoleMode(Handle_, &SavedMode_) != 0)
+            {
+                Interactive_ = true;
+                const DWORD MaskedMode = SavedMode_ & ~static_cast<DWORD>(ENABLE_ECHO_INPUT);
+                EchoDisabled_ = SetConsoleMode(Handle_, MaskedMode) != 0;
+            }
+#else
+            if (isatty(STDIN_FILENO) == 1)
+            {
+                Interactive_ = true;
+                if (tcgetattr(STDIN_FILENO, &SavedTermios_) == 0)
+                {
+                    termios Updated = SavedTermios_;
+                    Updated.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+                    EchoDisabled_ = tcsetattr(STDIN_FILENO, TCSANOW, &Updated) == 0;
+                }
+            }
+#endif
+        }
+
+        /** @brief 退出作用域时恢复先前修改的终端回显模式。 */
+        ~ScopedTerminalNoEcho() noexcept
+        {
+            if (!EchoDisabled_)
+            {
+                return;
+            }
+#if defined(_WIN32)
+            (void)SetConsoleMode(Handle_, SavedMode_);
+#else
+            (void)tcsetattr(STDIN_FILENO, TCSANOW, &SavedTermios_);
+#endif
+        }
+
+        ScopedTerminalNoEcho(const ScopedTerminalNoEcho&) = delete;
+        auto operator=(const ScopedTerminalNoEcho&)
+            -> ScopedTerminalNoEcho& = delete;
+
+        /** @brief 查询当前标准输入是否连接到交互式终端。 */
+        [[nodiscard]] auto IsInteractive() const noexcept
+            -> bool
+        {
+            return Interactive_;
+        }
+
+    private:
+#if defined(_WIN32)
+        HANDLE Handle_{INVALID_HANDLE_VALUE};
+        DWORD SavedMode_{0};
+#else
+        termios SavedTermios_{};
+#endif
+        bool Interactive_{false};
+        bool EchoDisabled_{false};
+    };
+
+    /** @brief 作用域结束时以恒定时间擦除明文密码字符串。 */
+    struct ScopedPasswordWiper final
+    {
+        /** @brief 绑定待擦除的明文密码字符串引用。 */
+        explicit ScopedPasswordWiper(std::string& TargetValue) noexcept
+            : Target(TargetValue)
+        {
+        }
+
+        /** @brief 离开作用域时安全清零密码内容。 */
+        ~ScopedPasswordWiper() noexcept
+        {
+            if (!Target.empty())
+            {
+                OPENSSL_cleanse(Target.data(), Target.size());
+                Target.clear();
+            }
+        }
+
+        ScopedPasswordWiper(const ScopedPasswordWiper&) = delete;
+        auto operator=(const ScopedPasswordWiper&)
+            -> ScopedPasswordWiper& = delete;
+
+        /** @brief 待擦除的密码字符串引用。 */
+        std::string& Target;
+    };
+
+    /** @brief 从环境变量 PRISM_ADMIN_PASSWORD 或标准输入读取密码并输出规范 scrypt 哈希。 */
+    [[nodiscard]] auto RunHashAdminPassword()
+        -> int
+    {
+        std::string Password;
+        ScopedPasswordWiper Wiper{Password};
+        const auto* EnvPassword = std::getenv("PRISM_ADMIN_PASSWORD");
+        const bool HasEnvPassword = EnvPassword != nullptr && *EnvPassword != '\0';
+        if (HasEnvPassword)
+        {
+            Password.assign(EnvPassword);
+        }
+        else
+        {
+            ScopedTerminalNoEcho NoEcho;
+            if (NoEcho.IsInteractive())
+            {
+                std::cerr << "请输入管理员密码（12..1024 位强密码，输入不回显）：" << std::flush;
+            }
+            const bool ReadOk = static_cast<bool>(std::getline(std::cin, Password));
+            if (NoEcho.IsInteractive())
+            {
+                std::cerr << '\n';
+            }
+            if (!ReadOk)
+            {
+                std::cerr << "未读取到管理员密码。请通过标准输入或 PRISM_ADMIN_PASSWORD 环境变量提供。\n";
+                return EXIT_FAILURE;
+            }
+        }
+        if (!Password.empty() && Password.back() == '\r')
+        {
+            Password.pop_back();
+        }
+        const auto Hashed = Prism::Crypto::HashPassword(Password);
+        if (!Hashed)
+        {
+            std::cerr << "管理员密码不符合安全要求（须为 12..1024 字节非弱口令且不含控制字符）。\n";
+            return EXIT_FAILURE;
+        }
+        std::cout << *Hashed << '\n';
+        return EXIT_SUCCESS;
+    }
+
 } // namespace
 
 auto main(int Argc, char* Argv[])
@@ -167,6 +311,10 @@ auto main(int Argc, char* Argv[])
 #endif
     try
     {
+        if (Argc == 2 && std::string_view(Argv[1]) == "--hash-admin-password")
+        {
+            return RunHashAdminPassword();
+        }
         const auto Executable = Prism::Application::Main::ExecutablePath();
         if (!Executable)
         {
@@ -186,7 +334,6 @@ auto main(int Argc, char* Argv[])
         Prism::Application::Options Options;
         Options.ConfigurationPath = std::move(ConfigurationPath);
         Options.SecretResolver = ResolvePrismSecret;
-        Options.OperationsWebDirectory = Executable->parent_path().parent_path() / "Web";
         Prism::Application::App App(std::move(Options));
         return App.Run();
     }

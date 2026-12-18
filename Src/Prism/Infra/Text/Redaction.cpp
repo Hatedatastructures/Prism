@@ -72,23 +72,29 @@ namespace Prism::Text
         case 5U:
             return EqualsInsensitive(Name, "token");
         case 6U:
-            return EqualsInsensitive(Name, "passwd") || EqualsInsensitive(Name, "secret");
+            return EqualsInsensitive(Name, "passwd") || EqualsInsensitive(Name, "secret") ||
+                EqualsInsensitive(Name, "cookie");
         case 7U:
             return EqualsInsensitive(Name, "api_key") || EqualsInsensitive(Name, "api-key");
         case 8U:
             return EqualsInsensitive(Name, "password");
         case 10U:
             return EqualsInsensitive(Name, "credential") || EqualsInsensitive(Name, "secret_key") ||
-                EqualsInsensitive(Name, "secret-key");
+                EqualsInsensitive(Name, "secret-key") || EqualsInsensitive(Name, "csrf_token") ||
+                EqualsInsensitive(Name, "csrf-token");
         case 11U:
             return EqualsInsensitive(Name, "credentials") || EqualsInsensitive(Name, "private_key") ||
                 EqualsInsensitive(Name, "private-key");
         case 12U:
-            return EqualsInsensitive(Name, "access_token") || EqualsInsensitive(Name, "access-token");
+            return EqualsInsensitive(Name, "access_token") || EqualsInsensitive(Name, "access-token") ||
+                EqualsInsensitive(Name, "passwordhash");
         case 13U:
             return EqualsInsensitive(Name, "authorization") || EqualsInsensitive(Name, "refresh_token") ||
                 EqualsInsensitive(Name, "refresh-token") || EqualsInsensitive(Name, "client_secret") ||
-                EqualsInsensitive(Name, "client-secret");
+                EqualsInsensitive(Name, "client-secret") || EqualsInsensitive(Name, "password_hash") ||
+                EqualsInsensitive(Name, "password-hash") || EqualsInsensitive(Name, "session_token") ||
+                EqualsInsensitive(Name, "session-token") || EqualsInsensitive(Name, "command_token") ||
+                EqualsInsensitive(Name, "command-token");
         default:
             return false;
         }

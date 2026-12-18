@@ -69,12 +69,12 @@ namespace Prism::Operations
         std::size_t Limit{20U};
     };
 
-    /** @brief 仅含公开配置身份或运行编号的导航结果。 */
+    /** @brief 仅含公开配置身份或运行编号的目录检索结果。 */
     struct SearchHit final
     {
-        /** @brief 客户端允许跳转的资源种类。 */
+        /** @brief 命中条目的公开资源种类。 */
         std::string Kind;
-        /** @brief 目标页面使用的资源标识。 */
+        /** @brief 命中条目的公开资源标识。 */
         std::string Id;
         /** @brief 资源显示名称。 */
         std::string Label;

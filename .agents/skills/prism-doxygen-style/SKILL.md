@@ -109,11 +109,11 @@ auto WriteBorrowed(std::span<const std::byte> Input, Completion Handler)
 ## 验证
 
 1. 对着本次差异逐个重读声明和注释。核对标签与参数名、返回分支、借用期限，以及每个成员和枚举值的独立说明。出现 `@see` 或 `@ref` 时确认目标存在。
-2. 从仓库根运行 `node Scripts/CheckDoxy.mjs`。脚本检查相对 `HEAD` 新增或变化的源码 `@details`，对照提交不同时用 `--base` 指定。用输出中的文件和行号区分本次改动和工作区里的其他改动。只读试写或检查 Git 差异以外的注释时，直接计算目标注释的字数。覆盖范围和事实仍由上一项确认。
+2. 从仓库根运行 `node Scripts/Quality/DoxygenDetails.mjs`。脚本检查相对 `HEAD` 新增或变化的源码 `@details`，对照提交不同时用 `--base` 指定。用输出中的文件和行号区分本次改动和工作区里的其他改动。只读试写或检查 Git 差异以外的注释时，直接计算目标注释的字数。覆盖范围和事实仍由上一项确认。
 3. 交付时说清更新了哪些声明、实际验证结果，以及哪些契约存在冲突或缺少证据。
 
 <!-- prism-anchor:doxygen-contract-references
 type=path-set
 -->
-Docs/Standards/Coding.md, Docs/Standards/Ownership.md, Scripts/CheckDoxy.mjs, Include/Prism/Network/Transport/Relay/Writer.hpp, Src/Prism/Network/Transport/Relay/Writer.cpp
+Docs/Standards/Coding.md, Docs/Standards/Ownership.md, Scripts/Quality/DoxygenDetails.mjs, Include/Prism/Network/Transport/Relay/Writer.hpp, Src/Prism/Network/Transport/Relay/Writer.cpp
 <!-- /prism-anchor -->

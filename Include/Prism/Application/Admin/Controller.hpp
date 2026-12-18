@@ -8,7 +8,7 @@
 #include <Prism/Application/Admin/Http/Router.hpp>
 #include <Prism/Application/Admin/Http/Server.hpp>
 #include <Prism/Application/Admin/Models.hpp>
-#include <Prism/Application/Admin/Web/Catalog.hpp>
+#include <Prism/Application/Admin/SessionStore.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/IngressGuard.hpp>
 
@@ -59,12 +59,10 @@ namespace Prism::Operations
             std::chrono::milliseconds DrainTimeout{std::chrono::milliseconds{5000}};
             /** @brief 引导身份的共享快照。 */
             std::shared_ptr<const BootstrapIdentity> Bootstrap;
-            /** @brief Web 资源目录的共享快照。 */
-            std::shared_ptr<const Web::Catalog> WebResources;
+            /** @brief 管理员会话与认证存储；未配置时 Start 拒绝启动。 */
+            std::shared_ptr<SessionStore> Sessions;
             /** @brief 同时允许的最大活动 HTTP 连接数；0 表示不限。 */
             std::size_t MaxConnections{32};
-            /** @brief 是否允许未鉴权读取 /Operations/Bootstrap 中的命令凭据。 */
-            bool ExposeBootstrapToken{false};
             /** @brief 可选的按源 IP 限流与认证失败封禁守卫。 */
             std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
         };
