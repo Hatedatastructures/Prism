@@ -13,6 +13,7 @@
 **Prism 是一个代理服务端程序**（不是手机/电脑上的客户端软件）。你可以把它运行在自己的电脑或服务器上，然后用 `curl`、Mihomo / Clash 等客户端连接它。
 
 它的特点很简单：
+
 - **一个端口多种协议**：同一个端口可以同时接待 TCP、UDP、QUIC 等多种代理协议，自动识别、无需为每个协议开一堆端口。
 - **高性能低占用**：基于 C++23 协程、内存池与异步日志，兼顾吞吐量与低延迟。
 - **内置安全边界**：支持每 IP 限流与认证失败封禁、出站私网保护、环境变量密钥注入（`SecretRef`），以及默认关闭、强认证保护的纯回环 HTTP 管理 API。
@@ -41,15 +42,19 @@
 编译 Prism 需要 **C++23 编译器**、**CMake 3.23+**、**NASM**（BoringSSL 汇编依赖）以及**联网环境**（首次配置会自动下载依赖库）。
 
 - **Linux（Ubuntu / Debian 示例）**：
+
   ```bash
   sudo apt-get update
   sudo apt-get install -y build-essential cmake g++-14 nasm git
   ```
+
 - **Windows**：
   推荐使用 [MSYS2](https://www.msys2.org/) 的 **UCRT64** 环境安装工具链：
+
   ```bash
   pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-make mingw-w64-ucrt-x86_64-nasm
   ```
+
   同时安装 [CMake](https://cmake.org/download/)，并将 MSYS2 的 `ucrt64\bin` 与 CMake 的 `bin` 加入系统 `PATH`。
 
 装好后，打开终端运行下面两条命令确认都能正常输出版本号：
@@ -84,6 +89,7 @@ cmake --build build --config Release --target Prism -j
 ```
 
 编译完成后（终端没有 `error:` 报错），你会得到可执行文件：
+
 - **Windows**：`build/src/Prism.exe`
 - **Linux**：`build/src/Prism`
 
@@ -138,6 +144,7 @@ curl --proxy socks5h://127.0.0.1:1080 \
 ```
 
 参数是什么意思？
+
 - `--proxy socks5h://127.0.0.1:1080`：告诉 `curl` 走本机 `1080` 端口的 SOCKS5 代理；字母 `h` 表示连域名解析也交给代理服务端做。
 - `--proxy-user "local:change-me"`：对应示例配置里的用户名 `local` 和密码 `change-me`。
 - `--head`：只获取网页响应头，用来快速测连通性。
@@ -171,6 +178,7 @@ curl --proxy socks5h://127.0.0.1:1080 \
 正确做法是使用 **`SecretRef`（环境变量引用）**：
 
 1. 在配置文件的 `Accounts` 里，清空 `Credential`，填一个自定义引用名（例如 `operator`）：
+
    ```json
    {
      "Id": "alice",
@@ -179,15 +187,18 @@ curl --proxy socks5h://127.0.0.1:1080 \
      "Credential": ""
    }
    ```
+
 2. 启动 Prism 前，在**同一个终端**（或 systemd 服务环境文件）里设置名为 `PRISM_SECRET_<大写引用名>` 的环境变量：
 
    **Windows（PowerShell）：**
+
    ```powershell
    $env:PRISM_SECRET_OPERATOR = "换成你的强密码"
    .\build\src\Prism.exe .\你的配置.json
    ```
 
    **Linux：**
+
    ```bash
    export PRISM_SECRET_OPERATOR='换成你的强密码'
    ./build/src/Prism ./你的配置.json
@@ -204,6 +215,7 @@ curl --proxy socks5h://127.0.0.1:1080 \
 如果你希望通过 HTTP JSON 接口实时查看流量、连接数、工作线程状态，或者在线热重载配置，可以开启可选的 **Operations 管理 API**。
 
 为了最高安全性，Prism 的管理 API 遵守以下铁律：
+
 - **默认关闭**（`Operations.Enabled: false`）。
 - **只允许监听本机回环地址**（`127.0.0.1`、`localhost`、`::1`），绝不能直接暴露给公网。
 - **Fail-Closed（默认拒绝）**：开启后必须配置管理员密码哈希（`PasswordHash`）或环境变量引用（`PasswordSecretRef`），**不能写明文密码**，否则拒绝启动。

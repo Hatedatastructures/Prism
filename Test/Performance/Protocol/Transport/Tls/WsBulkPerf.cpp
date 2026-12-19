@@ -266,8 +266,8 @@ namespace
         WsContexts Contexts{std::make_shared<Net::ssl::context>(Net::ssl::context::tls_client),
             std::make_shared<Net::ssl::context>(Net::ssl::context::tls_server)};
         const auto Repository = std::filesystem::path{PRISM_TEST_REPO_ROOT};
-        const auto Certificate = (Repository / "cert.pem").string();
-        const auto PrivateKey = (Repository / "key.pem").string();
+        const auto Certificate = (Repository / "Docs/Tutorial/Examples/cert.pem").string();
+        const auto PrivateKey = (Repository / "Docs/Tutorial/Examples/key.pem").string();
         Contexts.Server->use_certificate_chain_file(Certificate);
         Contexts.Server->use_private_key_file(PrivateKey, Net::ssl::context::pem);
         Contexts.Client->load_verify_file(Certificate);

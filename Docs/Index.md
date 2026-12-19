@@ -39,4 +39,4 @@
 
 ## 互操作样例的边界
 
-根目录的 `Matrix.json` 和 `Client.yaml` 是互操作对照用测试 fixture，用于复现特定客户端组合，不等同于通用生产配置。测试记录、客户端版本、运行条件和结果必须分别核对，不能从配置可解析推断互操作已通过。
+`Tutorial/Examples/` 下的 [`Matrix.json`](Tutorial/Examples/Matrix.json) 和 [`Client.yaml`](Tutorial/Examples/Client.yaml) 是互操作对照用测试 fixture，用于复现特定客户端组合，不等同于通用生产配置；其中的示例证书和私钥也已一并迁入该目录（[`cert.pem`](Tutorial/Examples/cert.pem)、[`key.pem`](Tutorial/Examples/key.pem)）。测试记录、客户端版本、运行条件和结果必须分别核对，不能从配置可解析推断互操作已通过。

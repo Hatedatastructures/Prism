@@ -411,6 +411,7 @@ TCP Accept
 ```
 
 特例：
+
 - `401` 认证失败固定返回：`{"error":"unauthorized"}`（不带 `correlation`）
 - `429` 限流/封禁固定返回：`{"error":"rate_limited","retry_after":60}`（`retry_after` 为 JSON 数字秒数）
 
@@ -2557,6 +2558,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/AccountUsage?account_ke
 #### 不可热重载字段（触发 `409 restart_required`）
 
 修改以下任意字段将返回 `409`（`status: "restart_required"`），并在 `restart_required_fields` 数组列出具体字段名：
+
 - `Runtime.*`：`WorkerCount`、`MaxConnections`、`MaxConnectionsPerIp`、`MaxAdmissionsPerIpPerSecond`、`IngressBurstPerIp`、`AuthFailureThreshold`、`AuthBanSeconds`、`BytePool.{InitialBytes,GrowthBytes,LimitBytes}`
 - `Listeners.{Tcp,Udp,Quic}`（增删、地址、端口、超时或识别模式变更）
 - `Operations.*` 及全部 `Operations.Auth.*`（9 个认证与防爆破字段）

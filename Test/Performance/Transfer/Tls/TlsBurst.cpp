@@ -175,8 +175,8 @@ namespace
         Net::ssl::context ServerContext(Net::ssl::context::tls_server);
         Net::ssl::context ClientContext(Net::ssl::context::tls_client);
         const auto Root = std::filesystem::path(PRISM_TEST_REPO_ROOT);
-        ServerContext.use_certificate_chain_file((Root / "cert.pem").string());
-        ServerContext.use_private_key_file((Root / "key.pem").string(), Net::ssl::context::pem);
+        ServerContext.use_certificate_chain_file((Root / "Docs/Tutorial/Examples/cert.pem").string());
+        ServerContext.use_private_key_file((Root / "Docs/Tutorial/Examples/key.pem").string(), Net::ssl::context::pem);
         ClientContext.set_verify_mode(Net::ssl::verify_none);
         if (!SSL_CTX_set_min_proto_version(ServerContext.native_handle(), TLS1_3_VERSION) ||
             !SSL_CTX_set_max_proto_version(ServerContext.native_handle(), TLS1_3_VERSION) ||

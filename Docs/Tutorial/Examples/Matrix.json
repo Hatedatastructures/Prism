@@ -42,8 +42,8 @@
   },
   "NativeTls": {
     "Enabled": true,
-    "CertificateFile": "I:/code/Prism/cert.pem",
-    "PrivateKeyFile": "I:/code/Prism/key.pem"
+    "CertificateFile": "cert.pem",
+    "PrivateKeyFile": "key.pem"
   },
   "Builtins": [],
   "Protocols": [
@@ -131,8 +131,8 @@
       },
       "Options": {
         "Type": "NativeTls",
-        "CertificateFile": "I:/code/Prism/cert.pem",
-        "PrivateKeyFile": "I:/code/Prism/key.pem"
+        "CertificateFile": "cert.pem",
+        "PrivateKeyFile": "key.pem"
       }
     },
     {
@@ -150,8 +150,8 @@
       },
       "Options": {
         "Type": "NativeTls",
-        "CertificateFile": "I:/code/Prism/cert.pem",
-        "PrivateKeyFile": "I:/code/Prism/key.pem"
+        "CertificateFile": "cert.pem",
+        "PrivateKeyFile": "key.pem"
       }
     },
     {
@@ -493,6 +493,21 @@
         "AnyTls": "anytls_password",
         "hysteria2": "hysteria2_password",
         "tuic": "tuic_password"
+      }
+    },
+    {
+      "Id": "user-20261218-dc427d",
+      "GroupId": "local-users",
+      "SecretRef": "",
+      "Credential": "EImClaSz6CvOuCvTYVkwocNfZwHFnnMv",
+      "Credentials": {
+        "Http": "EImClaSz6CvOuCvTYVkwocNfZwHFnnMv",
+        "Socks5": "EImClaSz6CvOuCvTYVkwocNfZwHFnnMv",
+        "Vless": "778da510-3387-4cd9-83b2-57fe79ec2cc5",
+        "Trojan": "EImClaSz6CvOuCvTYVkwocNfZwHFnnMv",
+        "Vmess": "5ea26081-046b-4f46-a0b1-f0ca55039932",
+        "Shadowsocks2022": "Q+gzA6ymYeAQGsqhoVA2XA==",
+        "AnyTls": "xQVJ3wSFThyfeCE4knkbmt7Ln6Gw8tpG"
       }
     }
   ],

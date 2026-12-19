@@ -22,7 +22,7 @@
 ## 主要字段
 
 | 区域 | 用途 | 初学者需要记住 |
-| --- | --- |
+| --- | --- | --- |
 | `Runtime` | worker 数量、session 超时、出站安全策略、每 IP 防护与内存池分段增长参数。 | `Prism.json` 默认 `MaxConnections: 4096`、`AllowPrivateOutbound: false`、`MaxConnectionsPerIp: 1024`、`MaxAdmissionsPerIpPerSecond: 500`、`IngressBurstPerIp: 1000`、`AuthFailureThreshold: 30`、`AuthBanSeconds: 60`；`0` 表示不限，生产公网部署建议保留非零上限并禁止私网/回环/元数据出站。Process 创建一个 `BytePool` 并共享给所有 Worker，`LimitBytes` 是整个 Runtime 池的总上限。 |
 | `Listeners` | TCP、UDP、QUIC 的监听地址和端口。 | 至少配置一个 TCP listener，最多 64 个；UDP 和 QUIC 各最多一个。多个 TCP listener 必须使用 `Configured` 识别，并为每个入口选择唯一协议候选；它们共用 `Runtime.MaxConnections` 与 `IngressGuard` 限流守卫。 |
 | `NativeTls` | 服务端原生 TLS 证书、私钥、最低协议版本与 ECH 配置。 | 默认 `MinVersion` 为 `"TLS1.2"`，可选 `"TLS1.3"`；强制禁用 SSLv2/SSLv3/TLS 1.0/TLS 1.1 与 TLS 压缩。 |

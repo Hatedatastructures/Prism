@@ -6,12 +6,12 @@
 
 第一次看配置时，可以先记住下面几件事：
 
-- **Listener（监听入口）**决定 Prism 在哪里接收连接，例如 TCP 的 IP 地址和端口。
-- **Protocol（协议实例）**决定 Prism 按哪种代理协议解释客户端数据，例如 SOCKS5、VLESS 或 Hysteria2。
-- **ProtocolBinding（协议绑定）**把协议实例接到相应入口，并打开 TCP/UDP 等能力。它通过 `ProtocolId` 找到 `Protocols[].Id`。
-- **Carrier（承载）**是在代理协议外再套一层传输或伪装方式，例如 TLS、WebSocket、XHTTP。它不是 SOCKS5、VLESS 这类代理协议本身。
-- **Mux（多路复用）**是在一条连接上承载多个逻辑数据流的方式，只适用于明确支持它的组合。
-- **Account（账户）**提供客户端认证所需的身份和秘密；具体使用哪个字段由协议的认证方式决定。
+- **Listener（监听入口）**：决定 Prism 在哪里接收连接，例如 TCP 的 IP 地址和端口。
+- **Protocol（协议实例）**：决定 Prism 按哪种代理协议解释客户端数据，例如 SOCKS5、VLESS 或 Hysteria2。
+- **ProtocolBinding（协议绑定）**：把协议实例接到相应入口，并打开 TCP/UDP 等能力。它通过 `ProtocolId` 找到 `Protocols[].Id`。
+- **Carrier（承载）**：在代理协议外再套一层传输或伪装方式，例如 TLS、WebSocket、XHTTP。它不是 SOCKS5、VLESS 这类代理协议本身。
+- **Mux（多路复用）**：在一条连接上承载多个逻辑数据流的方式，只适用于明确支持它的组合。
+- **Account（账户）**：提供客户端认证所需的身份和秘密；具体使用哪个字段由协议的认证方式决定。
 
 可以把配置关系简化为：
 
@@ -64,7 +64,7 @@ Listener（开门接收连接）
 
 ## Mihomo / Clash 互操作
 
-仓库保留了当前互操作用的 [`Matrix.json`](../../Matrix.json) 和 [`Client.yaml`](../../Client.yaml)。它们是测试 fixture，不是生产默认配置；其中的节点和注释区分了常规用例、手工验证用例以及尚未验证的组合，不应把整份矩阵当成所有客户端都兼容的承诺。
+仓库保留了当前互操作用的 [`Matrix.json`](Examples/Matrix.json) 和 [`Client.yaml`](Examples/Client.yaml)（同目录下附带示例证书 [`cert.pem`](Examples/cert.pem) 与私钥 [`key.pem`](Examples/key.pem)）。它们是测试 fixture，不是生产默认配置；其中的节点和注释区分了常规用例、手工验证用例以及尚未验证的组合，不应把整份矩阵当成所有客户端都兼容的承诺。
 
 测试构建、CTest 筛选和验收边界见[构建与测试](../Testing.md)。
 

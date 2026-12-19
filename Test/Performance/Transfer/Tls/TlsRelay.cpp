@@ -451,8 +451,8 @@ namespace
         -> void
     {
         const auto Root = std::filesystem::path(PRISM_TEST_REPO_ROOT);
-        Server.use_certificate_chain_file((Root / "cert.pem").string());
-        Server.use_private_key_file((Root / "key.pem").string(), Net::ssl::context::pem);
+        Server.use_certificate_chain_file((Root / "Docs/Tutorial/Examples/cert.pem").string());
+        Server.use_private_key_file((Root / "Docs/Tutorial/Examples/key.pem").string(), Net::ssl::context::pem);
         Client.set_verify_mode(Net::ssl::verify_none);
         for (auto* Context : {&Server, &Client})
         {
