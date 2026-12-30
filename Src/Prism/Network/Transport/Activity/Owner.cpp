@@ -1,4 +1,7 @@
-/** @file Owner.cpp @brief 活动组合与关闭转交回执的私有实现。 */
+/**
+ * @file Owner.cpp
+ * @brief 活动组合与关闭转交回执的私有实现。
+ */
 #include <Prism/Network/Transport/Activity/Owner.hpp>
 
 #include <boost/asio/this_coro.hpp>

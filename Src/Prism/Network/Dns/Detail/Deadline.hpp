@@ -157,16 +157,30 @@ namespace Prism::Network::Dns::Detail
         {
         }
 
-        /** @brief 禁止复制截止作用域。 @param 1 被禁止复制的作用域。 */
+        /**
+         * @brief 禁止复制截止作用域。
+         * @param 1 被禁止复制的作用域。
+         */
         DeadlineScope(const DeadlineScope&) = delete;
 
-        /** @brief 禁止复制赋值。 @param 1 被禁止复制的作用域。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 被禁止复制的作用域。
+         * @return 此操作已禁用。
+         */
         auto operator=(const DeadlineScope&) -> DeadlineScope& = delete;
 
-        /** @brief 禁止移动截止作用域。 @param 1 被禁止移动的作用域。 */
+        /**
+         * @brief 禁止移动截止作用域。
+         * @param 1 被禁止移动的作用域。
+         */
         DeadlineScope(DeadlineScope&&) = delete;
 
-        /** @brief 禁止移动赋值。 @param 1 被禁止移动的作用域。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止移动赋值。
+         * @param 1 被禁止移动的作用域。
+         * @return 此操作已禁用。
+         */
         auto operator=(DeadlineScope&&) -> DeadlineScope& = delete;
 
         /** @brief 解除定时器并使本代次失效。 */

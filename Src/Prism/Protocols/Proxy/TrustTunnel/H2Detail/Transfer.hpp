@@ -51,7 +51,7 @@ namespace Prism::Trusttunnel::Detail
         : Prism::IoTransport(Value.Executor), Executor_(std::move(Value.Executor)),
           WriteFunction_(std::move(Value.Write)), FinishFunction_(std::move(Value.Finish)),
           CloseFunction_(std::move(Value.Close)), ConsumeFunction_(std::move(Value.Consume)),
-          DiscardFunction_(std::move(Value.Discard)), Notify_(Executor_, 64)
+          DiscardFunction_(std::move(Value.Discard)), Notify_(Executor_, 1)
     {
     }
 

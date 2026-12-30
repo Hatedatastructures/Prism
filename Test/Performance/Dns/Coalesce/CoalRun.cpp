@@ -77,7 +77,7 @@ namespace DnsPerf
      * @brief 对单个 owner 运行一个预热查询。
      * @param Owner 同步借用的已启动 owner。
      * @return 准备、完成信号及一次操作符合条件时返回 true，否则返回 false。
-     * @note 准备超时路径直接返回，不在此请求取消或等待退休。
+     * @note 准备或完成超时后请求取消，由组停止路径确认线程退出。
      */
     [[nodiscard]] auto RunOwnerWarmup(CoalescerOwner& Owner)
         -> bool
@@ -88,7 +88,10 @@ namespace DnsPerf
         auto DoneFuture = Signals->Done->Promise.get_future();
         Owner.LaunchRound(1, Signals);
         if (ReadyFuture.wait_for(std::chrono::seconds(5)) != std::future_status::ready || !ReadyFuture.get())
+        {
+            Owner.AbortRound();
             return false;
+        }
         Owner.OpenRound(Signals);
         if (DoneFuture.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
         {
@@ -101,7 +104,7 @@ namespace DnsPerf
     /**
      * @brief 检查一轮请求取消、信号和 owner 停止。
      * @return 准备、取消结果、退休信号就绪及停止均满足检查时返回 true，否则返回 false。
-     * @note 此检查只观察退休信号已就绪，不读取该信号的布尔值。
+     * @note 退休回执与执行结果分别检查，停止后再合并结论。
      */
     [[nodiscard]] auto RunRoundCancellationPreflight()
         -> bool
@@ -122,9 +125,8 @@ namespace DnsPerf
         Owner->AbortRound();
         const auto Done = DoneFuture.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
         const auto Canceled = Done && !DoneFuture.get();
-        const auto Retired = Signals->Retired &&
-            Signals->Retired->Promise.get_future().wait_for(std::chrono::seconds(5)) ==
-                std::future_status::ready;
+        const auto Retired = Signals->Retirement.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+            Signals->Retirement.get();
         const auto Stopped = Owner->Stop();
         const auto Passed = Ready && Canceled && Retired && Stopped;
         std::printf(
@@ -181,7 +183,7 @@ namespace DnsPerf
 #endif
     }
 
-    /** @brief 持有 DNS 对照组和轮次耗时，借用的有效性标志须覆盖组运行。 */
+    /** @brief 持有单个 DNS 对照组的执行状态和轮次耗时。 */
     struct CoalescerGroupState final
     {
         /** @brief 本组计划使用的 owner 数量。 */
@@ -190,8 +192,8 @@ namespace DnsPerf
         std::vector<std::unique_ptr<CoalescerOwner>> Owners;
         /** @brief 各轮测量窗口耗时，单位为纳秒；未填入的轮次为零。 */
         std::array<std::uint64_t, CoalescerRounds> Walls{};
-        /** @brief 借用的整体有效标记，须在本组运行期间有效。 */
-        bool& AllValid;
+        /** @brief 仅汇总本组的启动、预热、测量和停止结果。 */
+        bool AllValid{true};
     };
 
     /** @brief 保存一轮合并查询的采样与同步状态，借用的组须在该轮有效。 */
@@ -277,6 +279,7 @@ namespace DnsPerf
             auto Owner = MakeCoalescerOwner();
             if (!Owner->Start())
             {
+                std::printf("dns-coalescer-start owners=%zu index=%zu valid=no\n", Group.OwnerCount, Index);
                 Group.AllValid = false;
                 return;
             }
@@ -299,7 +302,9 @@ namespace DnsPerf
         {
             if (!RunOwnerWarmup(*Owner))
             {
+                std::printf("dns-coalescer-warmup owners=%zu valid=no\n", Group.OwnerCount);
                 Group.AllValid = false;
+                return;
             }
         }
     }
@@ -316,6 +321,8 @@ namespace DnsPerf
         State.Sampler = StartDnsProcessSampler();
         if (!State.Sampler)
         {
+            std::printf("dns-coalescer-sampler owners=%zu round=%zu valid=no\n", State.Group.OwnerCount,
+                State.Round + 1U);
             State.Group.AllValid = false;
             return false;
         }
@@ -498,12 +505,19 @@ namespace DnsPerf
     }
 
     /**
-     * @brief 输出对照组的轮次耗时分位数及整体有效性。
-     * @param Group 同步借用的对照组；未填入的轮次仍按零值参与计算。
+     * @brief 输出对照组的轮次耗时分位数和本组有效性。
+     * @param Group 同步借用的对照组，无效组不使用缺失的轮次计算分位数。
      */
     auto PrintCoalescerSummary(const CoalescerGroupState& Group)
         -> void
     {
+        if (!Group.AllValid)
+        {
+            std::printf("dns-coalescer-summary owners=%zu trace_version=%.*s trace_hash=%016llx valid=no\n",
+                Group.OwnerCount, static_cast<int>(CoalescerTraceVersion.size()), CoalescerTraceVersion.data(),
+                static_cast<unsigned long long>(TraceHash()));
+            return;
+        }
         const std::vector<std::uint64_t> WallValues(Group.Walls.begin(), Group.Walls.end());
         std::printf("dns-coalescer-summary owners=%zu trace_version=%.*s trace_hash=%016llx "
                     "wall_p50_ns=%llu wall_p95_ns=%llu wall_p99_ns=%llu valid=%s\n",
@@ -525,6 +539,7 @@ namespace DnsPerf
         {
             if (!Owner->Stop())
             {
+                std::printf("dns-coalescer-stop owners=%zu valid=no\n", Group.OwnerCount);
                 Group.AllValid = false;
             }
         }
@@ -551,15 +566,16 @@ namespace DnsPerf
 #endif
         for (const auto OwnerCount : {std::size_t{1}, std::size_t{2}, std::size_t{4}})
         {
-            CoalescerGroupState Group{OwnerCount, {}, {}, AllValid};
+            CoalescerGroupState Group{OwnerCount, {}, {}};
             StartCoalescerGroup(Group);
             WarmupCoalescerGroup(Group);
-            for (std::size_t Round = 0; Round < CoalescerRounds; ++Round)
+            for (std::size_t Round = 0; Group.AllValid && Round < CoalescerRounds; ++Round)
             {
                 RunCoalescerRound(Group, Round);
             }
-            PrintCoalescerSummary(Group);
             StopCoalescerGroup(Group);
+            PrintCoalescerSummary(Group);
+            AllValid = AllValid && Group.AllValid;
         }
         if (AllValid)
         {

@@ -1,4 +1,7 @@
-/** @file Methods.hpp @brief Hysteria2 连接载体控制方法的模板实现。 */
+/**
+ * @file Methods.hpp
+ * @brief Hysteria2 连接载体控制方法的模板实现。
+ */
 #pragma once
 
 #include <Prism/Protocols/Proxy/Hysteria2/Session/Session.hpp>

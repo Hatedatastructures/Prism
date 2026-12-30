@@ -1,4 +1,7 @@
-/** @file AssociationFactory.cpp @brief 独占双地址族 socket 的持久 UDP 出站 owner。 */
+/**
+ * @file AssociationFactory.cpp
+ * @brief 独占双地址族 socket 的持久 UDP 出站 owner。
+ */
 #ifdef _WIN32
 #include <winsock2.h>
 #include <mswsock.h>
@@ -48,7 +51,7 @@ namespace Prism::Network
     namespace
     {
         constexpr std::size_t MaxPeers = 4096;
-        constexpr std::size_t MaxReadyReceiveBurst = 32;
+        constexpr std::size_t MaxReadyReceiveBurst = 64;
 
         auto ConfigureAssociationSocket(Net::ip::udp::socket& Socket) noexcept
             -> void
@@ -59,7 +62,8 @@ namespace Prism::Network
             (void)::WSAIoctl(static_cast<SOCKET>(Socket.native_handle()), SIO_UDP_CONNRESET, &NewBehavior,
                 sizeof(NewBehavior), nullptr, 0, &Returned, nullptr, nullptr);
 #endif
-            constexpr std::array<int, 3> Candidates{1024 * 1024, 512 * 1024, 256 * 1024};
+            constexpr std::array<int, 4> Candidates{4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024,
+                512 * 1024};
             for (const auto Bytes : Candidates)
             {
                 boost::system::error_code Ignored;

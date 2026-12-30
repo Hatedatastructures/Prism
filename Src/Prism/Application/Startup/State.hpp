@@ -38,6 +38,8 @@
 #include <Prism/Telemetry/Diagnostic/LogContext.hpp>
 #include <Prism/Telemetry/Statistics/EventRing.hpp>
 
+#include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/signal_set.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -234,28 +236,10 @@ namespace Prism::Application
          * @brief 创建失败 owner、控制执行域及进程资源。
          * @param Value 工作线程、初始代次及资源配置。
          */
-        explicit AppState(Options Value)
-            : FailedOwner(std::make_shared<FailedShutdownOwner>(
-                  Prism::Foundation::ResolveWorkerCount(Value.WorkerCount))),
-              Signals(Io), DiagnoseFlushTimer(Io), StatisticsFlushTimer(Io), StatisticsDrainTimer(Io),
-              MemoryMaintenanceTimer(Io), GenerationReaperSignal(Io),
-              ShutdownCoordinator(Net::make_strand(Io.get_executor())),
-              Tasks(std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor()))
-        {
-            GenerationReaperSignal.expires_at(Net::steady_timer::time_point::max());
-            Process = std::make_unique<Prism::Runtime::Process>(
-                Prism::Runtime::Process::Options{Prism::ProcessId{1}, Value.Generation,
-                    Prism::Foundation::ResolveWorkerCount(Value.WorkerCount), 1024, std::move(Value.Dns),
-                    GenerationPublisher, Value.BytePool, ClosingResources, Value.Outbound,
-                    Value.EnableIpv6});
-            Events = std::make_shared<Prism::Statistics::EventRing>();
-        }
+        explicit AppState(Options Value);
 
         /** @brief 停止进程并等待已创建的 worker 线程退出。 */
-        ~AppState() noexcept
-        {
-            StopWorkers();
-        }
+        ~AppState() noexcept;
 
         /**
          * @brief 按进程的 worker 集合创建缺少的驱动线程。
@@ -291,15 +275,7 @@ namespace Prism::Application
 
         /** @brief 停止控制与 worker 驱动，并按失败路径保留必要资源。 */
         auto StopForFatal()
-            -> void
-        {
-            ExitCode = 1;
-            Phase.store(RuntimePhase::Failed, std::memory_order_release);
-            ShutdownDrainFailed.store(true, std::memory_order_release);
-            StopRequested.store(true, std::memory_order_release);
-            Io.stop();
-            FinalizeFailedShutdown();
-        }
+            -> void;
 
         /**
          * @brief 只记录首次遇到的代次持久 drain 失败。
@@ -347,6 +323,32 @@ namespace Prism::Application
         auto StopWorkers() noexcept
             -> void;
 
+        /** @brief 致命停机路径强制停止并回收管理、存储与诊断辅助线程。 */
+        auto StopAuxiliaryThreadsForFatal() noexcept
+            -> void;
+
+        /**
+         * @brief 线程安全读取已记录的首个关闭失败原因。
+         * @return 已记录的失败原因；尚未记录时返回空值。
+         */
+        [[nodiscard]] auto LoadShutdownFailure() const noexcept
+            -> std::optional<Prism::Fault::Failure>;
+
+        /**
+         * @brief 登记一条在途管理 scoped command 的取消信号。
+         * @param CancelSignal 关联到该命令协程的取消信号。
+         * @return 入口未封止并成功登记时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto TryEnterScopedCommand(std::shared_ptr<Net::cancellation_signal> CancelSignal)
+            -> bool;
+
+        /**
+         * @brief 注销一条已退出的管理 scoped command 并在归零时唤醒停机排空。
+         * @param CancelSignal 登记时传入的取消信号。
+         */
+        auto LeaveScopedCommand(const std::shared_ptr<Net::cancellation_signal>& CancelSignal) noexcept
+            -> void;
+
         /**
          * @brief 读取发布器当前的运行时代次快照。
          * @return 当前快照；发布器或快照不存在时为空。
@@ -378,49 +380,18 @@ namespace Prism::Application
          * @return 按 listener 顺序排列的本地端点；没有非空 listener 时为空。
          */
         [[nodiscard]] auto TcpEndpoints() const
-            -> std::vector<Net::ip::tcp::endpoint>
-        {
-            std::vector<Net::ip::tcp::endpoint> Endpoints;
-            Endpoints.reserve(Listeners.size());
-            for (const auto& Listener : Listeners)
-            {
-                if (Listener)
-                    Endpoints.push_back(Listener->LocalEndpoint());
-            }
-            return Endpoints;
-        }
+            -> std::vector<Net::ip::tcp::endpoint>;
 
         /** @brief 释放只供启动装配使用的 root/worker 初始 epoch 强引用。 */
         auto ReleaseInitialContextPins() noexcept
-            -> void
-        {
-            bool Expected = false;
-            if (!InitialContextPinsReleased.compare_exchange_strong(Expected, true,
-                    std::memory_order_acq_rel))
-            {
-                return;
-            }
-            RootContext = Prism::Diagnose::LogContext::Empty();
-            WorkerContexts.clear();
-        }
+            -> void;
 
         /**
          * @brief 读取当前进程日志上下文。
          * @return 已发布快照的会话进程上下文；不存在时返回当前 root 上下文。
          */
         [[nodiscard]] auto CurrentProcessContext() const noexcept
-            -> Prism::Diagnose::LogContext
-        {
-            const auto Snapshot = ActiveGenerationSnapshot();
-            if (Snapshot)
-            {
-                if (Snapshot->Services.Session)
-                {
-                    return Snapshot->Services.Session->ProcessContext;
-                }
-            }
-            return RootContext;
-        }
+            -> Prism::Diagnose::LogContext;
 
         /** @brief 进程级关闭存储，保留尚未退休的资源。 */
         std::shared_ptr<Prism::Executor::CloseStore> ClosingResources{
@@ -476,8 +447,23 @@ namespace Prism::Application
         std::shared_ptr<Prism::Statistics::EventRing> Events;
         /** @brief 控制执行域上的 DNS 解析器，由关闭链路排空。 */
         std::shared_ptr<Prism::Network::Dns::Resolver> DnsResolver;
+        /** @brief 保护 ShutdownFailure 跨线程读写的互斥锁。 */
+        mutable std::mutex ShutdownFailureMutex;
         /** @brief 进程关闭链路记录的首个失败原因。 */
         std::optional<Prism::Fault::Failure> ShutdownFailure;
+        /** @brief 保护在途管理 scoped command 登记、取消与排空的互斥锁。 */
+        std::mutex ScopedCommandsMutex;
+        /** @brief 停机时封止新 scoped command 受理的标志。 */
+        bool ScopedCommandsSealed{false};
+        /** @brief 当前仍在运行的 scoped command 数量。 */
+        std::size_t ActiveScopedCommands{0};
+        /** @brief 当前在途 scoped command 的取消信号列表。 */
+        std::vector<std::shared_ptr<Net::cancellation_signal>> ScopedCommandCancels;
+        /** @brief 在途 scoped command 归零时触发的唤醒通道。 */
+        std::shared_ptr<Net::experimental::concurrent_channel<void(boost::system::error_code)>>
+            ScopedCommandDrainSignal;
+        /** @brief 内存维护定时器累计触发次数，用于驱动低频存储裁剪与 WAL 检查点。 */
+        std::uint64_t MaintenanceTickCount{0};
         /** @brief 数据面关闭阶段的原子进度。 */
         std::atomic<ShutdownStage> DataPlaneShutdown{ShutdownStage::NotStarted};
         /** @brief 管理面关闭阶段的原子进度。 */
@@ -571,7 +557,7 @@ namespace Prism::Application
         std::atomic<bool> ConfigurationPersistenceActive{false};
         /** @brief App::Run 是否正在驱动控制事件循环。 */
         std::atomic<bool> Running{false};
-        /** @brief 是否已尝试注册进程信号处理。 */
+        /** @brief 是否已尝试注册进程信号且尚未完成取消和注销。 */
         std::atomic<bool> SignalsArmed{false};
         /** @brief 正常关闭的最终资源清理是否已完成。 */
         std::atomic<bool> ResourcesFinalized{false};
@@ -589,7 +575,7 @@ namespace Prism::Application
         /** @brief 关闭和相关 drain 操作使用的时限。 */
         std::chrono::milliseconds ShutdownTimeout{5000};
         /** @brief 应用运行结束时返回的进程退出码。 */
-        int ExitCode{0};
+        std::atomic<int> ExitCode{0};
         /** @brief 启动绑定完成后保存的就绪信息。 */
         Readiness Ready{};
     };

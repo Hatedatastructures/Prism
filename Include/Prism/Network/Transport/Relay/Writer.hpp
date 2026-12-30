@@ -1,4 +1,7 @@
-/** @file Writer.hpp @brief 按序处理借用写入和半关闭请求。 */
+/**
+ * @file Writer.hpp
+ * @brief 按序处理借用写入和半关闭请求。
+ */
 #pragma once
 #include <Prism/Contracts/Io/TransportAction.hpp>
 #include <Prism/Infra/Executor/FatalState.hpp>

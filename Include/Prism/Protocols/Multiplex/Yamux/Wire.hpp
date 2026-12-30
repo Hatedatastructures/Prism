@@ -70,11 +70,21 @@ namespace Prism::Mux::Yamux::Detail
      * @param StreamId 流标识符
      * @param Payload 载荷
      * @return 完整帧；负载长度超过 32 位上限时返回空缓冲。
-     * @note 分配异常会因 noexcept 终止进程。
+     * @throws std::bad_alloc 分配帧缓冲失败。
      */
     [[nodiscard]] auto BuildData(Flags FlagsValue, std::uint32_t StreamId,
-        std::span<const std::uint8_t> Payload) noexcept
+        std::span<const std::uint8_t> Payload)
         -> std::vector<std::uint8_t>;
+
+    /**
+     * @brief 将完整帧写入可复用缓冲，避免逐帧堆分配。
+     * @param Header 帧头（Data 的 length 自动填充）。
+     * @param Payload 载荷。
+     * @param[out] Output 接收完整帧的可复用缓冲；超限时清空。
+     */
+    auto BuildInto(const FrameHeader& Header, std::span<const std::uint8_t> Payload,
+        std::vector<std::uint8_t>& Output)
+        -> void;
 
     /**
      * @brief 构造 Data(FIN) 帧
@@ -388,16 +398,21 @@ namespace Prism::Mux::Yamux::Detail
         }
 
         /**
-         * @brief 构造数据帧（Data）
-         * @param Id 流标识符
-         * @param Data 负载
-         * @return 完整帧；负载长度超过 32 位上限时返回空缓冲。
-         * @note 底层构帧函数为 noexcept，分配异常会终止进程。
+         * @brief 将 Data 帧写入可复用缓冲。
+         * @param Id 流标识符。
+         * @param Data 载荷。
+         * @param[out] Output 接收完整帧的可复用缓冲。
          */
-        [[nodiscard]] static auto BuildData(std::uint32_t Id, std::span<const std::uint8_t> Data)
-            -> std::vector<std::uint8_t>
+        static auto BuildDataInto(std::uint32_t Id, std::span<const std::uint8_t> Data,
+            std::vector<std::uint8_t>& Output)
+            -> void
         {
-            return Prism::Mux::Yamux::Detail::BuildData(Flags::None, Id, Data);
+            const FrameHeader Header{
+                .Type = MessageType::Data,
+                .flag = Flags::None,
+                .StreamId = Id,
+            };
+            Prism::Mux::Yamux::Detail::BuildInto(Header, Data, Output);
         }
 
         /**

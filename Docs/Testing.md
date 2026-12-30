@@ -85,6 +85,20 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 
 改动影响的 focused tests 通过后，再执行更大范围回归。CTest discovery 成功不等于测试已运行；构建成功也不等于真实请求、互操作或性能通过。
 
+### 资源回收与 DNS 对照
+
+`OperationsAdminAuth.ApplicationBindsLoopbackAndDrainsWithManagementEnabled` 用临时配置启动应用，检查 TCP、UDP、管理端口、未登录请求和重复停机。业务配置要求非零端口，测试先通过系统分配临时回环端口，再将端口交给应用。管理端口直接绑定端口 0。该用例只在本机运行。
+
+`QuicNetPropertyTest.QuicPostQuantumFragmentedAndPerProtocolAccounting` 用单调时钟参数直接检查入口注册表的过期回收、同一标识重用和两组分片交错完成。测试不依赖实际等待五秒，也不测量应用维护线程的调度延迟。
+
+`GovernPropertyTest.F18DialerStrictDeadlineTimeoutClosesSocket` 通过候选连接函数等待拨号器发出取消，核对超时类别、取消回执和套接字关闭。`DialerLatencyPerf.SingleCandidate` 在候选连接函数中实际连接回环监听端口。两项均未验证 strand 上无自定义连接函数的单地址直连超时。
+
+`RecoveryPropertyTest.DnsSingleReceiveClosesSocketBeforeReturning` 保留传输对象并读取套接字状态，覆盖正常接收和接收前已到期。`RecoveryPropertyTest.DnsTruncatedDatagramFallsBackToTcp` 让测试上游在同一个动态端口提供回环 UDP 和 TCP，检查截断后从 TCP 得到的地址。端口可重绑不能单独证明原套接字已关闭。
+
+构建 `DnsPerf` 后可用 `ctest --test-dir build -N -V -R '^Perf_Dns$'` 确认程序位置。运行该程序并传入 `--coalescer-cancel` 可单独检查轮次取消与线程退出，传入 `--coalescer-compare` 可按一、二、四个解析器实例各运行五轮。对照时使用相同的测试程序源码和编译选项，核对轨迹标识、每轮查询和响应数、采样器状态及进程退出码。分配计数包含测量窗口内的本机测试服务和观测开销，不等于生产进程常驻内存。每轮的延迟分位数针对一组同名查询和一次独立查询的组合耗时。
+
+每组单独汇总启动、预热、测量和停止结果。失败会中止该组后续轮次并标为 `valid=no`，进程最终返回非零。无效组不计算耗时分位数，完整对照应保留失败记录并另行复测。
+
 ### 属性测试（Test/Property/）
 
 [属性测试清单](../Test/Property/CMakeLists.txt) 将历史缺陷与关键边界条件收敛为快速、确定性的随机属性检查，默认随 `PRISM_BUILD_TESTING=ON` 注册以下 GoogleTest 目标。
@@ -100,6 +114,12 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 | `RecognitionPropertyTest` | [`RecognitionProp.cpp`](../Test/Property/RecognitionProp.cpp) | 零拷贝 ClientHello 视图与扁平路由、SIMD/SWAR 协议门控、单端口全协议快速分类与防死锁、RFC 9001 QUIC Initial 提取与单端口多 QUIC 分流 |
 | `CompositePropertyTest` | [`CompositeProp.cpp`](../Test/Property/CompositeProp.cpp) | MuxProvider `Auto` 多模式协商、PeelChain 多层代理嵌套零拷贝剥离与 LIFO 排空、密码学证据优先于 SOCKS5 `0x05` 碰撞 |
 | `SecurityPropertyTest` | [`SecurityProp.cpp`](../Test/Property/SecurityProp.cpp) | 出站地址策略、认证限流、管理接口和配置校验 |
+| `PublicNetPropertyTest` | [`PublicNetProp.cpp`](../Test/Property/PublicNetProp.cpp) | 公网与回环真实监听/接入路径、连接边界和错误传播 |
+| `QuicNetPropertyTest` | [`QuicNetProp.cpp`](../Test/Property/QuicNetProp.cpp) | QUIC 多协议入口分流、多包 Initial 重组、过期回收与连接生命周期 |
+| `AuditPropertyTest` | [`AuditProp.cpp`](../Test/Property/AuditProp.cpp) | 配置审计、账户额度账本、管理接口权限与统计快照一致性 |
+| `GovernPropertyTest` | [`GovernProp.cpp`](../Test/Property/GovernProp.cpp) | 拨号严格截止时间、连接治理、取消收敛与统计归集边界 |
+| `AuditCorePropertyTest` | [`AuditCoreProp.cpp`](../Test/Property/AuditCoreProp.cpp) | 存储执行域与空串绑定、身份回滚、回环 `/8` 归一化、异步 scrypt、超时轮、任务注册表并发、RFC 6890 过滤、脱敏、文件事务与配置校验 |
+| `AuditProtoPropertyTest` | [`AuditProtoProp.cpp`](../Test/Property/AuditProtoProp.cpp) | VMess nonce 耗尽、防重放满容 fail-closed、HTTP/1.1 与 HTTP/2 限流上限、XHTTP Split 写队列排空、内层探测预算、DNS TTL 钳位与 QUIC Initial 分片准入 |
 
 单端口识别的属性测试在 ASan 下也断言短包判定和重复分类结果。纳秒级时延阈值在常规构建中检查。
 

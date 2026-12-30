@@ -1,4 +1,7 @@
-/** @file Egress.cpp @brief 一次拥有型 UDP 解析、交换与回包实现。 */
+/**
+ * @file Egress.cpp
+ * @brief 一次拥有型 UDP 解析、交换与回包实现。
+ */
 #include <Prism/Network/Dns/Resolver.hpp>
 #include <Prism/Network/DomainName.hpp>
 #include <Prism/Network/Host.hpp>

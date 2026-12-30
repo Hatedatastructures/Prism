@@ -1,4 +1,7 @@
-/** @file Registry.cpp @brief configured candidate 与 传输 registry 实现。 */
+/**
+ * @file Registry.cpp
+ * @brief configured candidate 与 传输 registry 实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/CandidateFactory.hpp>
 #include <Prism/Application/Composition/Recognition/Registry.hpp>

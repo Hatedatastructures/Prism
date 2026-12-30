@@ -435,7 +435,7 @@ namespace Prism::Vmess::detail
             {
                 co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
             }
-            constexpr std::int64_t AuthIdReplayWindowSeconds{120};
+            constexpr std::int64_t AuthIdReplayWindowSeconds{240};
             const auto NowSec = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch())
                                     .count();

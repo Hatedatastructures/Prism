@@ -1,4 +1,7 @@
-/** @file ProtocolConfig.hpp @brief 编译前协议实例与承载绑定的唯一配置值。 */
+/**
+ * @file ProtocolConfig.hpp
+ * @brief 编译前协议实例与承载绑定的唯一配置值。
+ */
 #pragma once
 #include <cstdint>
 #include <optional>

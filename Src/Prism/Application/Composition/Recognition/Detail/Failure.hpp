@@ -1,4 +1,7 @@
-/** @file Failure.hpp @brief TLS 传输 协议错误映射声明。 */
+/**
+ * @file Failure.hpp
+ * @brief TLS 传输 协议错误映射声明。
+ */
 #pragma once
 
 #include <Prism/Infra/Error.hpp>

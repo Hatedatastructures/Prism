@@ -5,6 +5,10 @@ PrismAddStaticTarget(PrismByteStream
         Activity/ConnLifetime.cpp
         Stream/PrefixIo.cpp
         Relay/Lane.cpp
+        Relay/Lane/TcpAccess.cpp
+        Relay/Lane/State.cpp
+        Relay/Lane/GenericPump.cpp
+        Relay/Lane/TcpPump.cpp
         Stream/TcpStream.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Relay/BufferPool.hpp
@@ -13,6 +17,9 @@ PrismAddStaticTarget(PrismByteStream
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/ByteStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Relay/Lane.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/TcpStream.hpp
+    PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/Relay/Lane/TcpAccess.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Relay/Lane/State.hpp
 )
 
 PrismAddStaticTarget(PrismTransport
@@ -26,10 +33,13 @@ PrismAddStaticTarget(PrismTransport
         Stream/PreviewIo.cpp
         Reliable.cpp
         Relay/Session.cpp
+        Relay/SessionRetire/Attempt.cpp
+        Relay/SessionRetire/Retirement.cpp
         Stream/ReplayIo.cpp
         TlsStream.cpp
         IoTransport.cpp
         Stream/IoControl.cpp
+        Stream/IoControlClose.cpp
         Relay/Writer.cpp
         Detail/TlsPlane.cpp
     HEADERS
@@ -70,4 +80,5 @@ PrismAddStaticTarget(PrismTransport
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Invoke.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Start.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/WriteState.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Relay/SessionRetire/Attempt.hpp
 )

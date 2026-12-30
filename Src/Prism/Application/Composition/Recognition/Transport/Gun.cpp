@@ -1,4 +1,7 @@
-/** @file Gun.cpp @brief Gun/Grpc server 传输 adapter 实现。 */
+/**
+ * @file Gun.cpp
+ * @brief Gun/Grpc server 传输 adapter 实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>

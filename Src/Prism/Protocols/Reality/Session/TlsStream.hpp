@@ -156,6 +156,16 @@ namespace Prism::Reality::Detail
             -> std::optional<Prism::IoResult>;
 
         /**
+         * @brief 尝试无挂起同步解密已有明文或底层立即可读密文。
+         * @param[out] Buffer 接收明文。
+         * @param Fast 可选的底层直通流。
+         * @return 命中同步读取或终态时返回结果，否则返回 std::nullopt。
+         */
+        [[nodiscard]] auto TryReadPartialSync(std::span<std::byte> Buffer,
+            Prism::Transport::ByteStream* Fast = nullptr) noexcept
+            -> std::optional<Prism::IoResult>;
+
+        /**
          * @brief 批量读取并解密 record，向调用方交付部分明文。
          * @param[out] Buffer 接收明文，须保持有效至协程结束。
          * @param Fast 可选的底层直通流，非空时须保持有效至协程结束。
@@ -299,6 +309,17 @@ namespace Prism::Reality::Detail
             {
                 Inner_.reset();
                 Owner_->RelayBorrowed_ = false;
+            }
+
+            /**
+             * @brief 尝试同步非阻塞读取已缓冲或立即可读的解密明文。
+             * @param[out] Buffer 接收明文。
+             * @return 同步取得明文或终态时返回结果，否则返回 std::nullopt。
+             */
+            [[nodiscard]] auto TryReadSomeSync(std::span<std::byte> Buffer) noexcept
+                -> std::optional<Prism::IoResult> override
+            {
+                return Owner_->TryReadPartialSync(Buffer, Inner_.get());
             }
 
             /**

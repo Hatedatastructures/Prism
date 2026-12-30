@@ -1,4 +1,7 @@
-/** @file Config.cpp @brief Operations 安全配置视图、合并与查询实现。 */
+/**
+ * @file Config.cpp
+ * @brief Operations 安全配置视图、合并与查询实现。
+ */
 #include <Prism/Application/Commands/Query/Config.hpp>
 #include <Prism/Application/OperationsConfig.hpp>
 

@@ -1,4 +1,7 @@
-/** @file Takeover.hpp @brief 已认证载体的一次性数据面移交。 */
+/**
+ * @file Takeover.hpp
+ * @brief 已认证载体的一次性数据面移交。
+ */
 #pragma once
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>

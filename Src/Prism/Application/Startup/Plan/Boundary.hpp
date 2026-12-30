@@ -27,11 +27,36 @@ namespace Prism::Application::Startup::BoundaryPhase
     inline auto OnListenerFailure(const std::weak_ptr<App::AppState>& Owner) noexcept
         -> void
     {
-        if (const auto State = Owner.lock())
+        const auto State = Owner.lock();
+        if (!State)
+        {
+            return;
+        }
+        State->ExitCode.store(1, std::memory_order_release);
+        State->Phase.store(RuntimePhase::Failed, std::memory_order_release);
+        auto RunOnCoordinator = [State]() noexcept
         {
             Shutdown::MarkShutdownFailed(State);
             if (!State->StopRequested.exchange(true, std::memory_order_acq_rel))
+            {
                 Shutdown::ScheduleShutdown(State);
+            }
+        };
+        if (State->ShutdownCoordinator.running_in_this_thread())
+        {
+            RunOnCoordinator();
+            return;
+        }
+        try
+        {
+            Net::post(State->ShutdownCoordinator, std::move(RunOnCoordinator));
+        }
+        catch (...)
+        {
+            if (!State->StopRequested.exchange(true, std::memory_order_acq_rel))
+            {
+                Shutdown::ScheduleShutdown(State);
+            }
         }
     }
 

@@ -1,4 +1,7 @@
-/** @file TrafficCounter.cpp @brief 有界流量队列与聚合管理器实现。 */
+/**
+ * @file TrafficCounter.cpp
+ * @brief 有界流量队列与聚合管理器实现。
+ */
 #include <Prism/Runtime/Network/TrafficCounter.hpp>
 #include <Prism/Runtime/Session/HistoryGather.hpp>
 #include <Prism/Runtime/Session/RecognitionLatency.hpp>
@@ -523,8 +526,14 @@ namespace Prism::Runtime
         {
             if (Event.Session.Value() == 0U || Event.Protocol == 0U)
                 return false;
+            constexpr std::size_t MaxTrackedSessionProtocols{65536U};
             try
             {
+                if (SessionProtocols_.size() >= MaxTrackedSessionProtocols &&
+                    !SessionProtocols_.contains(Event.Session.Value()))
+                {
+                    return false;
+                }
                 SessionProtocols_.insert_or_assign(Event.Session.Value(),
                     ProtocolAssociation{Event.Protocol, Event.ProtocolInstance, Event.Ingress,
                         Event.Transport, Event.Account});
@@ -586,7 +595,12 @@ namespace Prism::Runtime
         }
         if (!Counters_.FlushBatch(std::span{Keys.data(), Size}, std::span{Deltas.data(), Size}))
             return false;
-        return Analysis_.Record(Event);
+        const bool Recorded = Analysis_.Record(Event);
+        if (Terminal && Event.Session && !Event.Stream && !Event.Task)
+        {
+            SessionProtocols_.erase(Event.Session.Value());
+        }
+        return Recorded;
     }
 
     auto TrafficCnt::ResolveOwner(Prism::Foundation::TrafficEvent& Event) const noexcept

@@ -1,4 +1,7 @@
-/** @file Stream.hpp @brief 拨号与中继之间的上游端点契约。 */
+/**
+ * @file Stream.hpp
+ * @brief 拨号与中继之间的上游端点契约。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

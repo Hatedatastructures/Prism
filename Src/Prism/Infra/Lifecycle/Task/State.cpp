@@ -1,4 +1,7 @@
-/** @file State.cpp @brief 任务状态机、取消与终态发布实现。 */
+/**
+ * @file State.cpp
+ * @brief 任务状态机、取消与终态发布实现。
+ */
 #include <Prism/Infra/Lifecycle/Task/State.hpp>
 
 #include <atomic>

@@ -1,4 +1,7 @@
-/** @file HostText.hpp @brief 固定容量的目标显示文本，禁止借用临时值跨越异步边界。 */
+/**
+ * @file HostText.hpp
+ * @brief 固定容量的目标显示文本，禁止借用临时值跨越异步边界。
+ */
 #pragma once
 #include <Prism/Network/Host.hpp>
 

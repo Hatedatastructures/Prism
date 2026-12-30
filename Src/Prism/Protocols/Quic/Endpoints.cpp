@@ -178,6 +178,14 @@ namespace Prism::Quic
         return Connection_ && Connection_->ReceivePacket(Peer, Data);
     }
 
+    auto Server::ReceivePacketBatch(const std::span<const Prism::Contract::QuicIngressPacketView> Packets)
+        -> std::size_t
+    {
+        if (!Connection_ || Packets.empty())
+            return 0U;
+        return Connection_->ReceivePacketBatch(Packets);
+    }
+
     auto Server::WaitHandshake()
         -> Net::awaitable<bool>
     {

@@ -1,4 +1,7 @@
-/** @file Direct.hpp @brief TLS 密文写 lease 的叶 socket 独占边界。 */
+/**
+ * @file Direct.hpp
+ * @brief TLS 密文写 lease 的叶 socket 独占边界。
+ */
 #pragma once
 
 #include <memory>
@@ -57,5 +60,16 @@ namespace Prism::Transport::Detail
          */
         [[nodiscard]] virtual auto AcquireOperationLease()
             -> std::shared_ptr<void> = 0;
+
+        /**
+         * @brief 在已固定的双向租约上零分配登记一次直通操作计数。
+         * @return 双向租约有效且叶直通计数登记成功时为 true，否则为 false。
+         */
+        [[nodiscard]] virtual auto TryBeginDuplexOperation() noexcept
+            -> bool = 0;
+
+        /** @brief 归还一次由 TryBeginDuplexOperation 登记的叶直通操作计数。 */
+        virtual auto EndDuplexOperation() noexcept
+            -> void = 0;
     };
 } // namespace Prism::Transport::Detail

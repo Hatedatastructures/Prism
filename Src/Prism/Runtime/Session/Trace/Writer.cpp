@@ -1,4 +1,7 @@
-/** @file Writer.cpp @brief 会话识别与认证日志实现。 */
+/**
+ * @file Writer.cpp
+ * @brief 会话识别与认证日志实现。
+ */
 #include <Prism/Contracts/Plane/DataPlane.hpp>
 #include <Prism/Infra/Text/Hex.hpp>
 #include <Prism/Network/HostText.hpp>

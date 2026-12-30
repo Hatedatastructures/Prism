@@ -1,4 +1,7 @@
-/** @file Lifecycle.hpp @brief Application 账户持久化 owner 的启动、预热和最终关闭。 */
+/**
+ * @file Lifecycle.hpp
+ * @brief Application 账户持久化 owner 的启动、预热和最终关闭。
+ */
 #pragma once
 
 #include <Prism/Application/Startup/State.hpp>

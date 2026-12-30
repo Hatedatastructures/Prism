@@ -6,7 +6,7 @@
 
 ## 当前实现与权威入口
 
-`Include/Prism/`、`Src/Prism/`、`Test/Prism/`、`Test/Performance/`、`Test/Stress/` 和 `Prism` 是当前正式实现及测试入口。公开的 `App::Start()` 声明位于 `Include/Prism/Application/App.hpp`，实现位于 `Src/Prism/Application/Startup/Start.cpp`；`Src/Prism/Application/Startup/StartTransaction.hpp` 是私有启动回滚实现，`Src/Prism/Application/PrismMain.cpp` 是最终可执行程序入口编译单元。
+`Include/Prism/`、`Src/Prism/`、`Test/Prism/`、`Test/Property/`、`Test/Performance/` 和 `Prism` 是当前正式实现及测试入口。公开的 `App::Start()` 声明位于 `Include/Prism/Application/App.hpp`，实现位于 `Src/Prism/Application/Startup/Start.cpp`；`Src/Prism/Application/Startup/StartTransaction.hpp` 是私有启动回滚实现，`Src/Prism/Application/PrismMain.cpp` 是最终可执行程序入口编译单元。
 
 当前文档入口：
 
@@ -85,7 +85,7 @@ ctest --test-dir build --output-on-failure -j 32
 - `PRISM_ENABLE_INTEROP=ON`：启用外部互操作 runner，默认 OFF
 - `PRISM_DEPS_CACHE=<dir>`：复用已有 `_deps/` 源码缓存
 
-依赖由 FetchContent 管理，当前主要依赖为 C++23、CMake 3.23+、Boost.Asio、BoringSSL、spdlog、glaze、BLAKE3、nghttp2 和 Google Benchmark；具体版本以 `CMakeLists.txt` 为准。Windows 系统库依赖为 `ws2_32`、`mswsock`、`crypt32`，实际链接项以 CMake target 为准。
+依赖由 FetchContent 管理，当前主要依赖为 C++23、CMake 3.23+、Boost.Asio、BoringSSL、glaze、BLAKE3、nghttp2、ngtcp2、nghttp3、SQLite、GoogleTest 和 Google Benchmark；具体版本以 `CMakeLists.txt` 为准。Windows 系统库依赖为 `ws2_32`、`mswsock`、`crypt32`，实际链接项以 CMake target 为准。
 
 ## 命名与编码规范
 
@@ -95,7 +95,7 @@ ctest --test-dir build --output-on-failure -j 32
 
 ## 测试
 
-Prism 功能测试和组件微基准位于 `Test/Prism/`。性能和压力源码分别位于 `Test/Performance/` 和 `Test/Stress/`。各测试按配置、Composition、协议 codec/session、Application/Boundary 真实装配、互操作、压力和性能分别验收。协议 factory 单测不等同于真实 listener、认证、stream/datagram、关闭链路通过。
+Prism 功能测试和组件微基准位于 `Test/Prism/`，属性与回归测试位于 `Test/Property/`，性能源码位于 `Test/Performance/`。各测试按配置、Composition、协议 codec/session、Application/Boundary 真实装配、互操作、压力和性能分别验收。协议 factory 单测不等同于真实 listener、认证、stream/datagram、关闭链路通过。
 
 - 测试的目录、命名、文件大小和异步生命周期按[测试代码风格](Docs/Standards/Coding.md#测试代码风格)执行。
 - 互操作和性能测试保留真实进程入口与测量边界；单独报告其执行状态，不用日志文本代替行为验收。

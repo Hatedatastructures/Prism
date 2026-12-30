@@ -1,4 +1,7 @@
-/** @file IoTransport.hpp @brief 唯一 typed I/O 前门、真实操作预约和原 executor 控制交付。 */
+/**
+ * @file IoTransport.hpp
+ * @brief 唯一 typed I/O 前门、真实操作预约和原 executor 控制交付。
+ */
 #pragma once
 #include <Prism/Contracts/Io/CloseAck.hpp>
 #include <Prism/Network/Transport/Activity/TrackedIo.hpp>

@@ -6,8 +6,8 @@
 #include <Prism/Protocols/Quic/Session/Reservation.hpp>
 #include <Prism/Protocols/Quic/Session/Types.hpp>
 
+#include <cstring>
 #include <memory>
-#include <stdexcept>
 #include <utility>
 
 namespace Prism::Quic::Detail
@@ -26,8 +26,18 @@ namespace Prism::Quic::Detail
         }
     }
 
-    QuicCore::OutboundReservation::OutboundReservation(QuicSession& Owner, const bool Control)
-        : Owner_(&Owner)
+    QuicCore::OutboundReservation::OutboundReservation(QuicSession* Owner, QuicPacket* Packet) noexcept
+        : Owner_(Owner), Packet_(Packet)
+    {
+    }
+
+    QuicCore::OutboundReservation::OutboundReservation(OutboundReservation&& Other) noexcept
+        : Owner_(std::exchange(Other.Owner_, nullptr)), Packet_(std::exchange(Other.Packet_, nullptr))
+    {
+    }
+
+    auto QuicCore::OutboundReservation::TryReserve(QuicSession& Owner, const bool Control)
+        -> std::expected<OutboundReservation, Prism::Fault::Failure>
     {
         bool AtCapacity = false;
         if (Control)
@@ -40,11 +50,11 @@ namespace Prism::Quic::Detail
         }
         if (AtCapacity)
         {
-            throw std::logic_error("QUIC outbound reservation exceeds its limit");
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         }
         Owner.Outbound_.emplace_back();
-        Packet_ = &Owner.Outbound_.back();
-        Packet_->Control = Control;
+        auto* Packet = &Owner.Outbound_.back();
+        Packet->Control = Control;
         if (Control)
         {
             ++Owner.OutboundControlPackets_;
@@ -54,6 +64,7 @@ namespace Prism::Quic::Detail
             ++Owner.OutboundDataPackets_;
         }
         ++Owner.OpenOutboundReservations_;
+        return OutboundReservation{&Owner, Packet};
     }
 
     QuicCore::OutboundReservation::~OutboundReservation() noexcept
@@ -85,20 +96,28 @@ namespace Prism::Quic::Detail
     auto QuicCore::OutboundReservation::Queue(const std::size_t Length, const ngtcp2_path& Path)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        if (Length == 0 || Length > Packet_->Data.size())
+        if (!Owner_ || !Packet_ || Length == 0 || Length > Packet_->Data.size())
         {
-            std::terminate();
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
         if (Owner_->Closed_)
         {
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         }
-        const auto Peer = QuicEndpoint(Path.remote);
-        if (!Peer)
+        if (Path.remote.addr != nullptr && Path.remote.addrlen == Owner_->Peer_.size() &&
+            std::memcmp(Path.remote.addr, Owner_->Peer_.data(), Path.remote.addrlen) == 0)
         {
-            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            Packet_->Peer = Owner_->Peer_;
         }
-        Packet_->Peer = *Peer;
+        else
+        {
+            const auto Peer = QuicEndpoint(Path.remote);
+            if (!Peer)
+            {
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            }
+            Packet_->Peer = *Peer;
+        }
         Packet_->Length = Length;
         auto* Owner = std::exchange(Owner_, nullptr);
         Owner->RetireOutboundReservation();

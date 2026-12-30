@@ -1,4 +1,7 @@
-/** @file ResolveOwner.hpp @brief DNS Resolver 门面到私有状态 owner 的窄调用契约。 */
+/**
+ * @file ResolveOwner.hpp
+ * @brief DNS Resolver 门面到私有状态 owner 的窄调用契约。
+ */
 #pragma once
 
 #include <Prism/Network/Dns/Config.hpp>

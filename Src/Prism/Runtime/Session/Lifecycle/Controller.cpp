@@ -1,4 +1,7 @@
-/** @file Controller.cpp @brief 会话取消交付、观察与关闭边界。 */
+/**
+ * @file Controller.cpp
+ * @brief 会话取消交付、观察与关闭边界。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
 

@@ -1,4 +1,7 @@
-/** @file Metrics.hpp @brief Application 进程统计查询的内部接口。 */
+/**
+ * @file Metrics.hpp
+ * @brief Application 进程统计查询的内部接口。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Metrics.hpp>

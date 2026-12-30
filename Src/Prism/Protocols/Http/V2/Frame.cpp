@@ -146,7 +146,8 @@ namespace Prism::Http2::Detail
     auto DecodeSettings(const std::span<const std::byte> Data)
         -> std::optional<std::vector<SettingsEntry>>
     {
-        if (Data.size() % 6 != 0)
+        constexpr std::size_t MaxSettingsEntries = 64U;
+        if (Data.size() % 6 != 0 || Data.size() > MaxSettingsEntries * 6U)
         {
             return std::nullopt;
         }

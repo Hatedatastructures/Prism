@@ -1,10 +1,21 @@
-set(PrismCompositionPublicHeaders
+set(PrismBuiltinCatalogPublicHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/Builtin/CapabilitySet.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/Builtin/Descriptor.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/Builtin/Protocols.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/Builtin/Registry.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/Builtin/Snapshot.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/ProtocolCatalog.hpp"
+)
+
+PrismAddStaticTarget(PrismBuiltinCatalog
+    SOURCES
+        Builtin/Registry.cpp
+        Builtin/Snapshot.cpp
+        Builtin/Protocols.cpp
+        ProtocolCatalog.cpp
+    HEADERS ${PrismBuiltinCatalogPublicHeaders})
+
+set(PrismCompositionPublicHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/Provider/BoundCatalog.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/MuxProvider.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Composition/CredentialPrepare.hpp"
@@ -41,10 +52,6 @@ PrismAddStaticTarget(PrismComposition
         InstancePrepare.cpp
         Provider/TlsOwner.cpp
         Provider/TlsCatalog.cpp
-        Builtin/Registry.cpp
-        Builtin/Snapshot.cpp
-        Builtin/Protocols.cpp
-        ProtocolCatalog.cpp
         Recognition/Tls/Factory.cpp
         Recognition/CandidateFactory.cpp
         Recognition/CandidateAuth.cpp

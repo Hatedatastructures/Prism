@@ -1,4 +1,7 @@
-/** @file Session.hpp @brief 原执行域独占中继的有界 socket 预约。 */
+/**
+ * @file Session.hpp
+ * @brief 原执行域独占中继的有界 socket 预约。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/CloseStore.hpp>
@@ -525,7 +528,10 @@ namespace Prism::Transport
             RelaySessionRetirementResult Result) noexcept
             -> void;
 
-        /** @brief 记录首个失败并请求关闭存储保留 owner。 @param Failure 待记录的失败。 */
+        /**
+         * @brief 记录首个失败并请求关闭存储保留 owner。
+         * @param Failure 待记录的失败。
+         */
         auto Record(Prism::Fault::Failure Failure) noexcept
             -> void;
 

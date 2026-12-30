@@ -1,4 +1,7 @@
-/** @file Event.cpp @brief 事件 JSON 编码实现。 */
+/**
+ * @file Event.cpp
+ * @brief 事件 JSON 编码实现。
+ */
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>
 #include <Prism/Application/Admin/Routes/Json/Event.hpp>
 #include <Prism/Application/Admin/Routes/Json/Flow.hpp>

@@ -1,4 +1,7 @@
-/** @file Config.cpp @brief 识别控制与清理辅助实现。 */
+/**
+ * @file Config.cpp
+ * @brief 识别控制与清理辅助实现。
+ */
 #include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
 

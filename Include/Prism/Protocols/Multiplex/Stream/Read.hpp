@@ -1,4 +1,7 @@
-/** @file Read.hpp @brief 多路复用流接收操作定义。 */
+/**
+ * @file Read.hpp
+ * @brief 多路复用流接收操作定义。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/Strand.hpp>
@@ -43,11 +46,9 @@ namespace Prism::Mux
             }
             if (RxOffset_ == Front.size())
             {
-                constexpr std::size_t MaxReusableFrame = 16U * 1024U;
-                if (Front.capacity() <= MaxReusableFrame && Front.capacity() > SpareRx_.capacity())
+                if (Session_)
                 {
-                    SpareRx_ = std::move(Rx_.front());
-                    SpareRx_.clear();
+                    Session_->RecycleRxBuffer(std::move(Rx_.front()));
                 }
                 Rx_.pop_front();
                 RxOffset_ = 0;
@@ -105,11 +106,9 @@ namespace Prism::Mux
                     }
                     if (RxOffset_ == Front.size())
                     {
-                        constexpr std::size_t MaxReusableFrame = 16U * 1024U;
-                        if (Front.capacity() <= MaxReusableFrame && Front.capacity() > SpareRx_.capacity())
+                        if (Session_)
                         {
-                            SpareRx_ = std::move(Rx_.front());
-                            SpareRx_.clear();
+                            Session_->RecycleRxBuffer(std::move(Rx_.front()));
                         }
                         Rx_.pop_front();
                         RxOffset_ = 0;

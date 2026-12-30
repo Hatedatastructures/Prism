@@ -1,4 +1,8 @@
-/** @file Rules.cpp @brief DNS 域名规则与黑名单实现。 */
+/**
+ * @file Rules.cpp
+ * @brief DNS 域名规则与黑名单实现。
+ */
+#include <Prism/Network/AddressPolicy.hpp>
 #include <Prism/Network/Dns/Rules.hpp>
 
 #include <boost/asio/ip/address.hpp>
@@ -117,7 +121,8 @@ namespace Prism::Network::Dns
         return *Parent.Children.emplace(std::string(Label), std::move(Child)).first->second;
     }
 
-    RulesEngine::RulesEngine(RulesOptions Options) : NetsV6_(std::move(Options.BlacklistV6))
+    RulesEngine::RulesEngine(RulesOptions Options)
+        : NetsV6_(std::move(Options.BlacklistV6)), BlockNonPublic_(Options.BlockNonPublic)
     {
         for (const auto& Address : Options.BlacklistAddrs)
         {
@@ -195,6 +200,10 @@ namespace Prism::Network::Dns
     auto RulesEngine::IsBlacklisted(const boost::asio::ip::address& Address) const noexcept
         -> bool
     {
+        if (BlockNonPublic_ && !Prism::Network::IsPublicAddress(Address))
+        {
+            return true;
+        }
         if (Address.is_v4())
         {
             const auto Raw = Address.to_v4().to_uint();

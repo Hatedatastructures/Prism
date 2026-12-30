@@ -1,4 +1,7 @@
-/** @file QuicInput.hpp @brief 共享的实际 QUIC listener 与 owning token 材料校验。 */
+/**
+ * @file QuicInput.hpp
+ * @brief 共享的实际 QUIC listener 与 owning token 材料校验。
+ */
 #pragma once
 #include <Prism/Contracts/Ingress/ProtocolConfig.hpp>
 #include <Prism/Contracts/Ingress/ProviderFailure.hpp>

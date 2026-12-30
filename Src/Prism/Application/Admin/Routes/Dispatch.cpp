@@ -1,4 +1,7 @@
-/** @file Dispatch.cpp @brief Operations typed 路由分发与请求解析实现。 */
+/**
+ * @file Dispatch.cpp
+ * @brief Operations typed 路由分发与请求解析实现。
+ */
 #include <Prism/Application/Admin/Routes/Admin.hpp>
 #include <Prism/Application/Admin/Routes/Dispatch.hpp>
 #include <Prism/Application/Admin/Routes/Reload.hpp>

@@ -1,4 +1,7 @@
-/** @file BindLifecycle.hpp @brief 协议绑定的实际退栈屏障、原 executor 退休及失败实物所有权。 */
+/**
+ * @file BindLifecycle.hpp
+ * @brief 协议绑定的实际退栈屏障、原 executor 退休及失败实物所有权。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
@@ -496,11 +499,17 @@ namespace Prism::Protocols
         [[nodiscard]] auto AcquireTransferNext() noexcept
             -> Prism::SharedIoTransport override;
 
-        /** @brief 查询本层预读及终态快照。 @return 始终返回有值的空状态；数据面透传给已预约的载体。 */
+        /**
+         * @brief 查询本层预读及终态快照。
+         * @return 始终返回有值的空状态；数据面透传给已预约的载体。
+         */
         [[nodiscard]] auto SnapshotTransferRead() const noexcept
             -> std::optional<TransferReadState> override;
 
-        /** @brief 获取传输对象的共享所有权。 @return 当前传输对象的共享引用。 */
+        /**
+         * @brief 获取传输对象的共享所有权。
+         * @return 当前传输对象的共享引用。
+         */
         [[nodiscard]] auto Owner()
             -> std::shared_ptr<BoundTransport>;
 

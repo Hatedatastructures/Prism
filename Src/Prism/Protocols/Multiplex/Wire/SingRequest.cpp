@@ -1,4 +1,7 @@
-/** @file SingRequest.cpp @brief sing-mux 请求读取与 terminal 保存实现。 */
+/**
+ * @file SingRequest.cpp
+ * @brief sing-mux 请求读取与 terminal 保存实现。
+ */
 #include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Protocols/Multiplex/Wire/Sing.hpp>
 

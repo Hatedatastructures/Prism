@@ -1,4 +1,7 @@
-/** @file JsonWriter.hpp @brief 只负责预算内 JSON 文本和精确转义的拥有型 writer。 */
+/**
+ * @file JsonWriter.hpp
+ * @brief 只负责预算内 JSON 文本和精确转义的拥有型 writer。
+ */
 #pragma once
 #include <Prism/Application/Admin/Http/Limits.hpp>
 #include <Prism/Infra/Memory/Container.hpp>

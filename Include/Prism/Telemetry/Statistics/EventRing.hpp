@@ -1,4 +1,7 @@
-/** @file EventRing.hpp @brief 真实保留、终态配额与可检测丢失区间的有界事件环。 */
+/**
+ * @file EventRing.hpp
+ * @brief 真实保留、终态配额与可检测丢失区间的有界事件环。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Statistics/Types.hpp>

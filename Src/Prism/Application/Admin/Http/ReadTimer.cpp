@@ -1,4 +1,7 @@
-/** @file ReadTimer.cpp @brief Operations HTTP 请求读取期限任务的生命周期实现。 */
+/**
+ * @file ReadTimer.cpp
+ * @brief Operations HTTP 请求读取期限任务的生命周期实现。
+ */
 
 #include <Prism/Application/Admin/Http/Detail/ReadTimer.hpp>
 

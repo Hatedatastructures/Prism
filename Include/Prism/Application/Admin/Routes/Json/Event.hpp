@@ -1,4 +1,7 @@
-/** @file Event.hpp @brief 管理事件 severity、详情与丢失区间的 JSON owner。 */
+/**
+ * @file Event.hpp
+ * @brief 管理事件 severity、详情与丢失区间的 JSON owner。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>

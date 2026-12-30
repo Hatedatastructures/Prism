@@ -287,6 +287,7 @@ namespace Prism::Boundary
                 }
                 Offset += ExtLen;
             }
+            Output.Complete = CompleteMessage;
             if (!CompleteMessage && Output.SniLength == 0U)
             {
                 return false;

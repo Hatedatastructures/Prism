@@ -1,4 +1,7 @@
-/** @file PacketSession.hpp @brief 单个 TUIC 连接的 UDP association 生命周期。 */
+/**
+ * @file PacketSession.hpp
+ * @brief 单个 TUIC 连接的 UDP association 生命周期。
+ */
 #pragma once
 #include <Prism/Contracts/Services/PayloadBudget.hpp>
 

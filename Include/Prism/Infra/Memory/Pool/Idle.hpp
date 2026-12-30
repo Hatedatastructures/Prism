@@ -1,4 +1,7 @@
-/** @file Idle.hpp @brief 按需创建并在完全空闲后回收的执行域内存池。 */
+/**
+ * @file Idle.hpp
+ * @brief 按需创建并在完全空闲后回收的执行域内存池。
+ */
 #pragma once
 
 #include <atomic>

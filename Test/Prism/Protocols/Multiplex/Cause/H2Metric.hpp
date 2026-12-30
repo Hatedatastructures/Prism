@@ -1,4 +1,7 @@
-/** @file H2Metric.hpp @brief 真实 Mux root 的 HTTP/2 刷写与读取辅助。 */
+/**
+ * @file H2Metric.hpp
+ * @brief 真实 Mux root 的 HTTP/2 刷写与读取辅助。
+ */
 #pragma once
 
 #include "../State/RootStats.hpp"

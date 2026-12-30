@@ -1,4 +1,7 @@
-/** @file Scope.cpp @brief Operations Streams 与 Tasks 父作用域解析实现。 */
+/**
+ * @file Scope.cpp
+ * @brief Operations Streams 与 Tasks 父作用域解析实现。
+ */
 #include <Prism/Application/Admin/Routes/RequestParser.hpp>
 #include <Prism/Application/Admin/Routes/Scope.hpp>
 #include <Prism/Application/Admin/Routes/Target.hpp>

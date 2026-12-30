@@ -123,7 +123,7 @@ IncludeCategories:
   - Regex: '^<(Prism|prism)/.*\.hpp>'
     Priority: 1
   # 第三方库
-  - Regex: '^<(boost|openssl|spdlog|glaze|blake3|nghttp2|benchmark|gtest|fmt)/'
+  - Regex: '^<(boost|openssl|glaze|blake3|nghttp2|benchmark|gtest|fmt)/'
     Priority: 2
   # 标准库
   - Regex: '^<[a-z_][a-z0-9_]*(/[^>]*)?>'

@@ -1,4 +1,7 @@
-/** @file Hy2ClientSrv.cpp @brief 测量 Hysteria2 客户端与服务端的吞吐和延迟。 */
+/**
+ * @file Hy2ClientSrv.cpp
+ * @brief 测量 Hysteria2 客户端与服务端的吞吐和延迟。
+ */
 #include "Hysteria2PeerKit.hpp"
 
 namespace

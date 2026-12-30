@@ -1,4 +1,7 @@
-/** @file Record.cpp @brief DNS 大端字段与完整资源记录的有界解析实现。 */
+/**
+ * @file Record.cpp
+ * @brief DNS 大端字段与完整资源记录的有界解析实现。
+ */
 #include <Prism/Network/Dns/Detail/Message/Record.hpp>
 
 #include <optional>

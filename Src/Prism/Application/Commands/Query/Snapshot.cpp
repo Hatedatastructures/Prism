@@ -1,4 +1,7 @@
-/** @file Snapshot.cpp @brief Operations 运行快照查询实现。 */
+/**
+ * @file Snapshot.cpp
+ * @brief Operations 运行快照查询实现。
+ */
 #include <Prism/Application/Commands/Query/Snapshot.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 

@@ -1,4 +1,7 @@
-/** @file TuicClientSrv.cpp @brief TUIC 客户端与服务端吞吐和延迟测量用例。 */
+/**
+ * @file TuicClientSrv.cpp
+ * @brief TUIC 客户端与服务端吞吐和延迟测量用例。
+ */
 #include <Prism/Protocols/Proxy/Tuic/Datagram/PairHelp.hpp>
 
 namespace

@@ -1,4 +1,7 @@
-/** @file InnerRoute.cpp @brief TLS 解包后的内层协议运行期分派。 */
+/**
+ * @file InnerRoute.cpp
+ * @brief TLS 解包后的内层协议运行期分派。
+ */
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Fault/Code.hpp>
@@ -6,7 +9,13 @@
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
 #include <Prism/Runtime/Recognition/Profile/Profile.hpp>
 
+#include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/use_awaitable.hpp>
+
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -20,6 +29,11 @@ namespace Prism::Recognition
 
     namespace
     {
+        /** @brief 内层协议探测总超时时长。 */
+        constexpr auto InnerProbeTimeout = std::chrono::seconds{5};
+        /** @brief 单连接内层协议认证/准备试探预算上限。 */
+        constexpr std::size_t MaxInnerPrepareTrials = 32U;
+
         /** @brief 检查内层协议候选并将入站流交给选中的工厂。 */
         class InnerProtocolFactory final : public Prism::Contract::StreamFactory
         {
@@ -37,6 +51,7 @@ namespace Prism::Recognition
                 std::vector<AcceptedCandidate> Accepted;
                 bool NeedMore{false};
                 bool Structural{false};
+                bool BudgetExceeded{false};
             };
 
             /** @brief 持有入站交付资源并借用胜出协议绑定。 */
@@ -50,14 +65,21 @@ namespace Prism::Recognition
                 Prism::Fault::Failure PendingReadFailure;
             };
 
-            [[nodiscard]] auto InspectCandidates(const ProbeSnapshot& Snapshot)
+            [[nodiscard]] auto InspectCandidates(const ProbeSnapshot& Snapshot,
+                std::vector<bool>& Rejected, std::size_t& PrepareTrials)
                 -> Net::awaitable<CandidateInspection>
             {
                 CandidateInspection Inspection;
-                for (const auto& Candidate : Candidates_)
+                for (std::size_t Index = 0; Index < Candidates_.size(); ++Index)
                 {
+                    if (Rejected[Index])
+                    {
+                        continue;
+                    }
+                    const auto& Candidate = Candidates_[Index];
                     if (!Candidate || !Candidate->Spec.Inspect)
                     {
+                        Rejected[Index] = true;
                         continue;
                     }
                     const auto State = Candidate->Spec.Inspect(Snapshot);
@@ -68,6 +90,7 @@ namespace Prism::Recognition
                     }
                     if (State != MatchState::Structural && State != MatchState::Authenticated)
                     {
+                        Rejected[Index] = true;
                         continue;
                     }
                     Inspection.Structural = true;
@@ -76,6 +99,12 @@ namespace Prism::Recognition
                         Inspection.Accepted.push_back({Candidate.get(), {}});
                         continue;
                     }
+                    if (PrepareTrials >= MaxInnerPrepareTrials)
+                    {
+                        Inspection.BudgetExceeded = true;
+                        co_return std::move(Inspection);
+                    }
+                    ++PrepareTrials;
                     PrepareResult Prepared;
                     if (Candidate->Spec.SyncPrepare)
                     {
@@ -95,8 +124,41 @@ namespace Prism::Recognition
                     {
                         Inspection.NeedMore = true;
                     }
+                    else
+                    {
+                        Rejected[Index] = true;
+                    }
                 }
                 co_return std::move(Inspection);
+            }
+
+            [[nodiscard]] static auto ReadWithDeadline(ProbeBuf& Buffer, Prism::IoTransport& Inbound,
+                const std::chrono::steady_clock::time_point Deadline)
+                -> Net::awaitable<ProbeReadResult>
+            {
+                using Net::experimental::awaitable_operators::operator||;
+
+                if (std::chrono::steady_clock::now() >= Deadline)
+                {
+                    co_return ProbeReadResult{RecognitionStatus::TimedOut, 0U,
+                        Prism::Fault::Failure{Prism::Fault::Code::Timeout}};
+                }
+                Net::steady_timer Timer(Inbound.Executor());
+                Timer.expires_at(Deadline);
+                boost::system::error_code TimerError;
+                auto Outcome = co_await (Buffer.ReadSomeWithTerminal(Inbound, ProbeBuf::InlineCapacity) ||
+                    Timer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError)));
+                if (Outcome.index() == 1U)
+                {
+                    if (TimerError == Net::error::operation_aborted)
+                    {
+                        co_return ProbeReadResult{RecognitionStatus::IoError, 0U,
+                            Prism::Fault::Failure{Prism::Fault::Code::Canceled}};
+                    }
+                    co_return ProbeReadResult{RecognitionStatus::TimedOut, 0U,
+                        Prism::Fault::Failure{Prism::Fault::Code::Timeout}};
+                }
+                co_return std::get<0>(std::move(Outcome));
             }
 
             [[nodiscard]] static auto SelectWinner(const std::vector<AcceptedCandidate>& Accepted)
@@ -152,12 +214,14 @@ namespace Prism::Recognition
                     co_return co_await Admission.Reject(Prism::Fault::Failure{Prism::Fault::Code::IoError});
                 }
                 auto PendingReadFailure = Prism::Fault::Failure{};
-                constexpr std::size_t ReadWindow = ProbeBuf::InlineCapacity;
+                const auto Deadline = std::chrono::steady_clock::now() + InnerProbeTimeout;
+                std::vector<bool> Rejected(Candidates_.size(), false);
+                std::size_t PrepareTrials = 0U;
                 for (;;)
                 {
                     if (Buffer.Empty())
                     {
-                        const auto Fill = co_await Buffer.ReadSomeWithTerminal(*Input.Inbound, ReadWindow);
+                        const auto Fill = co_await ReadWithDeadline(Buffer, *Input.Inbound, Deadline);
                         if (Fill.Added == 0U)
                         {
                             co_return co_await Admission.Reject(FailureFromFill(Fill));
@@ -168,7 +232,12 @@ namespace Prism::Recognition
                         }
                     }
                     const auto Snapshot = ProbeSnapshot::FromBorrowed(Buffer.Data());
-                    const auto Inspection = co_await InspectCandidates(Snapshot);
+                    const auto Inspection = co_await InspectCandidates(Snapshot, Rejected, PrepareTrials);
+                    if (Inspection.BudgetExceeded)
+                    {
+                        co_return co_await Admission.Reject(
+                            Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
+                    }
                     const auto WinnerResult = SelectWinner(Inspection.Accepted);
                     if (!WinnerResult)
                     {
@@ -193,7 +262,7 @@ namespace Prism::Recognition
                         co_return co_await Admission.Reject(
                             Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
                     }
-                    const auto Fill = co_await Buffer.ReadSomeWithTerminal(*Input.Inbound, ReadWindow);
+                    const auto Fill = co_await ReadWithDeadline(Buffer, *Input.Inbound, Deadline);
                     if (Fill.Added == 0U)
                     {
                         co_return co_await Admission.Reject(FailureFromFill(Fill));

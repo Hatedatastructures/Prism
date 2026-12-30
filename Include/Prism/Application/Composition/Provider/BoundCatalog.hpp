@@ -1,4 +1,7 @@
-/** @file BoundCatalog.hpp @brief 已发布 provider binding 与 传输 owner 的物理退休目录。 */
+/**
+ * @file BoundCatalog.hpp
+ * @brief 已发布 provider binding 与 传输 owner 的物理退休目录。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/MuxProvider.hpp>

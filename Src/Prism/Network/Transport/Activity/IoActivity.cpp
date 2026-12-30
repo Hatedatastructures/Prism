@@ -1,4 +1,7 @@
-/** @file IoActivity.cpp @brief typed I/O预约、completion回收与Drain状态实现。 */
+/**
+ * @file IoActivity.cpp
+ * @brief typed I/O预约、completion回收与Drain状态实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>

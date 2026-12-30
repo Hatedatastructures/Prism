@@ -1,4 +1,7 @@
-/** @file Pipeline.cpp @brief 基于 Profile 的正式识别入口实现。 */
+/**
+ * @file Pipeline.cpp
+ * @brief 基于 Profile 的正式识别入口实现。
+ */
 #include <Prism/Runtime/Recognition/Candidate/Pipeline.hpp>
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
 #include <Prism/Runtime/Recognition/Profile/ConfigMode.hpp>

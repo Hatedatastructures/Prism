@@ -1,4 +1,7 @@
-/** @file RetirementAck.cpp @brief 真实任务退休回执及并发等待实现。 */
+/**
+ * @file RetirementAck.cpp
+ * @brief 真实任务退休回执及并发等待实现。
+ */
 #include <Prism/Infra/Lifecycle/RetirementAck.hpp>
 
 #include <boost/asio/any_io_executor.hpp>

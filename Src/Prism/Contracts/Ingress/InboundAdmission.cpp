@@ -1,4 +1,7 @@
-/** @file InboundAdmission.cpp @brief 入站准入与失败资源退休实现。 */
+/**
+ * @file InboundAdmission.cpp
+ * @brief 入站准入与失败资源退休实现。
+ */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>
 

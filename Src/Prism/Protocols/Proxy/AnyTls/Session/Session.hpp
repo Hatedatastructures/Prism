@@ -1,4 +1,7 @@
-/** @file Session.hpp @brief AnyTLS 正式根：认证 lease 一次 Run 移交和全部真实 task drain。 */
+/**
+ * @file Session.hpp
+ * @brief AnyTLS 正式根：认证 lease 一次 Run 移交和全部真实 task drain。
+ */
 #pragma once
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 #include <Prism/Protocols/Proxy/AnyTls/AnyTls.hpp>
@@ -533,26 +536,7 @@ namespace Prism::Anytls::Detail
          */
         [[nodiscard]] static auto Create(Prism::Contract::MuxRootTicket& Request,
             Prism::Contract::StreamServices Services)
-            -> std::expected<std::shared_ptr<Session>, Prism::Fault::Failure>
-        {
-            if (!Request.BeginSessionCreation())
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            }
-            const auto Inbound = Request.Inbound();
-            if (!Inbound || !Request.GenerationUseState())
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            }
-            auto Connection = std::static_pointer_cast<Conn<>>(Inbound);
-            auto State = std::make_shared<Prism::Anytls::Detail::State>(std::move(Connection),
-                std::move(Services), Request.GenerationUseState());
-            auto Owner = std::shared_ptr<Session>(new Session(std::move(State)));
-            Request.AttachSession(Owner);
-            Owner->State_->ParentStreamLease = Request.TakeParentStreamLease();
-            Owner->State_->GenerationLease = Request.TakeGenerationUseLease();
-            return Owner;
-        }
+            -> std::expected<std::shared_ptr<Session>, Prism::Fault::Failure>;
 
         /** @brief 请求关闭会话；析构不等待活动排空。 */
         ~Session() override
@@ -569,11 +553,17 @@ namespace Prism::Anytls::Detail
         auto Run(Prism::Contract::MuxRootRequest Request)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
 
-        /** @brief 暴露 AnyTLS 已有 task tree 的唯一协议活动 owner。 @return 共享持有的活动回执。 */
+        /**
+         * @brief 暴露 AnyTLS 已有 task tree 的唯一协议活动 owner。
+         * @return 共享持有的活动回执。
+         */
         [[nodiscard]] auto Activity() const
             -> std::shared_ptr<Prism::Contract::TransportAction> override;
 
-        /** @brief 查询根会话资源是否退休。 @return 资源已退休时返回 true，否则返回 false。 */
+        /**
+         * @brief 查询根会话资源是否退休。
+         * @return 资源已退休时返回 true，否则返回 false。
+         */
         [[nodiscard]] auto IsRetired() const noexcept
             -> bool override;
 
@@ -586,7 +576,10 @@ namespace Prism::Anytls::Detail
             -> void override;
 
     private:
-        /** @brief 接管根状态并创建活动回执。 @param Value 按值持有的根状态。 */
+        /**
+         * @brief 接管根状态并创建活动回执。
+         * @param Value 按值持有的根状态。
+         */
         explicit Session(std::shared_ptr<State> Value);
 
         /** @brief 会话共享持有的根状态。 */

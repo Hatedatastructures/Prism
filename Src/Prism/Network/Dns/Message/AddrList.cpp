@@ -1,4 +1,7 @@
-/** @file AddrList.cpp @brief DNS 地址列表的存储与池块构建实现。 */
+/**
+ * @file AddrList.cpp
+ * @brief DNS 地址列表的存储与池块构建实现。
+ */
 #include <Prism/Network/Dns/Message/AddrList.hpp>
 
 #include <cassert>

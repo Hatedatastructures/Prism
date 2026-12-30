@@ -1,4 +1,7 @@
-/** @file StreamWire.hpp @brief Hysteria2 原始流请求和响应的内部 wire 接口。 */
+/**
+ * @file StreamWire.hpp
+ * @brief Hysteria2 原始流请求和响应的内部 wire 接口。
+ */
 #pragma once
 
 #include <Prism/Network/Target.hpp>

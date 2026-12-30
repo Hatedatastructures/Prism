@@ -1,4 +1,7 @@
-/** @file TopoModes.hpp @brief Mux 出站拓扑实验的模式选择。 */
+/**
+ * @file TopoModes.hpp
+ * @brief Mux 出站拓扑实验的模式选择。
+ */
 #pragma once
 
 #include <Prism/Network/Dialer/Egress.hpp>

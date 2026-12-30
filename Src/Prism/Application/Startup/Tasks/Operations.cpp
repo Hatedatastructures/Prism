@@ -1,4 +1,9 @@
-/** @file Operations.cpp @brief 管理服务身份、Fail-Closed 管理员认证与启动实现。 */
+/**
+ * @file Operations.cpp
+ * @brief 管理服务身份、Fail-Closed 管理员认证与启动实现。
+ */
+
+#include <Prism/Application/Startup/Tasks/Operations.hpp>
 
 #include <Prism/Application/Admin/Controller.hpp>
 #include <Prism/Application/Admin/SessionStore.hpp>
@@ -7,12 +12,14 @@
 #include <Prism/Application/Startup/Plan/Generation.hpp>
 #include <Prism/Application/Startup/State.hpp>
 #include <Prism/Application/Startup/Tasks/Errors.hpp>
-#include <Prism/Application/Startup/Tasks/Operations.hpp>
 #include <Prism/Application/Storage/StoreRun.hpp>
 #include <Prism/Infra/Crypto/PasswordHash.hpp>
+#include <Prism/Runtime/Control/GenerationPublish.hpp>
+#include <Prism/Telemetry/Statistics/EventRing.hpp>
 
 #include <boost/asio/post.hpp>
 
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -160,13 +167,47 @@ namespace Prism::Application::Startup::OperationsPhase
             return Detail;
         }
 
-        /** @brief 在锁外构造并向控制线程 EventRing 投递脱敏认证审计事件。 */
+        /**
+         * @brief 在控制线程补全进程身份并写入事件环。
+         * @param Runtime 可能已结束的应用状态。
+         * @param Event 管理线程已复制的事件，优先使用产生事件时的代次标识。
+         */
+        auto AppendAuditEvent(const std::shared_ptr<App::AppState>& Runtime,
+            Prism::Statistics::DetailedEvent Event)
+            -> void
+        {
+            const bool HasDestination = Runtime && Runtime->Events && Runtime->Process;
+            if (!HasDestination)
+            {
+                return;
+            }
+            if (!Event.Generation)
+            {
+                // 关闭时发布器先于管理服务清空。最后的配置只允许在控制线程读取。
+                if (!Runtime->Generation)
+                {
+                    return;
+                }
+                Event.Generation = Runtime->Generation->Id();
+            }
+            Event.Process = Runtime->Process->Id();
+            if (!Runtime->Events->Append(std::move(Event)))
+            {
+                Runtime->ObservationFailures.fetch_add(1U, std::memory_order_relaxed);
+            }
+        }
+
+        /**
+         * @brief 在管理线程读取一次原子发布快照，仅向控制线程传递代次标识和事件值。
+         * @param WeakRuntime 投递期间尝试锁定的应用状态。
+         * @param Audit 只在本次调用中借用的脱敏审计事实。
+         */
         auto PostAuditEvent(std::weak_ptr<App::AppState> WeakRuntime,
             const Prism::Operations::AuthAuditEvent& Audit)
             -> void
         {
             const auto Locked = WeakRuntime.lock();
-            if (!Locked || !Locked->Events || !Locked->Process || !Locked->Generation)
+            if (!Locked)
             {
                 return;
             }
@@ -175,8 +216,10 @@ namespace Prism::Application::Startup::OperationsPhase
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::system_clock::now().time_since_epoch())
                     .count());
-            Event.Generation = Locked->Generation->Id();
-            Event.Process = Locked->Process->Id();
+            if (const auto Published = Locked->GenerationPublisher->Current())
+            {
+                Event.Generation = Published->Id();
+            }
             const bool IsSuccess = Audit.Kind == Prism::Operations::AuthAuditKind::LoginSucceeded ||
                 Audit.Kind == Prism::Operations::AuthAuditKind::LoggedOut ||
                 Audit.Kind == Prism::Operations::AuthAuditKind::RevokedAll;
@@ -194,22 +237,19 @@ namespace Prism::Application::Startup::OperationsPhase
             boost::asio::post(Locked->Io,
                 [WeakRuntime = std::move(WeakRuntime), Event = std::move(Event)]() mutable
                 {
-                    if (const auto Active = WeakRuntime.lock(); Active && Active->Events)
-                    {
-                        (void)Active->Events->Append(std::move(Event));
-                    }
+                    AppendAuditEvent(WeakRuntime.lock(), std::move(Event));
                 });
         }
 
-        /** @brief 构造向控制线程 EventRing 投递审计事件的弱引用回调。 */
-        [[nodiscard]] auto MakeAuditCallback(const std::shared_ptr<App::AppState>& Runtime)
-            -> Prism::Operations::SessionStore::AuditCallback
-        {
-            std::weak_ptr<App::AppState> WeakRuntime = Runtime;
-            return [WeakRuntime](const Prism::Operations::AuthAuditEvent& Audit)
-            { PostAuditEvent(WeakRuntime, Audit); };
-        }
     } // namespace
+
+    auto MakeAuditCallback(const std::shared_ptr<App::AppState>& Runtime)
+        -> Prism::Operations::SessionStore::AuditCallback
+    {
+        std::weak_ptr<App::AppState> WeakRuntime = Runtime;
+        return [WeakRuntime](const Prism::Operations::AuthAuditEvent& Audit)
+        { PostAuditEvent(WeakRuntime, Audit); };
+    }
 
     [[nodiscard]] auto CreateIdentity(const Prism::ProcessId Process,
         const Prism::Application::Storage::StoreRun& Storage, const Prism::Runtime::TrafficCnt* Traffic)

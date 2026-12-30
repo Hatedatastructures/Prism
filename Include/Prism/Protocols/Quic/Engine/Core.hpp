@@ -14,98 +14,6 @@ namespace Prism::Quic::Detail
     class QuicCore : public ConnState
     {
     protected:
-        using ConnState::BoundedFailure_;
-        using ConnState::CallbackOwnersRetiredAtomic_;
-        using ConnState::Closed_;
-        using ConnState::ClosedAtomic_;
-        using ConnState::CloseDeferred_;
-        using ConnState::CloseNotified_;
-        using ConnState::Closing_;
-        using ConnState::Conn_;
-        using ConnState::Datagram_;
-        using ConnState::DatagramHandle_;
-        using ConnState::DatagramRetryEpoch_;
-        using ConnState::DatagramRetryWaiters_;
-        using ConnState::DatagramWriteStarted_;
-        using ConnState::DroppedDatagramsAtomic_;
-        using ConnState::Executor_;
-        using ConnState::ExpectedAlpn_;
-        using ConnState::ExpectedServerName_;
-        using ConnState::ExternalReceive_;
-        using ConnState::Fatal_;
-        using ConnState::FlowNotify_;
-        using ConnState::FlushPending_;
-        using ConnState::HandshakeNotify_;
-        using ConnState::HandshakeReadyAtomic_;
-        using ConnState::HandshakeResult_;
-        using ConnState::HandshakeSignaled_;
-        using ConnState::HandshakeTimeout_;
-        using ConnState::IdleTimeout_;
-        using ConnState::IncomingNotify_;
-        using ConnState::IncomingStreams_;
-        using ConnState::IncomingUnidirectionalNotify_;
-        using ConnState::IncomingUnidirectionalStreams_;
-        using ConnState::LocalCid_;
-        using ConnState::LocalEndpoint_;
-        using ConnState::Loops_;
-        using ConnState::MaxActiveBidirectionalStreams_;
-        using ConnState::NativeCallbackDepth_;
-        using ConnState::NativeHandlesRetiredAtomic_;
-        using ConnState::OnClosed_;
-        using ConnState::OnDatagram_;
-        using ConnState::OnEstablished_;
-        using ConnState::OnExporter_;
-        using ConnState::OnLifecycle_;
-        using ConnState::OnPeerChange_;
-        using ConnState::OnStream_;
-        using ConnState::OnUnidirectional_;
-        using ConnState::OpenOutboundReservations_;
-        using ConnState::Outbound_;
-        using ConnState::OutboundControlPackets_;
-        using ConnState::OutboundDataPackets_;
-        using ConnState::OutboundSpaceNotify_;
-        using ConnState::Paths_;
-        using ConnState::Peer_;
-        using ConnState::PendingFlowWaiters_;
-        using ConnState::PendingOutboundSpaceWaiters_;
-        using ConnState::PendingReceiptWaiters_;
-        using ConnState::PendingSendDrainWaiters_;
-        using ConnState::PendingWriteProgressWaiters_;
-        using ConnState::PendingWriteWaiters_;
-        using ConnState::ProtocolExecutor_;
-        using ConnState::ProtocolReadyAtomic_;
-        using ConnState::PumpTimer_;
-        using ConnState::Random_;
-        using ConnState::RandomFailed_;
-        using ConnState::ReceiptPermit_;
-        using ConnState::ReceiveIngress_;
-        using ConnState::ReceiveLoopReadyAtomic_;
-        using ConnState::ReceiveNotify_;
-        using ConnState::ReceiveProducerNotify_;
-        using ConnState::ReceiveProducers_;
-        using ConnState::RemoteCid_;
-        using ConnState::Role_;
-        using ConnState::RolledBackOutboundPackets_;
-        using ConnState::SendCancellation_;
-        using ConnState::Sender_;
-        using ConnState::SendFailure_;
-        using ConnState::SendInFlight_;
-        using ConnState::Sending_;
-        using ConnState::SendingReceipt_;
-        using ConnState::SendNotify_;
-        using ConnState::ServerName_;
-        using ConnState::ServerReady_;
-        using ConnState::Socket_;
-        using ConnState::SocketReadyAtomic_;
-        using ConnState::SocketToken_;
-        using ConnState::Ssl_;
-        using ConnState::Started_;
-        using ConnState::Streams_;
-        using ConnState::TlsContext_;
-        using ConnState::TlsContextOwner_;
-        using ConnState::WritePermit_;
-        using ConnState::WriteProgressNotify_;
-
         /**
          * @brief 按客户端或服务端端点配置构造内部状态。
          * @tparam EndpointOptions 受约束的端点配置类型。
@@ -194,44 +102,90 @@ namespace Prism::Quic::Detail
         [[nodiscard]] auto InitializeTls(bool Server)
             -> bool;
 
-        /** @brief 从连接的随机源填充字节。 @param Destination 接收缓冲。 @param Length 字节数。 @return 成功为 true。 */
+        /**
+         * @brief 从连接的随机源填充字节。
+         * @param Destination 接收缓冲。
+         * @param Length 字节数。
+         * @return 成功为 true。
+         */
         [[nodiscard]] auto FillRandom(std::uint8_t* Destination, std::size_t Length) const
             -> bool;
 
-        /** @brief 解析并读取一个 QUIC UDP 包。 @param From 来源地址。 @param Data 借用包内容。 @param DeferFlush 是否延后冲刷以合并批处理。 @return 处理结果。 */
+        /** @brief 单包解码读取时的批处理控制参数。 */
+        struct DecodeReadOptions final
+        {
+            /** @brief 是否延后冲刷以合并批处理。 */
+            bool DeferFlush{false};
+            /** @brief 可选批处理共享时间戳；为零时实时采样。 */
+            ngtcp2_tstamp Timestamp{0};
+        };
+
+        /**
+         * @brief 解析并读取一个 QUIC UDP 包。
+         * @param From 来源地址。
+         * @param Data 借用包内容。
+         * @param Options 批处理延后冲刷与共享时间戳选项。
+         * @return 处理结果。
+         */
         [[nodiscard]] auto DecodeAndRead(const Udp::endpoint& From, std::span<const std::byte> Data,
-            bool DeferFlush = false)
+            DecodeReadOptions Options)
             -> DecodeResult;
 
         /** @brief 在批接收结束后统一冲刷出站包并唤醒等待者。 */
         auto FlushAfterReceiveBurst()
             -> void;
 
-        /** @brief 检查连接是否仍持有传输载体。 @return 原生句柄和 TLS 会话均可用时为 true。 */
+        /** @brief 合并当前事件循环轮次内的流读取窗口更新，避免逐流重复冲刷。 */
+        auto ScheduleReadFlush() noexcept
+            -> void;
+
+        /**
+         * @brief 检查连接是否仍持有传输载体。
+         * @return 原生句柄和 TLS 会话均可用时为 true。
+         */
         [[nodiscard]] auto HasTransportCarrier() const noexcept
             -> bool;
 
-        /** @brief 运行并登记连接生命周期循环。 @param Kind 循环角色分类。 @return 等待循环及登记结束。 */
+        /**
+         * @brief 运行并登记连接生命周期循环。
+         * @param Kind 循环角色分类。
+         * @return 等待循环及登记结束。
+         */
         [[nodiscard]] auto RunTrackedLoop(LoopKind Kind)
             -> Net::awaitable<void>;
 
-        /** @brief 等待 socket 可读并驱动原生接收。 @return 等待接收循环退出。 */
+        /**
+         * @brief 等待 socket 可读并驱动原生接收。
+         * @return 等待接收循环退出。
+         */
         [[nodiscard]] auto RunReceiveLoop()
             -> Net::awaitable<void>;
 
-        /** @brief 消费外部接收入口。 @return 等待入口封止并退出。 */
+        /**
+         * @brief 消费外部接收入口。
+         * @return 等待入口封止并退出。
+         */
         [[nodiscard]] auto RunIngressReceiveLoop()
             -> Net::awaitable<void>;
 
-        /** @brief 串行发送出站 QUIC 包。 @return 等待发送循环退出。 */
+        /**
+         * @brief 串行发送出站 QUIC 包。
+         * @return 等待发送循环退出。
+         */
         [[nodiscard]] auto RunSendLoop()
             -> Net::awaitable<void>;
 
-        /** @brief 推进 ngtcp2 定时构建。 @return 等待泵循环退出。 */
+        /**
+         * @brief 推进 ngtcp2 定时构建。
+         * @return 等待泵循环退出。
+         */
         [[nodiscard]] auto RunPumpLoop()
             -> Net::awaitable<void>;
 
-        /** @brief 将已接纳包写入发送路径。 @return 等待包写循环退出。 */
+        /**
+         * @brief 将已接纳包写入发送路径。
+         * @return 等待包写循环退出。
+         */
         [[nodiscard]] auto RunDatagramWriteLoop()
             -> Net::awaitable<void>;
 
@@ -246,7 +200,10 @@ namespace Prism::Quic::Detail
         auto AdvancePumpTimer(ngtcp2_tstamp Deadline)
             -> void;
 
-        /** @brief 等待在途 socket 发送退出。 @return 正常排空时为 true。 */
+        /**
+         * @brief 等待在途 socket 发送退出。
+         * @return 正常排空时为 true。
+         */
         [[nodiscard]] auto WaitForSendDrain()
             -> Net::awaitable<bool>;
 
@@ -269,7 +226,10 @@ namespace Prism::Quic::Detail
             Net::cancellation_slot Slot, const std::atomic<bool>* CancelRequested = nullptr)
             -> Net::awaitable<boost::system::error_code>;
 
-        /** @brief 检查是否有出站包发送额度。 @return 有空闲槽位时为 true。 */
+        /**
+         * @brief 检查是否有出站包发送额度。
+         * @return 有空闲槽位时为 true。
+         */
         [[nodiscard]] auto HasOutboundSpace() const noexcept
             -> bool;
 
@@ -367,7 +327,10 @@ namespace Prism::Quic::Detail
         auto WakeWriteProgressWaiters()
             -> void;
 
-        /** @brief 唤醒连接级流控等待者。 @return 唤醒的等待者数。 */
+        /**
+         * @brief 唤醒连接级流控等待者。
+         * @return 唤醒的等待者数。
+         */
         [[nodiscard]] auto WakeFlowWaiters()
             -> std::size_t;
 
@@ -431,7 +394,10 @@ namespace Prism::Quic::Detail
         [[nodiscard]] static auto DrainOwned(std::shared_ptr<QuicSession> Owner)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-        /** @brief 当前执行域关闭并排空连接。 @return 等待排空结束并交付结果。 */
+        /**
+         * @brief 当前执行域关闭并排空连接。
+         * @return 等待排空结束并交付结果。
+         */
         [[nodiscard]] auto DrainOnExecutor()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
@@ -482,7 +448,10 @@ namespace Prism::Quic::Detail
         auto LeaveReceiveProducer() noexcept
             -> void;
 
-        /** @brief 封止并排空外部接收入口。 @return 等待已登记生产者退出。 */
+        /**
+         * @brief 封止并排空外部接收入口。
+         * @return 等待已登记生产者退出。
+         */
         [[nodiscard]] auto DrainReceiveIngress()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
@@ -581,15 +550,26 @@ namespace Prism::Quic::Detail
         auto OnDatagram(std::span<const std::byte> Data)
             -> void;
 
-        /** @brief 处理 ngtcp2 握手完成回调。 @return ngtcp2 回调状态码。 */
+        /**
+         * @brief 处理 ngtcp2 握手完成回调。
+         * @return ngtcp2 回调状态码。
+         */
         auto OnHandshakeComplete()
             -> int;
 
-        /** @brief 发布服务端连接生命周期事件。 @param Stage 阶段。 @param Code 可选事件代码。 */
+        /**
+         * @brief 发布服务端连接生命周期事件。
+         * @param Stage 阶段。
+         * @param Code 可选事件代码。
+         */
         auto EmitLifecycle(Prism::Quic::ServerLifecycleStage Stage, std::int64_t Code = 0) noexcept
             -> void;
 
-        /** @brief 校验并提交一个路径候选。 @param Candidate 借用路径候选。 @return 通过并提交时为 true。 */
+        /**
+         * @brief 校验并提交一个路径候选。
+         * @param Candidate 借用路径候选。
+         * @return 通过并提交时为 true。
+         */
         [[nodiscard]] auto CommitValidatedPath(const PathCandidate& Candidate)
             -> bool;
     };

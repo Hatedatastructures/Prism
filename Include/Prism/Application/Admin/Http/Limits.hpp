@@ -1,4 +1,7 @@
-/** @file Limits.hpp @brief 管理 HTTP 请求和 JSON 响应的唯一容量定义。 */
+/**
+ * @file Limits.hpp
+ * @brief 管理 HTTP 请求和 JSON 响应的唯一容量定义。
+ */
 #pragma once
 #include <cstddef>
 

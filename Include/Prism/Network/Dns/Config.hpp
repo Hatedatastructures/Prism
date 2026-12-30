@@ -172,6 +172,8 @@ namespace Prism::Network::Dns
         std::vector<boost::asio::ip::network_v4> BlacklistV4;
         /** @brief IPv6 黑名单网段。 */
         std::vector<boost::asio::ip::network_v6> BlacklistV6;
+        /** @brief 是否直接按出站公网策略屏蔽全部非公网地址。 */
+        bool BlockNonPublic{false};
 
         /** @brief 是否启用结果缓存。 */
         bool CacheEnabled{true};

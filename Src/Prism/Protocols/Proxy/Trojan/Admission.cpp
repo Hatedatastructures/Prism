@@ -1,4 +1,7 @@
-/** @file Admission.cpp @brief Trojan ingress 发布与目标转换实现。 */
+/**
+ * @file Admission.cpp
+ * @brief Trojan ingress 发布与目标转换实现。
+ */
 #include <Prism/Contracts/Transport/MuxRootTicket.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Admission.hpp>

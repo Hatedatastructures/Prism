@@ -1,4 +1,7 @@
-/** @file TlsStream.cpp @brief 公开 TLS facade 与私有 engine 的 owning 转发。 */
+/**
+ * @file TlsStream.cpp
+ * @brief 公开 TLS facade 与私有 engine 的 owning 转发。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>

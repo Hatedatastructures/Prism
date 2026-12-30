@@ -1,4 +1,7 @@
-/** @file Writer.hpp @brief XUDP 唯一完整回包 writer 与拥有值 completion。 */
+/**
+ * @file Writer.hpp
+ * @brief XUDP 唯一完整回包 writer 与拥有值 completion。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/Result.hpp>

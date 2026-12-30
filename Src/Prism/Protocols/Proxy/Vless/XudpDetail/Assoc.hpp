@@ -1,4 +1,7 @@
-/** @file Assoc.hpp @brief 每 id 独立的 DNS/send/receive 全阶段期限和真实 drain。 */
+/**
+ * @file Assoc.hpp
+ * @brief 每 id 独立的 DNS/send/receive 全阶段期限和真实 drain。
+ */
 #pragma once
 #include <Prism/Infra/Support/FlowSink.hpp>
 #include <Prism/Protocols/Common/Packet/OperationDeadline.hpp>

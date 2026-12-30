@@ -1,4 +1,7 @@
-/** @file Association.cpp @brief TUIC UDP association 收发任务与排空实现。 */
+/**
+ * @file Association.cpp
+ * @brief TUIC UDP association 收发任务与排空实现。
+ */
 #include <Prism/Protocols/Proxy/Tuic/Detail/PacketState.hpp>
 #include <optional>
 

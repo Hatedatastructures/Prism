@@ -1,4 +1,7 @@
-/** @file H2Multi.cpp @brief 单 H2Mux 载体的 1/2/3/4/8 流共享窗口与 Flush 诊断。 */
+/**
+ * @file H2Multi.cpp
+ * @brief 单 H2Mux 载体的 1/2/3/4/8 流共享窗口与 Flush 诊断。
+ */
 
 #include <Prism/Contracts/Io/TransportAction.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>

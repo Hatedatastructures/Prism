@@ -136,7 +136,7 @@ namespace Prism::Trusttunnel::Detail
         }
         // 写泵负责帧装配、流控和物理写；成功回执表示数据已移交，
         // 不表示底层物理写已完成。
-        const auto Written = co_await Wire->WriteData(Value.StreamId, Value.Data);
+        const auto Written = co_await Wire->WriteDataParts(Value.StreamId, {}, Value.Data);
         if (Written.Failure.Failed())
         {
             co_return std::unexpected(Written.Failure);
@@ -299,8 +299,9 @@ namespace Prism::Trusttunnel::Detail
     auto RunHttp2ClientDriver(std::shared_ptr<Http2ClientState> State)
         -> Net::awaitable<Prism::Fault::Failure>
     {
-        std::array<std::byte, 16384> Buffer{};
+        std::vector<std::byte> Buffer(65536U);
         Prism::Fault::Failure Failure;
+        std::size_t SyncReads = 0U;
         while (true)
         {
             Prism::IoResult Part;
@@ -309,20 +310,34 @@ namespace Prism::Trusttunnel::Detail
             {
                 Plane = State->Wire->Plane();
             }
-            if (Plane)
+            if (!Plane)
             {
-                Part = co_await Plane->ReadSome(Buffer);
+                Part.Failure = {Prism::Fault::Code::IoError};
+            }
+            else if (SyncReads < 4U)
+            {
+                if (const auto Sync = Plane->TryReadSomeSync(Buffer))
+                {
+                    Part = *Sync;
+                    ++SyncReads;
+                }
+                else
+                {
+                    SyncReads = 0U;
+                    Part = co_await Plane->ReadSome(Buffer);
+                }
             }
             else
             {
-                Part.Failure = {Prism::Fault::Code::IoError};
+                SyncReads = 0U;
+                Part = co_await Plane->ReadSome(Buffer);
             }
             const auto Step = ProcessHttp2ReadCompletion(
                 Http2ReadCompletion{std::span<const std::byte>(Buffer), Part}, State->Session);
             // 读路径不因 wire 背压挂起：控制帧经泵的同步冲刷进批次，背压由泵内写协程承担。
             if (!Step.Terminal && State->Session->PendingOutputBytes() != 0)
             {
-                const auto Flushed = co_await State->Wire->FlushControl();
+                const auto Flushed = State->Wire->PostControl();
                 if (!Flushed)
                 {
                     Failure = Flushed.error();

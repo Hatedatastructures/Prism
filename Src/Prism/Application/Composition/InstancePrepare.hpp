@@ -1,4 +1,7 @@
-/** @file InstancePrepare.hpp @brief 每个正式 proxy provider 的唯一冷 credential/Prepare 分派。 */
+/**
+ * @file InstancePrepare.hpp
+ * @brief 每个正式 proxy provider 的唯一冷 credential/Prepare 分派。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/ProtocolCatalog.hpp>

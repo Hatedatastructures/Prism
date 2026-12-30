@@ -1,11 +1,9 @@
 PrismAddStaticTarget(PrismResource
     SOURCES
-        Executor.cpp
         Process.cpp
         WorkerMemory.cpp
         Worker.cpp
     HEADERS
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Resource/Executor.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Resource/Process.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Resource/Worker.hpp"
     PRIVATE_HEADERS

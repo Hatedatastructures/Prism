@@ -1,4 +1,7 @@
-/** @file ReplyDone.cpp @brief 响应完整写出的 strand owner 实现。 */
+/**
+ * @file ReplyDone.cpp
+ * @brief 响应完整写出的 strand owner 实现。
+ */
 #include <Prism/Application/Admin/Http/ReplyDone.hpp>
 
 #include <boost/asio/co_spawn.hpp>

@@ -1,4 +1,7 @@
-/** @file AccountCatalog.hpp @brief 冷编译的协议实例凭据域和进程唯一账户 store 装配值。 */
+/**
+ * @file AccountCatalog.hpp
+ * @brief 冷编译的协议实例凭据域和进程唯一账户 store 装配值。
+ */
 #pragma once
 #include <Prism/Account/Usage/Store.hpp>
 #include <Prism/Application/AccountIds.hpp>

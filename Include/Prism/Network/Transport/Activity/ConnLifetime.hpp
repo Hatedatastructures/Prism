@@ -1,4 +1,7 @@
-/** @file ConnLifetime.hpp @brief 连接两方向的取消、操作持有和关闭排空。 */
+/**
+ * @file ConnLifetime.hpp
+ * @brief 连接两方向的取消、操作持有和关闭排空。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>

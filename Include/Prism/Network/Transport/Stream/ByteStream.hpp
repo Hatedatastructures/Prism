@@ -1,4 +1,7 @@
-/** @file ByteStream.hpp @brief 连接数据面使用的有序字节流契约。 */
+/**
+ * @file ByteStream.hpp
+ * @brief 连接数据面使用的有序字节流契约。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/Result.hpp>

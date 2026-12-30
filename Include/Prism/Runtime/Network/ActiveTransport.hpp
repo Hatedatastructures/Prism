@@ -1,4 +1,7 @@
-/** @file ActiveTransport.hpp @brief 载体观察 pin、真实完成源与原 executor 退休。 */
+/**
+ * @file ActiveTransport.hpp
+ * @brief 载体观察 pin、真实完成源与原 executor 退休。
+ */
 #pragma once
 #include <Prism/Contracts/Packet/Session.hpp>
 #include <Prism/Contracts/Transport/MuxSession.hpp>
@@ -69,14 +72,22 @@ namespace Prism::Runtime
             /** @brief 多路复用根载体。 */
             Mux
         };
-        /** @brief 读取快照中的 owner 类别。 @param Value 同步借用的载体快照。 @return mux、包或流类别。 */
+        /**
+         * @brief 读取快照中的 owner 类别。
+         * @param Value 同步借用的载体快照。
+         * @return mux、包或流类别。
+         */
         [[nodiscard]] static auto OwnerKindOf(const ActiveTransportSnapshot& Value) noexcept
             -> OwnerKind;
 
         /** @brief 拥有活动载体及其关闭和排空状态。 */
         struct Resource final : Prism::Executor::ClosingResource, std::enable_shared_from_this<Resource>
         {
-            /** @brief 接管载体与执行域并建立退休预约。 @param Domain 载体执行域。 @param Value 载体快照。 */
+            /**
+             * @brief 接管载体与执行域并建立退休预约。
+             * @param Domain 载体执行域。
+             * @param Value 载体快照。
+             */
             Resource(TransportDomain Domain, ActiveTransportSnapshot Value);
 
             /** @brief 别名控制块的唯一预约；shared view 的副本共享它，最后一份退出才 Leave。 */
@@ -87,7 +98,11 @@ namespace Prism::Runtime
                 /** @brief 最后一个别名视图退出时归还的预约。 */
                 Prism::Lifecycle::DrainReservation Reservation;
 
-                /** @brief 接管资源及视图预约。 @param Resource 载体资源。 @param Lease 已取得的预约。 */
+                /**
+                 * @brief 接管资源及视图预约。
+                 * @param Resource 载体资源。
+                 * @param Lease 已取得的预约。
+                 */
                 ViewPin(std::shared_ptr<Resource> Resource, Prism::Lifecycle::DrainReservation Lease)
                     : Owner(std::move(Resource)), Reservation(std::move(Lease))
                 {
@@ -101,10 +116,16 @@ namespace Prism::Runtime
                 std::shared_ptr<Resource> Owner;
                 /** @brief 当前回调是否已被调用。 */
                 bool Invoked{false};
-                /** @brief 持有待投递的资源。 @param Value 共享资源。 */
+                /**
+                 * @brief 持有待投递的资源。
+                 * @param Value 共享资源。
+                 */
                 explicit Delivery(std::shared_ptr<Resource> Value);
 
-                /** @brief 移交待投递资源。 @param Other 移入的回调。 */
+                /**
+                 * @brief 移交待投递资源。
+                 * @param Other 移入的回调。
+                 */
                 Delivery(Delivery&& Other) noexcept;
 
                 /** @brief 未调用即销毁时记录不可投递并保留资源。 */
@@ -122,23 +143,35 @@ namespace Prism::Runtime
                 std::shared_ptr<Resource> Owner;
                 /** @brief 当前回调是否已被调用。 */
                 bool Invoked{false};
-                /** @brief 保活退休中的资源。 @param Value 共享资源。 */
+                /**
+                 * @brief 保活退休中的资源。
+                 * @param Value 共享资源。
+                 */
                 explicit RetirementCompletion(std::shared_ptr<Resource> Value);
 
-                /** @brief 移交退休完成回调。 @param Other 移入的回调。 */
+                /**
+                 * @brief 移交退休完成回调。
+                 * @param Other 移入的回调。
+                 */
                 RetirementCompletion(RetirementCompletion&& Other) noexcept;
 
                 /** @brief 结束本轮退休并按实际状态释放或保留资源。 */
                 ~RetirementCompletion();
 
-                /** @brief 登记退休回调并传播异常。 @param Fatal 退休协程异常；为空表示正常退出。 */
+                /**
+                 * @brief 登记退休回调并传播异常。
+                 * @param Fatal 退休协程异常；为空表示正常退出。
+                 */
                 auto operator()(std::exception_ptr Fatal)
                     -> void;
             };
 
         private:
             friend class ActTrans;
-            /** @brief 在 owner strand 取消活动，不关闭载体。 @return 请求成功或首个流载体取消错误。 */
+            /**
+             * @brief 在 owner strand 取消活动，不关闭载体。
+             * @return 请求成功或首个流载体取消错误。
+             */
             [[nodiscard]] auto CancelValue()
                 -> std::expected<void, Failure>;
 
@@ -153,11 +186,18 @@ namespace Prism::Runtime
                 -> std::expected<std::shared_ptr<Carrier>, Failure>;
 
         public:
-            /** @brief 比较物理身份、类别、执行器和活动源。 @param Other 同步借用的候选资源。 @return 全部相同为 true，否则为 false。 */
+            /**
+             * @brief 比较物理身份、类别、执行器和活动源。
+             * @param Other 同步借用的候选资源。
+             * @return 全部相同为 true，否则为 false。
+             */
             [[nodiscard]] auto Matches(const Resource& Other) const
                 -> bool;
 
-            /** @brief 检查资源能否接纳新视图。 @return 未取消、未关闭、未释放、未退休且无失败时为 true，否则为 false。 */
+            /**
+             * @brief 检查资源能否接纳新视图。
+             * @return 未取消、未关闭、未释放、未退休且无失败时为 true，否则为 false。
+             */
             [[nodiscard]] auto CanAcceptView() const noexcept
                 -> bool;
 
@@ -165,11 +205,18 @@ namespace Prism::Runtime
             auto RequestRetirement()
                 -> void override;
 
-            /** @brief 保存首个失败并保留资源。 @param Error 失败原因。 @param DispatchUnavailable 是否不能投递。 */
+            /**
+             * @brief 保存首个失败并保留资源。
+             * @param Error 失败原因。
+             * @param DispatchUnavailable 是否不能投递。
+             */
             auto Fail(Failure Error, const bool DispatchUnavailable = false) noexcept
                 -> void;
 
-            /** @brief 查询已记录的首个失败。 @return 首个故障；没有故障时返回成功值。 */
+            /**
+             * @brief 查询已记录的首个失败。
+             * @return 首个故障；没有故障时返回成功值。
+             */
             [[nodiscard]] auto Error() const noexcept
                 -> Failure;
 
@@ -193,7 +240,11 @@ namespace Prism::Runtime
             auto Execute()
                 -> void;
 
-            /** @brief 等待借用和活动排空并释放内容。 @param Self 保活的资源。 @return 等待本轮退休处理结束；失败记录在资源中。 */
+            /**
+             * @brief 等待借用和活动排空并释放内容。
+             * @param Self 保活的资源。
+             * @return 等待本轮退休处理结束；失败记录在资源中。
+             */
             static auto Retire(std::shared_ptr<Resource> Self)
                 -> Net::awaitable<void>;
 
@@ -201,19 +252,32 @@ namespace Prism::Runtime
             auto FinishRetirement() noexcept
                 -> void;
 
-            /** @brief 请求关闭快照中的载体。 @return 请求成功或首个流载体关闭错误。 */
+            /**
+             * @brief 请求关闭快照中的载体。
+             * @return 请求成功或首个流载体关闭错误。
+             */
             auto CloseValue()
                 -> std::expected<void, Failure>;
 
-            /** @brief 请求关闭流载体。 @param Stream 同步借用的非空载体句柄。 @return 请求成功或载体关闭错误。 */
+            /**
+             * @brief 请求关闭流载体。
+             * @param Stream 同步借用的非空载体句柄。
+             * @return 请求成功或载体关闭错误。
+             */
             auto CloseStream(const Prism::SharedIoTransport& Stream)
                 -> std::expected<void, Failure>;
 
-            /** @brief 查询资源物理退休回执。 @return 已退休为 true，否则为 false。 */
+            /**
+             * @brief 查询资源物理退休回执。
+             * @return 已退休为 true，否则为 false。
+             */
             [[nodiscard]] auto IsRetired() const noexcept
                 -> bool override;
 
-            /** @brief 查询是否记录不可投递。 @return 不可投递为 true，否则为 false。 */
+            /**
+             * @brief 查询是否记录不可投递。
+             * @return 不可投递为 true，否则为 false。
+             */
             [[nodiscard]] auto IsDispatchUnavailable() const noexcept
                 -> bool override;
             /** @brief 载体原执行域的执行器身份。 */
@@ -330,19 +394,31 @@ namespace Prism::Runtime
             const TransportDomain& Domain)
             -> std::expected<std::shared_ptr<Prism::Contract::MuxSession>, Failure>;
 
-        /** @brief 加载入站别名视图。 @return 保活资源的视图；当前槽不存在或已封止时为空。 */
+        /**
+         * @brief 加载入站别名视图。
+         * @return 保活资源的视图；当前槽不存在或已封止时为空。
+         */
         [[nodiscard]] auto LoadInbound() const
             -> Prism::SharedIoTransport;
 
-        /** @brief 加载出站别名视图。 @return 成功时返回保活资源的视图；槽位不存在或封止时为空。 */
+        /**
+         * @brief 加载出站别名视图。
+         * @return 成功时返回保活资源的视图；槽位不存在或封止时为空。
+         */
         [[nodiscard]] auto LoadOutbound() const
             -> Prism::SharedIoTransport;
 
-        /** @brief 获取当前载体快照。 @return 每个非空字段均独立保活资源；应保留至实际 completion 退出。 */
+        /**
+         * @brief 获取当前载体快照。
+         * @return 每个非空字段均独立保活资源；应保留至实际 completion 退出。
+         */
         [[nodiscard]] auto Load() const
             -> ActiveTransportSnapshot;
 
-        /** @brief 封止新视图并按依赖顺序请求关闭。 @return 请求成功或首个已记录故障；不表示物理退休。 */
+        /**
+         * @brief 封止新视图并按依赖顺序请求关闭。
+         * @return 请求成功或首个已记录故障；不表示物理退休。
+         */
         [[nodiscard]] auto RequestClose()
             -> std::expected<void, Failure>;
 
@@ -360,29 +436,53 @@ namespace Prism::Runtime
         [[nodiscard]] auto Finalize()
             -> Net::awaitable<std::expected<void, Failure>>;
 
-        /** @brief 查询所有已登记 owner 的物理退休状态。 @return 全部退休或无 owner 为 true，否则为 false。 */
+        /**
+         * @brief 查询所有已登记 owner 的物理退休状态。
+         * @return 全部退休或无 owner 为 true，否则为 false。
+         */
         [[nodiscard]] auto IsRetired() const noexcept
             -> bool;
 
     private:
-        /** @brief 检查指定类别是否仍有未退休 owner。 @param Type owner 类别。 @return 存在时为 true，否则为 false。 */
+        /**
+         * @brief 检查指定类别是否仍有未退休 owner。
+         * @param Type owner 类别。
+         * @return 存在时为 true，否则为 false。
+         */
         [[nodiscard]] auto HasUnretiredOwner(OwnerKind Type) const noexcept
             -> bool;
 
-        /** @brief 请求关闭一类 owner；根未退休时仅封止下层流视图。 @param Type owner 类别。 @return 请求成功或首个已记录故障。 */
+        /**
+         * @brief 请求关闭一类 owner；根未退休时仅封止下层流视图。
+         * @param Type owner 类别。
+         * @return 请求成功或首个已记录故障。
+         */
         [[nodiscard]] auto RequestCloseOwners(OwnerKind Type)
             -> std::expected<void, Failure>;
 
-        /** @brief 关闭并排空一类 owner。 @param Type owner 类别。 @return 等待本轮排空结束并返回首个故障或成功。 */
+        /**
+         * @brief 关闭并排空一类 owner。
+         * @param Type owner 类别。
+         * @return 等待本轮排空结束并返回首个故障或成功。
+         */
         [[nodiscard]] auto FinalizeOwners(OwnerKind Type)
             -> Net::awaitable<std::expected<void, Failure>>;
 
-        /** @brief 加载带预约的当前载体视图。 @tparam Carrier 载体类型。 @param Type 槽位种类。 @return 视图或空指针。 */
+        /**
+         * @brief 加载带预约的当前载体视图。
+         * @tparam Carrier 载体类型。
+         * @param Type 槽位种类。
+         * @return 视图或空指针。
+         */
         template <class Carrier>
         [[nodiscard]] auto LoadView(Kind Type) const
             -> std::shared_ptr<Carrier>;
 
-        /** @brief 取得输入载体的真实活动源。 @param Value 同步借用的载体快照。 @return 活动源；未找到时为空。 */
+        /**
+         * @brief 取得输入载体的真实活动源。
+         * @param Value 同步借用的载体快照。
+         * @return 活动源；未找到时为空。
+         */
         [[nodiscard]] static auto ActivityOf(const ActiveTransportSnapshot& Value)
             -> std::shared_ptr<Prism::Contract::TransportAction>;
 
@@ -396,17 +496,33 @@ namespace Prism::Runtime
             const std::shared_ptr<Prism::Contract::TransportAction>& Activity)
             -> Net::any_io_executor;
 
-        /** @brief 在给定执行域保留拒绝资源并禁止调度。 @param Domain 保留资源的执行域。 @param Input 按值移交的载体。 @param Error 保存的失败原因。 */
+        /**
+         * @brief 在给定执行域保留拒绝资源并禁止调度。
+         * @param Domain 保留资源的执行域。
+         * @param Input 按值移交的载体。
+         * @param Error 保存的失败原因。
+         */
         static auto RetainRejectedInputOn(const TransportDomain& Domain, ActiveTransportSnapshot Input,
             const Failure Error)
             -> void;
 
-        /** @brief 优先在输入 owner 的执行域保留拒绝资源。 @param Domain 回退执行域。 @param Input 按值移交的载体。 @param Error 保存的失败原因。 */
+        /**
+         * @brief 优先在输入 owner 的执行域保留拒绝资源。
+         * @param Domain 回退执行域。
+         * @param Input 按值移交的载体。
+         * @param Error 保存的失败原因。
+         */
         static auto RetainRejectedInput(const TransportDomain& Domain, ActiveTransportSnapshot Input,
             const Failure Error)
             -> void;
 
-        /** @brief 登记入站或出站流。 @param Type 流槽位。 @param Value 移交的流。 @param Domain 原执行域。 @return 别名视图或错误。 */
+        /**
+         * @brief 登记入站或出站流。
+         * @param Type 流槽位。
+         * @param Value 移交的流。
+         * @param Domain 原执行域。
+         * @return 别名视图或错误。
+         */
         [[nodiscard]] auto StoreStream(Kind Type, Prism::SharedIoTransport Value,
             const TransportDomain& Domain)
             -> std::expected<Prism::SharedIoTransport, Failure>;

@@ -1,4 +1,7 @@
-/** @file FlowHistogram.cpp @brief 固定容量流量历史写入与快照实现。 */
+/**
+ * @file FlowHistogram.cpp
+ * @brief 固定容量流量历史写入与快照实现。
+ */
 #include <Prism/Telemetry/Statistics/FlowHistogram.hpp>
 
 #include <cstddef>

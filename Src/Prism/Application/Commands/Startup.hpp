@@ -300,7 +300,7 @@ namespace Prism::Application::OperationsStartup
      * @brief 注册进程信号并在收到信号后安排停机。
      * @param State 同步借用的运行时句柄，不能为空。
      * @return 注册标志已设置或本次注册成功时无值，添加信号失败时返回启动错误。
-     * @note 添加信号失败后已设置的注册标志及先前添加的信号不会自动回滚。
+     * @note 即使只完成部分注册，启动回滚或停机也会取消等待并清除本应用的注册。
      */
     [[nodiscard]] inline auto ArmSignals(const std::shared_ptr<App::AppState>& State)
         -> std::expected<void, StartupError>

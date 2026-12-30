@@ -1,4 +1,7 @@
-/** @file Methods.hpp @brief Trojan 连接载体成员方法的模板实现。 */
+/**
+ * @file Methods.hpp
+ * @brief Trojan 连接载体成员方法的模板实现。
+ */
 #pragma once
 
 #include <Prism/Protocols/Proxy/Trojan/Session/Session.hpp>

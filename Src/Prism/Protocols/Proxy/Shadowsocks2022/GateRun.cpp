@@ -1,4 +1,7 @@
-/** @file GateRun.cpp @brief SS2022 UDP gateway 数据面实现。 */
+/**
+ * @file GateRun.cpp
+ * @brief SS2022 UDP gateway 数据面实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Binding.hpp>
@@ -582,11 +585,19 @@ namespace Prism::Shadowsocks2022
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
+    /** @brief 持有关停期间的排空预约。 */
+    struct GateState::CloseTicket final
+    {
+        /** @brief 关闭 finalizer 持有的屏障预约；在释放材料前归还。 */
+        std::optional<Prism::Lifecycle::DrainReservation> Reservation;
+    };
+
     GateState::GateState(std::shared_ptr<const Prepared> PreparedValue)
         : Context(Prism::Executor::IoContextOwner::Find(PreparedValue->Services.Executor)),
           Storage(Prism::Executor::IoContextOwner::Storage(PreparedValue->Services.Executor)),
           Value(std::move(PreparedValue)), Strand(Prism::Executor::MakeNewStrand(Value.load()->Services.Executor)),
-          Reclaimer(Prism::Executor::ExecutorReaper::Create(Strand)), Barrier(Reclaimer)
+          Reclaimer(Prism::Executor::ExecutorReaper::Create(Strand)), Barrier(Reclaimer),
+          Ticket_(std::make_shared<CloseTicket>())
     {
     }
 
@@ -662,6 +673,24 @@ namespace Prism::Shadowsocks2022
         PacketReservation Reservation)
         : Reservation_(std::move(Reservation)), Packet_(std::move(Packet))
     {
+    }
+
+    auto GateState::PacketAdmission::Packet() const noexcept
+        -> const Prism::Contract::DatagramPacket&
+    {
+        return Packet_;
+    }
+
+    auto GateState::PacketAdmission::TakePacket() && noexcept
+        -> Prism::Contract::DatagramPacket
+    {
+        return std::move(Packet_);
+    }
+
+    auto GateState::PacketAdmission::TakeGenerationUseLease() noexcept
+        -> Prism::Foundation::GenerationUseLease
+    {
+        return std::move(Packet_.GenerationUse);
     }
 
     auto GateState::Close() noexcept
@@ -880,10 +909,24 @@ namespace Prism::Shadowsocks2022
             return;
         Value.store({});
         Peers.clear();
-        Scratch_.reset();
         Expiry_.reset();
         ResourcesReleased_.store(true);
     }
+
+    /** @brief 原 executor 交付动作；隔离时保留同一关闭 owner。 */
+    struct GateState::PreparedRelease final
+    {
+        /** @brief 保活待释放材料的网关状态。 */
+        std::shared_ptr<GateState> Owner;
+
+        /** @brief 在原 strand 尝试释放材料。 */
+        auto operator()() const noexcept
+            -> void;
+
+        /** @brief 动作被隔离时阻塞排空并尝试保留 owner。 */
+        auto OnQuarantine() const noexcept
+            -> void;
+    };
 
     auto GateState::RequestPreparedRelease() noexcept
         -> void

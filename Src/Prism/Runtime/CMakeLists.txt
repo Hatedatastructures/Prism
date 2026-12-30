@@ -7,6 +7,7 @@ PrismAddStaticTarget(PrismRuntime
         Control/ConnectionDrain.cpp
         Control/ConnectionGate.cpp
         Network/TcpListener.cpp
+        Network/TcpAdmission.cpp
         Network/TcpResources.cpp
         Process.cpp
         Session/Session.cpp
@@ -109,4 +110,5 @@ PrismAddStaticTarget(PrismRuntime
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/TcpData.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Session/Registry/AccountRetire.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Recognition/Controller.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Network/TcpListenState.hpp"
 )

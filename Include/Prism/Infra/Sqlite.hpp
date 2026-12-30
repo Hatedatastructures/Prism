@@ -1,4 +1,7 @@
-/** @file Sqlite.hpp @brief 中立 SQLite 所有权、预编译语句及事务；仅由专有存储线程调用。 */
+/**
+ * @file Sqlite.hpp
+ * @brief 中立 SQLite 所有权、预编译语句及事务；仅由专有存储线程调用。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 

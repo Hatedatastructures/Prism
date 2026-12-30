@@ -1,10 +1,26 @@
-/** @file SessionMethods.hpp @brief ShadowTLS 握手与记录读写实现。 */
+/**
+ * @file SessionMethods.hpp
+ * @brief ShadowTLS 握手与记录读写实现。
+ */
 #pragma once
 
+#include <Prism/Infra/Crypto/ReplayFilter.hpp>
 #include <Prism/Protocols/ShadowTls/Session.hpp>
+
+#include <chrono>
 
 namespace Prism::Shadowtls::Detail
 {
+    /**
+     * @brief 获取服务端 ShadowTLS ClientHello 防重放过滤器。
+     * @return 进程级防重放过滤器的引用。
+     */
+    [[nodiscard]] inline auto ServerHelloReplayFilter() noexcept
+        -> Prism::Crypto::ReplayFilter&
+    {
+        static Prism::Crypto::ReplayFilter Filter;
+        return Filter;
+    }
     template <Prism::Memory::Restrict Memory>
     [[nodiscard]] inline auto ShadowTlsSession<Memory>::ReadStandardHandshake()
         -> Net::awaitable<Result<void>>
@@ -52,6 +68,25 @@ namespace Prism::Shadowtls::Detail
             co_return std::unexpected(Failure);
         }
         if (!VerifyClientHello(Password_, AsBytes(ClientHelloWire_)))
+        {
+            auto Failure = FailureFromError(Error::BadAuth, ClientHelloWire_.size());
+            ClientHelloWire_.clear();
+            co_return std::unexpected(Failure);
+        }
+        std::array<std::uint8_t, 16> ReplayToken{};
+        const auto ClientRandomOffset = TlsHdrsize + 6U;
+        for (std::size_t Index = 0; Index < ReplayToken.size(); ++Index)
+        {
+            ReplayToken[Index] = Parsed.SessionId[Index] ^ Parsed.SessionId[Index + 16U] ^
+                ClientHelloWire_[ClientRandomOffset + Index] ^
+                ClientHelloWire_[ClientRandomOffset + Index + 16U];
+        }
+        constexpr std::int64_t ShadowTlsReplayWindowSeconds{300};
+        const auto NowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+                                    .count();
+        if (!ServerHelloReplayFilter().CheckAndInsert(
+                std::span<const std::uint8_t, 16>(ReplayToken), NowSeconds, ShadowTlsReplayWindowSeconds))
         {
             auto Failure = FailureFromError(Error::BadAuth, ClientHelloWire_.size());
             ClientHelloWire_.clear();

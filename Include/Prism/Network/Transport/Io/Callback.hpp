@@ -1,4 +1,7 @@
-/** @file Callback.hpp @brief 正式结果及 Asio 关联属性的窄完成适配器。 */
+/**
+ * @file Callback.hpp
+ * @brief 正式结果及 Asio 关联属性的窄完成适配器。
+ */
 #pragma once
 #include <Prism/Contracts/Io/Result.hpp>
 #include <Prism/Infra/Error.hpp>
@@ -213,21 +216,41 @@ namespace Prism::Transport::Detail
             using Ex = boost::asio::associated_executor_t<std::remove_cvref_t<Handler>>;
             if constexpr (std::same_as<Ex, boost::asio::any_io_executor>)
             {
+                using UntrackedIo = boost::asio::io_context::executor_type;
+                using TrackedIo = Prism::Executor::TrackedIoExecutor;
                 const auto Executor = boost::asio::get_associated_executor(Callback);
                 if (const auto* Serial = Executor.template target<Prism::Executor::SerialIoExecutor>())
                 {
                     return ErasedHandler(boost::asio::bind_executor(*Serial,
                         boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
                 }
-                if (const auto* Strand =
-                        Executor.template target<boost::asio::strand<boost::asio::io_context::executor_type>>())
+                if (const auto* Serial =
+                        Executor.template target<Prism::Executor::BasicSerialIoExecutor<TrackedIo>>())
+                {
+                    return ErasedHandler(
+                        boost::asio::bind_executor(Prism::Executor::SerialIoExecutor(Serial->context().get_executor()),
+                            boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
+                }
+                if (const auto* Strand = Executor.template target<boost::asio::strand<UntrackedIo>>())
                 {
                     return ErasedHandler(boost::asio::bind_executor(*Strand,
                         boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
                 }
-                if (const auto* Io = Executor.template target<boost::asio::io_context::executor_type>())
+                if (const auto* Strand = Executor.template target<boost::asio::strand<TrackedIo>>())
+                {
+                    const auto Normalized =
+                        boost::asio::prefer(*Strand, boost::asio::execution::outstanding_work.untracked);
+                    return ErasedHandler(boost::asio::bind_executor(Normalized,
+                        boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
+                }
+                if (const auto* Io = Executor.template target<UntrackedIo>())
                 {
                     return ErasedHandler(boost::asio::bind_executor(*Io,
+                        boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
+                }
+                if (const auto* Io = Executor.template target<TrackedIo>())
+                {
+                    return ErasedHandler(boost::asio::bind_executor(Io->context().get_executor(),
                         boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
                 }
             }

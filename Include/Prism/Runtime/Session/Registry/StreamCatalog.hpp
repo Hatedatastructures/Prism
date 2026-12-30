@@ -1,4 +1,7 @@
-/** @file StreamCatalog.hpp @brief 注册会话上的 stream catalog 查询和重置 owner。 */
+/**
+ * @file StreamCatalog.hpp
+ * @brief 注册会话上的 stream catalog 查询和重置 owner。
+ */
 #pragma once
 
 #include <Prism/Contracts/Plane/StreamCatalog.hpp>

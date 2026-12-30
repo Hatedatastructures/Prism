@@ -1,4 +1,7 @@
-/** @file CandidateFactory.cpp @brief protocol candidate 与 provider ingress 投影实现。 */
+/**
+ * @file CandidateFactory.cpp
+ * @brief protocol candidate 与 provider ingress 投影实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/CandidateFactory.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/CandidatePrepare.hpp>

@@ -33,12 +33,20 @@ namespace Prism::Text
         -> bool;
 
     /**
-     * @brief 检查字段名是否为 Authorization。
+     * @brief 检查字段名是否为 Authorization 或 Proxy-Authorization。
      * @param Name 调用期间借用的字段名，按 ASCII 忽略大小写比较。
      * @return 匹配时返回 true，否则返回 false。
      */
     [[nodiscard]] auto IsAuthorizationField(std::string_view Name) noexcept
         -> bool;
+
+    /**
+     * @brief 检查文本开头的常见 HTTP 认证方案并返回方案字节长度。
+     * @param Value 调用期间借用的文本。
+     * @return 识别到 Bearer、Basic、Digest、Token、ApiKey、Negotiate、NTLM 或 HOBA 且后接空白或结尾时返回方案长度，否则返回零。
+     */
+    [[nodiscard]] auto AuthSchemeLength(std::string_view Value) noexcept
+        -> std::size_t;
 
     /**
      * @brief 检查文本开头的 Bearer 方案及其边界。
@@ -57,21 +65,23 @@ namespace Prism::Text
     [[nodiscard]] auto LooksLikeAssignment(std::string_view Input, std::size_t Position) noexcept
         -> bool;
 
-    /** @brief 一个已识别 Authorization Bearer 字段的语法位置；只同步借用输入。 */
+    /** @brief 一个已识别 HTTP 认证方案字段的语法位置；只同步借用输入。 */
     struct AuthorizationValue final
     {
         /** @brief 借用的完整输入文本。 */
         std::string_view Input;
-        /** @brief Bearer 方案在输入中的起始字节偏移。 */
+        /** @brief 认证方案在输入中的起始字节偏移。 */
         std::size_t Position;
         /** @brief 字段名后的等号或冒号。 */
         char Separator;
+        /** @brief 已识别认证方案名的字节长度，默认为 Bearer 的 6 字节。 */
+        std::size_t SchemeLength{6U};
     };
 
     /**
-     * @brief 追加 Bearer 值的脱敏结果。
+     * @brief 追加 HTTP 认证方案值的脱敏结果。
      * @tparam OutputType 支持 Append 和 PushBack 的写入器类型。
-     * @param Value 输入及已识别的 Bearer 位置；Position 必须指向完整方案。
+     * @param Value 输入及已识别的认证方案位置；Position 与 SchemeLength 必须指向完整方案。
      * @param Output 接收追加文本的写入器。
      * @return 输入中下一个未消费字节的偏移。
      */
@@ -81,11 +91,12 @@ namespace Prism::Text
     {
         const auto Input = Value.Input;
         const auto Separator = Value.Separator;
+        const auto SchemeLength = Value.SchemeLength;
         auto Probe = Value.Position;
         if (Separator == ':')
         {
-            Output.Append(Input.substr(Probe, 6U));
-            Probe += 6U;
+            Output.Append(Input.substr(Probe, SchemeLength));
+            Probe += SchemeLength;
             while (Probe < Input.size() && std::isspace(static_cast<unsigned char>(Input[Probe])) != 0)
             {
                 Output.PushBack(Input[Probe++]);
@@ -100,7 +111,7 @@ namespace Prism::Text
         else
         {
             Output.Append("<redacted>");
-            Probe += 6U;
+            Probe += SchemeLength;
             const auto NextField = Probe;
             while (Probe < Input.size() && std::isspace(static_cast<unsigned char>(Input[Probe])) != 0)
             {
@@ -189,11 +200,14 @@ namespace Prism::Text
             }
 
             if ((Separator == ':' || Separator == '=') && IsAuthorizationField(Name) &&
-                Probe < Input.size() && IsBearerScheme(Input.substr(Probe)))
+                Probe < Input.size())
             {
-                Index = AppendRedactedBearer({Input, Probe, Separator}, Output);
-                LiteralStart = Index;
-                continue;
+                if (const auto SchemeLen = AuthSchemeLength(Input.substr(Probe)); SchemeLen > 0U)
+                {
+                    Index = AppendRedactedBearer({Input, Probe, Separator, SchemeLen}, Output);
+                    LiteralStart = Index;
+                    continue;
+                }
             }
 
             if (Probe < Input.size() && (Input[Probe] == '"' || Input[Probe] == '\''))
@@ -244,11 +258,17 @@ namespace Prism::Text
         {
         }
 
-        /** @brief 追加字符；容量已满时记录截断。 @param Value 待追加字符。 */
+        /**
+         * @brief 追加字符；容量已满时记录截断。
+         * @param Value 待追加字符。
+         */
         auto PushBack(const char Value) noexcept
             -> void;
 
-        /** @brief 追加文本；容量已满时记录截断。 @param Value 调用期间借用的文本。 */
+        /**
+         * @brief 追加文本；容量已满时记录截断。
+         * @param Value 调用期间借用的文本。
+         */
         auto Append(const std::string_view Value) noexcept
             -> void;
 
@@ -259,14 +279,20 @@ namespace Prism::Text
          */
         auto operator+=(const std::string_view Value) noexcept -> BoundedText&;
 
-        /** @brief 获取写入长度。 @return 已写入的字符数。 */
+        /**
+         * @brief 获取写入长度。
+         * @return 已写入的字符数。
+         */
         [[nodiscard]] auto Size() const noexcept
             -> std::size_t
         {
             return Size_;
         }
 
-        /** @brief 检查是否截断。 @return 发生截断时返回 true，否则返回 false。 */
+        /**
+         * @brief 检查是否截断。
+         * @return 发生截断时返回 true，否则返回 false。
+         */
         [[nodiscard]] auto Truncated() const noexcept
             -> bool
         {
@@ -292,11 +318,17 @@ namespace Prism::Text
          */
         explicit StringWriter(std::string& Output) noexcept;
 
-        /** @brief 追加文本。 @param Value 调用期间借用的文本。 */
+        /**
+         * @brief 追加文本。
+         * @param Value 调用期间借用的文本。
+         */
         auto Append(const std::string_view Value)
             -> void;
 
-        /** @brief 追加字符。 @param Value 待追加字符。 */
+        /**
+         * @brief 追加字符。
+         * @param Value 待追加字符。
+         */
         auto PushBack(const char Value)
             -> void;
 

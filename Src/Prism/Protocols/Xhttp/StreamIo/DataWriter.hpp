@@ -67,24 +67,24 @@ namespace Prism::Xhttp::Detail
             co_return Prism::IoResult{0,
                 Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe))};
         }
-        co_return co_await Owner->Wire->WriteData(Request.StreamId, Request.Data);
+        co_return co_await Owner->Wire->WriteDataParts(Request.StreamId, {}, Request.Data);
     }
 
     /**
-     * @brief 明文交付后归还接收信用，并在需要时刷新控制帧。
+     * @brief 明文交付后同步归还接收信用，并在需要时移交控制帧给写泵。
      * @tparam State 持有会话、写泵和传输的状态类型。
      * @param Owner 按值持有的会话状态；所需对象缺失时直接成功返回。
      * @param Bytes 已消费的明文字节数。
-     * @return 等待所需控制帧的刷新；无须刷新时返回成功，刷新失败时返回错误。
+     * @return 无须刷新或控制帧移交成功时返回空值，失败时返回错误。
      */
     template <typename State>
     [[nodiscard]] auto ReturnStreamCredit(std::shared_ptr<State> Owner, std::size_t Bytes)
-        -> Net::awaitable<StreamIo::WriteResult>
+        -> StreamIo::WriteResult
     {
         if (!Owner || !Owner->Session || !Owner->Wire || !Owner->Transport)
-            co_return StreamIo::WriteResult{};
+            return StreamIo::WriteResult{};
         if (Owner->Session->ConsumeData(Owner->Transport->StreamId_, Bytes))
-            co_return co_await Owner->Wire->FlushControl();
-        co_return StreamIo::WriteResult{};
+            return Owner->Wire->PostControl();
+        return StreamIo::WriteResult{};
     }
 } // namespace Prism::Xhttp::Detail

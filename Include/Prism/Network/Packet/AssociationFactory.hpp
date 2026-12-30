@@ -1,4 +1,7 @@
-/** @file AssociationFactory.hpp @brief 持久 UDP 出站 association 工厂。 */
+/**
+ * @file AssociationFactory.hpp
+ * @brief 持久 UDP 出站 association 工厂。
+ */
 #pragma once
 
 #include <Prism/Contracts/Packet/Association.hpp>

@@ -1,4 +1,7 @@
-/** @file Controller.cpp @brief 管理 HTTP 控制器启动与排空实现。 */
+/**
+ * @file Controller.cpp
+ * @brief 管理 HTTP 控制器启动与排空实现。
+ */
 #include <Prism/Application/Admin/Controller.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 
@@ -83,6 +86,11 @@ namespace Prism::Operations
 
     Controller::Controller(Options OptionsValue) : State_(std::make_shared<State>(std::move(OptionsValue)))
     {
+    }
+
+    Controller::~Controller() noexcept
+    {
+        ForceStopAndJoin();
     }
 
     auto Controller::LocalEndpoint() const
@@ -251,6 +259,42 @@ namespace Prism::Operations
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         return {};
+    }
+
+    auto Controller::ForceStopAndJoin() noexcept
+        -> void
+    {
+        if (State_)
+        {
+            try
+            {
+                if (State_->Server)
+                {
+                    (void)State_->Server->CloseAdmission();
+                }
+            }
+            catch (...)
+            {
+            }
+            State_->Work.reset();
+            try
+            {
+                State_->Io.stop();
+            }
+            catch (...)
+            {
+            }
+        }
+        if (ManagementThread_.joinable() && ManagementThread_.get_id() != std::this_thread::get_id())
+        {
+            try
+            {
+                ManagementThread_.join();
+            }
+            catch (...)
+            {
+            }
+        }
     }
 
     auto Controller::MakeRouterOptions(const Options& OptionsValue)

@@ -1,4 +1,7 @@
-/** @file Metrics.hpp @brief 进程实际流量、观察队列与有界采样的管理值契约。 */
+/**
+ * @file Metrics.hpp
+ * @brief 进程实际流量、观察队列与有界采样的管理值契约。
+ */
 #pragma once
 
 #include <Prism/Infra/Support/EntityId.hpp>

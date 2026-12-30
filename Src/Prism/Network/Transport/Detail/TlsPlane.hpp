@@ -1,4 +1,7 @@
-/** @file TlsPlane.hpp @brief relay 独占期 TLS 密文 I/O 的同步驱动 owner。 */
+/**
+ * @file TlsPlane.hpp
+ * @brief relay 独占期 TLS 密文 I/O 的同步驱动 owner。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>
@@ -22,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace Prism::Transport
@@ -160,8 +164,77 @@ namespace Prism::Transport::Detail
         [[nodiscard]] auto GenerateShutdown()
             -> ControlResult;
 
+        /** @brief 栈上持有的零堆分配数据面操作预约（同时守护叶直通计数与本层活动槽）。 */
+        class OperationLease final
+        {
+        public:
+            OperationLease(std::shared_ptr<Reliable> Leaf, TlsDirect* DirectView,
+                IoActivity::Operation ActivityOp) noexcept
+                : Leaf_(std::move(Leaf)), DirectView_(DirectView), ActivityOp_(std::move(ActivityOp)),
+                  DirectBegun_(DirectView != nullptr)
+            {
+            }
+
+            OperationLease(const OperationLease&) = delete;
+
+            auto operator=(const OperationLease&) -> OperationLease& = delete;
+
+            OperationLease(OperationLease&& Other) noexcept
+                : Leaf_(std::move(Other.Leaf_)), DirectView_(std::exchange(Other.DirectView_, nullptr)),
+                  ActivityOp_(std::move(Other.ActivityOp_)), DirectBegun_(std::exchange(Other.DirectBegun_, false))
+            {
+            }
+
+            auto operator=(OperationLease&& Other) noexcept -> OperationLease&
+            {
+                if (this != &Other)
+                {
+                    ReleaseDirect();
+                    ActivityOp_.reset();
+                    if (Other.ActivityOp_)
+                    {
+                        ActivityOp_.emplace(std::move(*Other.ActivityOp_));
+                        Other.ActivityOp_.reset();
+                    }
+                    Leaf_ = std::move(Other.Leaf_);
+                    DirectView_ = std::exchange(Other.DirectView_, nullptr);
+                    DirectBegun_ = std::exchange(Other.DirectBegun_, false);
+                }
+                return *this;
+            }
+
+            ~OperationLease() noexcept
+            {
+                ReleaseDirect();
+                ActivityOp_.reset();
+            }
+
+            /** @brief 释放叶直通计数并标记本层活动操作已返回。 */
+            auto Returned() noexcept -> void
+            {
+                ReleaseDirect();
+                if (ActivityOp_)
+                    ActivityOp_->Returned();
+            }
+
+        private:
+            auto ReleaseDirect() noexcept -> void
+            {
+                if (DirectBegun_ && DirectView_)
+                {
+                    DirectBegun_ = false;
+                    DirectView_->EndDuplexOperation();
+                }
+            }
+
+            std::shared_ptr<Reliable> Leaf_;
+            TlsDirect* DirectView_{nullptr};
+            std::optional<IoActivity::Operation> ActivityOp_;
+            bool DirectBegun_{false};
+        };
+
         /** @brief 数据面操作预约或预约失败。 */
-        using ReservationResult = std::expected<IoActivity::Operation, Fault::Failure>;
+        using ReservationResult = std::expected<OperationLease, Fault::Failure>;
 
         /**
          * @brief 同时预约叶载体直通操作和本层活动。
@@ -238,13 +311,26 @@ namespace Prism::Transport::Detail
 
         /** @brief 零拷贝自定义 BIO 下的主读取循环。 */
         [[nodiscard]] auto ReadDirectLoop(std::span<std::byte> Buffer,
-            boost::asio::cancellation_state Cancellation)
+            boost::asio::cancellation_state Cancellation, bool SkipInitialFill = false)
             -> boost::asio::awaitable<Prism::IoResult>;
+
+        /** @brief 同步非阻塞写入并冲刷明文，仅在底层写满时交回异步续写。 */
+        [[nodiscard]] auto TryWriteDirectSync(std::span<const std::byte> Buffer, std::size_t& Accepted,
+            Prism::IoResult& Result) noexcept
+            -> bool;
 
         /** @brief 零拷贝自定义 BIO 下的主写入循环。 */
         [[nodiscard]] auto WriteDirectLoop(std::span<const std::byte> Buffer,
             boost::asio::cancellation_state Cancellation)
             -> boost::asio::awaitable<Prism::IoResult>;
+
+        /** @brief 写聚合缓冲空闲时立即释放堆内存。 */
+        auto ReleaseAggregateIfIdle() noexcept
+            -> void;
+
+        /** @brief 读暂存区已空时立即释放扩展堆内存。 */
+        auto ReleaseInputStageIfEmpty() noexcept
+            -> void;
 
         /**
          * @brief 按需申请或在空闲时扩大聚合存储。
@@ -312,6 +398,21 @@ namespace Prism::Transport::Detail
         bool FlushActive_{false};
         /** @brief 聚合冲刷并发争用时延迟创建的事件唤醒通道，消除 100% CPU 空转。 */
         std::optional<boost::asio::experimental::channel<void(boost::system::error_code)>> FlushWaiters_;
+        /** @brief 写与半关闭串行化：禁止并发进入 SSL_write / SSL_shutdown。 */
+        bool WriteInFlight_{false};
+        /** @brief 写或半关闭争用时延迟创建的唤醒通道。 */
+        std::optional<boost::asio::experimental::channel<void(boost::system::error_code)>> WriteWaiters_;
+        /** @brief 锁存已发生的 SSL 读终态（EOF 或已弹出的 SSL 错误），避免携带明文返回时丢失。 */
+        Prism::Fault::Failure SslReadTerminal_{};
+        /** @brief 标记自定义 BIO 写入因聚合缓冲分配失败而中止，避免 WANT_WRITE 死循环。 */
+        bool BioAllocFailed_{false};
+        /**
+         * @brief 等待写与半关闭串行令牌。
+         * @param Cancellation 调用协程的取消状态。
+         * @return 获取成功返回空值；取消或承载失效返回 Canceled。
+         */
+        [[nodiscard]] auto AcquireWriteTurn(boost::asio::cancellation_state Cancellation)
+            -> boost::asio::awaitable<Prism::Fault::Failure>;
         /** @brief 按需升级大流量连接的叶 socket 内核缓冲至 1 MiB。 */
         auto TuneBulkBuffers() noexcept
             -> void;

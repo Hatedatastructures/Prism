@@ -1,4 +1,7 @@
-/** @file Service.hpp @brief 协议包解析、观察与超时服务。 */
+/**
+ * @file Service.hpp
+ * @brief 协议包解析、观察与超时服务。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/EntityId.hpp>

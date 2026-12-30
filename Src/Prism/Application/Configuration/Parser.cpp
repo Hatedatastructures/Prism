@@ -1,4 +1,7 @@
-/** @file Parser.cpp @brief Prism 配置解析、文件读取和 schema 预检实现。 */
+/**
+ * @file Parser.cpp
+ * @brief Prism 配置解析、文件读取和 schema 预检实现。
+ */
 
 #include <Prism/Application/Configuration/Check/Secrets.hpp>
 #include <Prism/Application/Configuration/Check/Valid.hpp>

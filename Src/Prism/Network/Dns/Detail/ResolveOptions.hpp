@@ -45,6 +45,7 @@ namespace Prism::Network::Dns::Detail
         Options.BlacklistAddrs = ConfigValue.AddressBlacklist;
         Options.BlacklistV4 = ConfigValue.BlacklistV4;
         Options.BlacklistV6 = ConfigValue.BlacklistV6;
+        Options.BlockNonPublic = ConfigValue.BlockNonPublic;
         return Options;
     }
 

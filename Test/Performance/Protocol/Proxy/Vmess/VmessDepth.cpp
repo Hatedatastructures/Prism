@@ -211,7 +211,7 @@ namespace
             }
         }
 
-        Connection->Close();
+        (void)Connection->Close();
         const bool Completed = !Failed && Done == State.Total;
         State.Completed->store(Completed, std::memory_order_release);
         (void)State.ServerDone->try_send(boost::system::error_code{}, Completed);
@@ -279,7 +279,7 @@ namespace
             }
         }
 
-        Connection->Close();
+        (void)Connection->Close();
         const auto ServerCompleted = co_await WaitForServer(State);
         State.Completed->store(!Failed && Done == State.Total && ServerCompleted, std::memory_order_release);
     }

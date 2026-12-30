@@ -1,4 +1,7 @@
-/** @file Answer.hpp @brief DNS 完整拥有的应答事实、扫描请求与校验关联接口。 */
+/**
+ * @file Answer.hpp
+ * @brief DNS 完整拥有的应答事实、扫描请求与校验关联接口。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

@@ -1,4 +1,7 @@
-/** @file RootChild.cpp @brief Mux root 子流拨号、中继和退休 owner 实现。 */
+/**
+ * @file RootChild.cpp
+ * @brief Mux root 子流拨号、中继和退休 owner 实现。
+ */
 
 #include <Prism/Contracts/Plane/StreamCatalog.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

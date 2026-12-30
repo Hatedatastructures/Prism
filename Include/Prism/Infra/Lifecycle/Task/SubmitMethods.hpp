@@ -1,4 +1,7 @@
-/** @file SubmitMethods.hpp @brief 任务提交的启动、运行和退休模板实现。 */
+/**
+ * @file SubmitMethods.hpp
+ * @brief 任务提交的启动、运行和退休模板实现。
+ */
 #pragma once
 
 #include <Prism/Infra/Lifecycle/Task/SubmitTypes.hpp>
@@ -370,12 +373,18 @@ namespace Prism::Lifecycle::Detail
         /** @brief 是否已执行启动或隔离通知。 */
         bool Invoked{false};
 
-        /** @brief 接管提交 owner 以保活排队命令。 @param Value 命令持有的提交 owner。 */
+        /**
+         * @brief 接管提交 owner 以保活排队命令。
+         * @param Value 命令持有的提交 owner。
+         */
         explicit TaskDelivery(std::shared_ptr<TaskSubmission<Coro>> Value) : Owner(std::move(Value))
         {
         }
 
-        /** @brief 转移命令 owner 并复制交付标记。 @param Other 移出后不再持有 owner 的命令。 */
+        /**
+         * @brief 转移命令 owner 并复制交付标记。
+         * @param Other 移出后不再持有 owner 的命令。
+         */
         TaskDelivery(TaskDelivery&& Other) noexcept : Owner(std::move(Other.Owner)), Invoked(Other.Invoked)
         {
         }

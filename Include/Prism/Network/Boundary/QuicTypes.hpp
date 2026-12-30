@@ -1,4 +1,7 @@
-/** @file QuicTypes.hpp @brief Boundary QUIC 注册表的 CID 与诊断值。 */
+/**
+ * @file QuicTypes.hpp
+ * @brief Boundary QUIC 注册表的 CID 与诊断值。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

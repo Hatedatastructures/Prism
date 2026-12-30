@@ -1,4 +1,7 @@
-/** @file DrainFence.cpp @brief drain 屏障计数、通知与等待实现。 */
+/**
+ * @file DrainFence.cpp
+ * @brief drain 屏障计数、通知与等待实现。
+ */
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 

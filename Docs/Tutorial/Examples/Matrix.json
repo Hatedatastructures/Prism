@@ -547,7 +547,7 @@
     "Interval": 1000
   },
   "Operations": {
-    "Enabled": true,
+    "Enabled": false,
     "Endpoint": "127.0.0.1:19090",
     "Timeout": 1000
   },

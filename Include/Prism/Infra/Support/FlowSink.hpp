@@ -65,7 +65,10 @@ namespace Prism::Foundation
         TcpConnect
     };
 
-    /** @struct TrafficEvent @brief 数值观察事件；普通流量不携带时间，终结不得重复累计已上报的字节。 */
+    /**
+     * @struct TrafficEvent
+     * @brief 数值观察事件；普通流量不携带时间，终结不得重复累计已上报的字节。
+     */
     struct TrafficEvent final
     {
         /** @brief 事件所属代次标识。 */

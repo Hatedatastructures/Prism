@@ -18,12 +18,16 @@
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -174,6 +178,10 @@ namespace Prism::Restls::Detail
             -> ControlResult override
         {
             Handshaken_ = false;
+            if (WriteGate_)
+            {
+                WriteGate_->cancel();
+            }
             return LayeredTransport::OnClose();
         }
 
@@ -283,14 +291,102 @@ namespace Prism::Restls::Detail
         [[nodiscard]] auto ConsumeDataFrame(DecodedFrameView Frame, std::span<std::byte> Buffer)
             -> Net::awaitable<Result<std::size_t>>;
 
+        /** @brief 串行化数据写与控制响应写的异步令牌通道。 */
+        using WriteGateChannel = Net::experimental::channel<void(boost::system::error_code)>;
+
+        /** @brief 持有当前写入独占权，析构时自动归还令牌。 */
+        class WriteTurnGuard final
+        {
+        public:
+            /**
+             * @brief 接管已获取的写入通道令牌。
+             * @param Gate 借用的写入通道；存活期间须有效。
+             */
+            explicit WriteTurnGuard(WriteGateChannel* Gate) noexcept : Gate_(Gate)
+            {
+            }
+
+            /**
+             * @brief 移交写入独占权。
+             * @param Other 被移交的守卫。
+             */
+            WriteTurnGuard(WriteTurnGuard&& Other) noexcept : Gate_(std::exchange(Other.Gate_, nullptr))
+            {
+            }
+
+            /** @brief 归还写入令牌，允许下一条写帧继续。 */
+            ~WriteTurnGuard() noexcept
+            {
+                if (Gate_ != nullptr)
+                {
+                    (void)Gate_->try_send(boost::system::error_code{});
+                }
+            }
+
+            /**
+             * @brief 禁止复制写守卫。
+             * @param 1 不可复制的守卫。
+             */
+            WriteTurnGuard(const WriteTurnGuard&) = delete;
+
+            /**
+             * @brief 禁止复制赋值。
+             * @param 1 不可复制的守卫。
+             * @return 此操作已禁用。
+             */
+            auto operator=(const WriteTurnGuard&) -> WriteTurnGuard& = delete;
+
+            /**
+             * @brief 禁止移动赋值。
+             * @param 1 不可移动赋值的守卫。
+             * @return 此操作已禁用。
+             */
+            auto operator=(WriteTurnGuard&&) -> WriteTurnGuard& = delete;
+
+        private:
+            /** @brief 借用的写串行通道；为空表示已移出。 */
+            WriteGateChannel* Gate_{nullptr};
+        };
+
+        /**
+         * @brief 获取写路径独占权，防止数据写与控制响应写交错。
+         * @return 成功返回持有写入令牌的守卫；取消或未打开时返回对应失败。
+         */
+        [[nodiscard]] auto AcquireWriteTurn()
+            -> Net::awaitable<Result<WriteTurnGuard>>
+        {
+            if (!WriteGate_)
+            {
+                co_return std::unexpected(ProtocolFailure(Error::NotOpen));
+            }
+            boost::system::error_code GateError;
+            co_await WriteGate_->async_receive(Net::redirect_error(Net::use_awaitable, GateError));
+            if (GateError)
+            {
+                const auto Native = static_cast<std::error_code>(GateError);
+                co_return std::unexpected(Failure{Prism::Fault::ToCode(Native), Native, 0});
+            }
+            WriteTurnGuard Guard{&*WriteGate_};
+            if (!NextLayer_ || !Handshaken_)
+            {
+                co_return std::unexpected(ProtocolFailure(Error::NotOpen));
+            }
+            co_return std::move(Guard);
+        }
+
         /**
          * @brief 发送一条响应控制记录。
          * @return 等待整帧写出结束；失败返回构帧或写入错误。
-         * @note 仅在整帧写成功后递增写计数器。
+         * @note 仅在获取写串行令牌且整帧写成功后递增写计数器。
          */
         [[nodiscard]] auto SendResponseControl()
             -> Net::awaitable<Result<void>>
         {
+            auto WriteTurn = co_await AcquireWriteTurn();
+            if (!WriteTurn)
+            {
+                co_return std::unexpected(WriteTurn.error());
+            }
             const blake3_hasher* ResponseBaseHasher = &ReadBaseHasher_;
             if (WriteDirection_ == FlowDirection::ToClient)
             {
@@ -362,6 +458,13 @@ namespace Prism::Restls::Detail
             WriteWireBuffer_.clear();
             PendingReadPayload_.clear();
             PendingReadOffset_ = 0;
+            if (WriteGate_)
+            {
+                WriteGate_->close();
+                WriteGate_.reset();
+            }
+            WriteGate_.emplace(Executor(), 1U);
+            (void)WriteGate_->try_send(boost::system::error_code{});
             Handshaken_ = true;
             return {};
         }
@@ -407,6 +510,8 @@ namespace Prism::Restls::Detail
         std::size_t PendingReadOffset_{0};
         /** @brief 完整记录后保留、优先复用的底层终态。 */
         std::optional<Failure> PendingReadTerminal_;
+        /** @brief 串行化数据写和控制响应帧写的异步令牌通道。 */
+        std::optional<WriteGateChannel> WriteGate_;
         /** @brief 本地记录认证状态是否已初始化。 */
         bool Handshaken_{false};
         /** @brief 是否启用 TLS 1.3 加密关闭记录兼容识别。 */

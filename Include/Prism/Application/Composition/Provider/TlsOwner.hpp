@@ -1,4 +1,7 @@
-/** @file TlsOwner.hpp @brief TCP TLS callbacks 的 generation owner 与真实退休回执。 */
+/**
+ * @file TlsOwner.hpp
+ * @brief TCP TLS callbacks 的 generation owner 与真实退休回执。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/ProtocolCatalog.hpp>

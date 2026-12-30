@@ -1,4 +1,7 @@
-/** @file Descriptor.hpp @brief 内建项描述、回调和调用请求。 */
+/**
+ * @file Descriptor.hpp
+ * @brief 内建项描述、回调和调用请求。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/Builtin/CapabilitySet.hpp>

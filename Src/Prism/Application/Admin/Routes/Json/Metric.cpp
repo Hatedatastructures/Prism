@@ -1,4 +1,7 @@
-/** @file Metric.cpp @brief 指标与采样历史 JSON 编码实现。 */
+/**
+ * @file Metric.cpp
+ * @brief 指标与采样历史 JSON 编码实现。
+ */
 #include <Prism/Application/Admin/Routes/Json/Flow.hpp>
 #include <Prism/Application/Admin/Routes/Json/Metric.hpp>
 

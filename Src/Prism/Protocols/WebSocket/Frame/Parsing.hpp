@@ -90,11 +90,14 @@ namespace Prism::Ws::Detail
          */
         auto operator=(const ConnFrame&) -> ConnFrame& = delete;
 
-        /** @brief 清除尚未完成的分片消息状态。 */
+        /** @brief 清除尚未完成的分片消息并释放复用缓冲。 */
         auto Reset() -> void
         {
             FragmentOpcode_.reset();
-            FragmentPayload_.clear();
+            std::vector<std::byte>{}.swap(FragmentPayload_);
+            std::vector<std::byte>{}.swap(TxScratch_);
+            MaskPool_.fill(0U);
+            MaskCursor_ = MaskPool_.size();
         }
 
         /**
@@ -299,7 +302,7 @@ namespace Prism::Ws::Detail
             std::array<std::uint8_t, MaskLen> Mask{};
             if (Masked)
             {
-                if (RAND_bytes(Mask.data(), static_cast<int>(Mask.size())) != 1)
+                if (!NextMask(Mask))
                 {
                     ErrorCode = make_error_code(Error::IoError);
                     co_return true;
@@ -422,8 +425,23 @@ namespace Prism::Ws::Detail
             co_return false;
         }
 
-        /**
-         * @brief 读取、解析并验证一个完整 WebSocket 帧；满足零拷贝条件时直接读入 DirectBuffer。
+        /** @brief 从连接内批量 CSPRNG 池取出 4 字节掩码，每 64 帧补充一次熵。 */
+        [[nodiscard]] auto NextMask(std::array<std::uint8_t, MaskLen>& Mask) noexcept
+            -> bool
+        {
+            if (MaskCursor_ + MaskLen > MaskPool_.size())
+            {
+                if (RAND_bytes(MaskPool_.data(), static_cast<int>(MaskPool_.size())) != 1)
+                {
+                    return false;
+                }
+                MaskCursor_ = 0U;
+            }
+            std::memcpy(Mask.data(), MaskPool_.data() + MaskCursor_, MaskLen);
+            MaskCursor_ += MaskLen;
+            return true;
+        }
+
         /** @brief 读取单帧；允许单帧二进制载荷直写到 Target.DirectBuffer。 */
         [[nodiscard]] auto ReadFrameInto(FrameReadTarget Target, FrameHeader& Header,
             std::error_code& ErrorCode)
@@ -571,6 +589,10 @@ namespace Prism::Ws::Detail
         std::vector<std::byte> FragmentPayload_;
         /** @brief 复用的合并发送暂存缓冲，覆盖超出单块字节池几个字节的 64 KiB 帧。 */
         std::vector<std::byte> TxScratch_;
+        /** @brief 连接内批量 CSPRNG 客户端帧掩码池，避免每帧独立调用 RAND_bytes。 */
+        std::array<std::uint8_t, 256U> MaskPool_{};
+        /** @brief MaskPool_ 中下一组 4 字节掩码的起始偏移。 */
+        std::size_t MaskCursor_{MaskPool_.size()};
     };
 
 } // namespace Prism::Ws::Detail

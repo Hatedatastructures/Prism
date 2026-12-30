@@ -1,4 +1,7 @@
-/** @file TcpStream.hpp @brief 唯一拥有已连接 TCP socket 的字节流。 */
+/**
+ * @file TcpStream.hpp
+ * @brief 唯一拥有已连接 TCP socket 的字节流。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>

@@ -57,7 +57,7 @@ namespace Prism::Mux
                   return std::make_shared<Prism::Lifecycle::TaskRegistry>(Ex_);
               }()),
           Closing_(Prism::Executor::IoContextOwner::Storage(Ex_)), Identity_(Opt_.Identity),
-          AcceptNotify_(Ex_, 1)
+          AcceptNotify_(Ex_, 1), WriterWake_(Ex_, 1)
     {
         if (Raw_ && Opt_.timeout > std::chrono::milliseconds::zero())
         {
@@ -355,6 +355,8 @@ namespace Prism::Mux
         Streams_.clear();
         Incoming_.clear();
         Flow_.clear();
+        FreeWriteRequests_.clear();
+        Pools_.Clear();
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
@@ -401,8 +403,11 @@ namespace Prism::Mux
         SessionClosed_ = true;
         SessionRxBytes_ = 0;
         AcceptNotify_.close();
+        WriterWake_.close();
         WakeFlowWaiters();
         FailPendingWrites(PendingError);
+        FreeWriteRequests_.clear();
+        Pools_.Clear();
         for (auto& [Id, Handle] : Streams_)
         {
             (void)Id;
@@ -463,7 +468,10 @@ namespace Prism::Mux
         }
         Self->Plane_ = std::move(*Selected);
         Self->PlaneReady_ = true;
-        Self->StartWriter();
+        if (!Self->PendingWrites_.empty())
+        {
+            Self->StartWriter();
+        }
         co_await Self->FrameLoop();
     }
 

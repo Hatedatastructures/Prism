@@ -200,9 +200,9 @@ namespace
                    Info.data(), Info.size()) == 1;
     }
 
-    /** @brief 按 RFC 9001 / RFC 9369 构造真实加密的 QUIC v1/v2 Initial 首包。 */
-    auto BuildEncryptedQuicInitial(const std::uint32_t Version, const std::span<const std::uint8_t> Dcid,
-        const std::string_view Sni, const std::initializer_list<std::string_view> Alpns)
+    /** @brief 按 RFC 9001 / RFC 9369 将 CRYPTO 字节封装为真实加密的 QUIC v1/v2 Initial 首包。 */
+    auto SealQuicInitialCrypto(const std::uint32_t Version, const std::span<const std::uint8_t> Dcid,
+        const std::span<const std::uint8_t> CryptoBytes)
         -> std::vector<std::byte>
     {
         const bool IsV2 = Version == 0x6B3343CFU;
@@ -242,12 +242,11 @@ namespace
         EXPECT_TRUE(HkdfLabelTest(ClientSecret, IvLabel, Iv));
         EXPECT_TRUE(HkdfLabelTest(ClientSecret, HpLabel, HpKey));
 
-        const auto Hello = BuildClientHelloMessage(Sni, Alpns, false, false);
         std::vector<std::uint8_t> Plaintext;
         Plaintext.push_back(0x06U); // CRYPTO frame
         AppendVarInt(Plaintext, 0U);
-        AppendVarInt(Plaintext, Hello.size());
-        Plaintext.insert(Plaintext.end(), Hello.begin(), Hello.end());
+        AppendVarInt(Plaintext, CryptoBytes.size());
+        Plaintext.insert(Plaintext.end(), CryptoBytes.begin(), CryptoBytes.end());
 
         std::vector<std::uint8_t> Header;
         Header.push_back(FirstByte);
@@ -294,6 +293,15 @@ namespace
         std::vector<std::byte> Out(Packet.size());
         std::memcpy(Out.data(), Packet.data(), Packet.size());
         return Out;
+    }
+
+    /** @brief 按 RFC 9001 / RFC 9369 构造真实加密的 QUIC v1/v2 Initial 首包。 */
+    auto BuildEncryptedQuicInitial(const std::uint32_t Version, const std::span<const std::uint8_t> Dcid,
+        const std::string_view Sni, const std::initializer_list<std::string_view> Alpns)
+        -> std::vector<std::byte>
+    {
+        const auto Hello = BuildClientHelloMessage(Sni, Alpns, false, false);
+        return SealQuicInitialCrypto(Version, Dcid, Hello);
     }
 
     class StubQuicFactory final : public Contract::QuicConnectionFactory
@@ -898,10 +906,19 @@ namespace
         EXPECT_TRUE(Hy2Factory->Authentication(Prism::Fault::Code::AuthFailed));
         EXPECT_TRUE(Guard->IsBanned(First.address()));
 
-        const auto Pending = BuildEncryptedQuicInitial(1U, DcidV1, "unknown.example.com", {"h3"});
-        const auto PendingClass = Classifier.Classify(Pending);
+        // 完整但未匹配的 ClientHello 应立即拒收，不得占用暂存槽位。
+        const auto UnknownComplete = BuildEncryptedQuicInitial(1U, DcidV1, "unknown.example.com", {"h3"});
+        const auto UnknownClass = Classifier.Classify(UnknownComplete);
         const boost::asio::ip::udp::endpoint Owner(boost::asio::ip::make_address("192.0.2.11"), 50000);
         const boost::asio::ip::udp::endpoint Other(boost::asio::ip::make_address("192.0.2.12"), 50000);
+        EXPECT_EQ(Registry.Handle({UnknownComplete, Owner, UnknownClass}, Snapshot),
+            QuicAdmissionDisposition::Rejected);
+
+        // 真正分片的未完整首包进入暂存，且拒绝非原对端复用同一 DCID。
+        const auto FullHello = BuildClientHelloMessage("hy2.example.com", {"h3"}, false, false);
+        const auto FragmentPrefix = std::span<const std::uint8_t>(FullHello).first(40U);
+        const auto Pending = SealQuicInitialCrypto(1U, DcidV1, FragmentPrefix);
+        const auto PendingClass = Classifier.Classify(Pending);
         EXPECT_EQ(Registry.Handle({Pending, Owner, PendingClass}, Snapshot), QuicAdmissionDisposition::Accepted);
         EXPECT_EQ(Registry.Handle({Pending, Other, PendingClass}, Snapshot), QuicAdmissionDisposition::Rejected);
     }

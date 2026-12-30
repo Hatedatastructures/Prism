@@ -1,4 +1,7 @@
-/** @file BoundPrepare.hpp @brief 启动监听器前解析地址和准备 TLS。 */
+/**
+ * @file BoundPrepare.hpp
+ * @brief 启动监听器前解析地址和准备 TLS。
+ */
 #pragma once
 
 #include <Prism/Application/App.hpp>

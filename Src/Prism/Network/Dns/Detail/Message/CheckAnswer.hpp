@@ -1,4 +1,7 @@
-/** @file CheckAnswer.hpp @brief 当前 DNS 问题与应答地址的正式关联校验。 */
+/**
+ * @file CheckAnswer.hpp
+ * @brief 当前 DNS 问题与应答地址的正式关联校验。
+ */
 #pragma once
 
 #include <Prism/Network/Dns/Detail/Message/Scan.hpp>

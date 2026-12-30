@@ -1,4 +1,7 @@
-/** @file TunnelCandidate.cpp @brief TLS 与 TrustTunnel 分层候选适配实现。 */
+/**
+ * @file TunnelCandidate.cpp
+ * @brief TLS 与 TrustTunnel 分层候选适配实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/TlsFactory.hpp>

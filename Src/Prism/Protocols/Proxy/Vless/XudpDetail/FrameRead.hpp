@@ -1,4 +1,7 @@
-/** @file FrameRead.hpp @brief XUDP 根读取循环拥有的有界预读缓存。 */
+/**
+ * @file FrameRead.hpp
+ * @brief XUDP 根读取循环拥有的有界预读缓存。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Relay/Session.hpp>

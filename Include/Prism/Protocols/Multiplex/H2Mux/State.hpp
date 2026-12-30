@@ -389,5 +389,7 @@ namespace Prism::Mux::H2Mux
         std::uint8_t CoalescingMisses_{0U};
         /** @brief 退避期间距离再次探测还需经过的合格刷新次数。 */
         std::uint16_t CoalescingReprobeCountdown_{0U};
+        /** @brief 唯一刷新门控保护下的可复用 wire 输出缓冲。 */
+        std::vector<std::byte> WireBuffer_;
     };
 } // namespace Prism::Mux::H2Mux

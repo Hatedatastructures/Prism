@@ -1,4 +1,7 @@
-/** @file RetirementRun.hpp @brief 协议会话退休排空操作定义。 */
+/**
+ * @file RetirementRun.hpp
+ * @brief 协议会话退休排空操作定义。
+ */
 #pragma once
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>

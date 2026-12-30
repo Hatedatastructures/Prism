@@ -1,4 +1,7 @@
-/** @file QuicGateway.cpp @brief QUIC packet admission 与 readiness 实现。 */
+/**
+ * @file QuicGateway.cpp
+ * @brief QUIC packet admission 与 readiness 实现。
+ */
 #include <Prism/Network/Boundary/QuicGateway.hpp>
 
 #include <cstddef>

@@ -1,4 +1,7 @@
-/** @file QueryExec.cpp @brief DNS 上游端点解析 owner 的非模板实现。 */
+/**
+ * @file QueryExec.cpp
+ * @brief DNS 上游端点解析 owner 的非模板实现。
+ */
 #include <Prism/Network/Dns/Detail/Resolve/QueryExec.hpp>
 
 namespace Prism::Network::Dns::Detail
@@ -37,5 +40,36 @@ namespace Prism::Network::Dns::Detail
         -> void
     {
         EndpointCache_.erase(std::string(Host) + ':' + std::to_string(Port));
+    }
+
+    auto QueryExec::GetSslContext(const Server& ServerConfig)
+        -> std::shared_ptr<Ssl::context>
+    {
+        std::string Key = ServerConfig.Hostname + '|';
+        if (ServerConfig.SkipCertCheck)
+        {
+            Key += '0';
+        }
+        else
+        {
+            Key += '1';
+        }
+        if (const auto It = SslCtxs_.find(Key); It != SslCtxs_.end())
+        {
+            return It->second;
+        }
+
+        auto Context = std::make_shared<Ssl::context>(Ssl::context::tls_client);
+        SSL_CTX_set_session_cache_mode(Context->native_handle(), SSL_SESS_CACHE_CLIENT);
+        if (!ServerConfig.SkipCertCheck)
+        {
+            Context->set_default_verify_paths();
+            Context->set_verify_mode(Ssl::verify_peer);
+        }
+        else
+        {
+            Context->set_verify_mode(Ssl::verify_none);
+        }
+        return SslCtxs_.emplace(Key, std::move(Context)).first->second;
     }
 } // namespace Prism::Network::Dns::Detail

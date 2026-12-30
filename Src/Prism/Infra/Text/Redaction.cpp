@@ -78,16 +78,21 @@ namespace Prism::Text
             return EqualsInsensitive(Name, "api_key") || EqualsInsensitive(Name, "api-key");
         case 8U:
             return EqualsInsensitive(Name, "password");
+        case 9U:
+            return EqualsInsensitive(Name, "x-api-key") || EqualsInsensitive(Name, "x_api_key");
         case 10U:
             return EqualsInsensitive(Name, "credential") || EqualsInsensitive(Name, "secret_key") ||
                 EqualsInsensitive(Name, "secret-key") || EqualsInsensitive(Name, "csrf_token") ||
-                EqualsInsensitive(Name, "csrf-token");
+                EqualsInsensitive(Name, "csrf-token") || EqualsInsensitive(Name, "set-cookie") ||
+                EqualsInsensitive(Name, "set_cookie");
         case 11U:
             return EqualsInsensitive(Name, "credentials") || EqualsInsensitive(Name, "private_key") ||
                 EqualsInsensitive(Name, "private-key");
         case 12U:
             return EqualsInsensitive(Name, "access_token") || EqualsInsensitive(Name, "access-token") ||
-                EqualsInsensitive(Name, "passwordhash");
+                EqualsInsensitive(Name, "passwordhash") || EqualsInsensitive(Name, "x-auth-token") ||
+                EqualsInsensitive(Name, "x_auth_token") || EqualsInsensitive(Name, "x-csrf-token") ||
+                EqualsInsensitive(Name, "x_csrf_token");
         case 13U:
             return EqualsInsensitive(Name, "authorization") || EqualsInsensitive(Name, "refresh_token") ||
                 EqualsInsensitive(Name, "refresh-token") || EqualsInsensitive(Name, "client_secret") ||
@@ -95,6 +100,13 @@ namespace Prism::Text
                 EqualsInsensitive(Name, "password-hash") || EqualsInsensitive(Name, "session_token") ||
                 EqualsInsensitive(Name, "session-token") || EqualsInsensitive(Name, "command_token") ||
                 EqualsInsensitive(Name, "command-token");
+        case 14U:
+            return EqualsInsensitive(Name, "x-access-token") || EqualsInsensitive(Name, "x_access_token");
+        case 15U:
+            return EqualsInsensitive(Name, "private_key_pem") || EqualsInsensitive(Name, "private-key-pem");
+        case 19U:
+            return EqualsInsensitive(Name, "proxy-authorization") ||
+                EqualsInsensitive(Name, "proxy_authorization");
         default:
             return false;
         }
@@ -103,7 +115,33 @@ namespace Prism::Text
     auto IsAuthorizationField(const std::string_view Name) noexcept
         -> bool
     {
-        return EqualsInsensitive(Name, "authorization");
+        return EqualsInsensitive(Name, "authorization") ||
+            EqualsInsensitive(Name, "proxy-authorization") ||
+            EqualsInsensitive(Name, "proxy_authorization");
+    }
+
+    auto AuthSchemeLength(const std::string_view Value) noexcept
+        -> std::size_t
+    {
+        static constexpr std::string_view Schemes[] = {
+            "bearer", "basic", "digest", "token", "apikey", "negotiate", "ntlm", "hoba"};
+        for (const auto Scheme : Schemes)
+        {
+            if (Value.size() < Scheme.size())
+            {
+                continue;
+            }
+            if (Value.size() > Scheme.size() &&
+                std::isspace(static_cast<unsigned char>(Value[Scheme.size()])) == 0)
+            {
+                continue;
+            }
+            if (EqualsInsensitive(Value.substr(0U, Scheme.size()), Scheme))
+            {
+                return Scheme.size();
+            }
+        }
+        return 0U;
     }
 
     auto IsBearerScheme(const std::string_view Value) noexcept

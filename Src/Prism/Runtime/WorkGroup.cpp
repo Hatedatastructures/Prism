@@ -1,9 +1,14 @@
-/** @file WorkGroup.cpp @brief worker 集合调度与统一排空实现。 */
+/**
+ * @file WorkGroup.cpp
+ * @brief worker 集合调度与统一排空实现。
+ */
+#include <Prism/Runtime/WorkGroup.hpp>
+
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Executor/Reaper.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
-#include <Prism/Runtime/WorkGroup.hpp>
 
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -189,7 +194,28 @@ namespace Prism::Runtime
         [[nodiscard]] auto RunWorkerShutdown(std::shared_ptr<Worker> Owner)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            co_return co_await Owner->Shutdown();
+            const auto WaitLimit = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+            Net::steady_timer RetryTimer(Owner->Executor());
+            while (true)
+            {
+                const auto Result = co_await Owner->Shutdown();
+                if (Result || Result.error().Code != Prism::Fault::Code::WouldBlock ||
+                    Owner->IsShutdownDrained())
+                {
+                    if (Owner->IsShutdownDrained())
+                    {
+                        co_return std::expected<void, Prism::Fault::Failure>{};
+                    }
+                    co_return Result;
+                }
+                if (std::chrono::steady_clock::now() >= WaitLimit)
+                {
+                    co_return Result;
+                }
+                RetryTimer.expires_after(std::chrono::milliseconds{2});
+                boost::system::error_code TimerError;
+                co_await RetryTimer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
+            }
         }
     } // namespace
 
@@ -421,15 +447,39 @@ namespace Prism::Runtime
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         if (Stopping_.load(std::memory_order_acquire))
+        {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
-        auto* WorkerValue = Find(Id);
+        }
         auto Retained = Generation == Generation_;
         if (Publication_)
+        {
             Retained = Publication_->Contains(Generation);
-        if (!WorkerValue || !Retained)
+        }
+        const bool HasTarget = Retained && Find(Id);
+        if (!HasTarget)
+        {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-        WorkerValue->CloseAdmission();
-        co_return co_await WorkerValue->Shutdown();
+        }
+
+        const auto& Owner = Workers_[static_cast<std::size_t>(Id.Value() - 1U)];
+        Owner->CloseAdmission();
+        if (Owner->IsShutdownDrained())
+        {
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+        try
+        {
+            const auto Executor = Owner->Executor();
+            if (!Prism::Executor::ExecutorReaper::CanDispatch(Executor))
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            }
+            co_return co_await Net::co_spawn(Executor, RunWorkerShutdown(Owner), Net::use_awaitable);
+        }
+        catch (...)
+        {
+            co_return std::unexpected(ClosingFailureFromException(std::current_exception()));
+        }
     }
 
     auto WorkGroup::Shutdown(const std::chrono::steady_clock::time_point Deadline)

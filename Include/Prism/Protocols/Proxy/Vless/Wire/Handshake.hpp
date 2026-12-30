@@ -1,4 +1,7 @@
-/** @file Handshake.hpp @brief VLESS 服务端握手及载体生命周期实现。 */
+/**
+ * @file Handshake.hpp
+ * @brief VLESS 服务端握手及载体生命周期实现。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Reliable.hpp>

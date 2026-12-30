@@ -1,4 +1,7 @@
-/** @file QueryNormalize.cpp @brief 查询页边界归一化实现。 */
+/**
+ * @file QueryNormalize.cpp
+ * @brief 查询页边界归一化实现。
+ */
 #include <Prism/Application/Admin/Detail/QueryNormalize.hpp>
 #include <Prism/Application/Admin/Models.hpp>
 #include <Prism/Telemetry/Statistics/EventRing.hpp>

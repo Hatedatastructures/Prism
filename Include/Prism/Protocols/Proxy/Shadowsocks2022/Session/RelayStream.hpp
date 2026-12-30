@@ -1,4 +1,7 @@
-/** @file RelayStream.hpp @brief Shadowsocks 2022 独占中继流的操作实现。 */
+/**
+ * @file RelayStream.hpp
+ * @brief Shadowsocks 2022 独占中继流的操作实现。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/Strand.hpp>

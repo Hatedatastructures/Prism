@@ -1,4 +1,7 @@
-/** @file QuicSession.hpp @brief TUIC 的 Native/exporter/auth/stream/datagram owner 与统一关闭门。 */
+/**
+ * @file QuicSession.hpp
+ * @brief TUIC 的 Native/exporter/auth/stream/datagram owner 与统一关闭门。
+ */
 #pragma once
 #include <Prism/Infra/Executor/Reaper.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>

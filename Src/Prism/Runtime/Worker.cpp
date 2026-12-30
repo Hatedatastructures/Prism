@@ -1,4 +1,7 @@
-/** @file Worker.cpp @brief worker mailbox dispatch、统计与串行消费。 */
+/**
+ * @file Worker.cpp
+ * @brief worker mailbox dispatch、统计与串行消费。
+ */
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Infra/Memory/ThreadCache.hpp>
@@ -315,7 +318,11 @@ namespace Prism::Runtime
     auto Worker::ActiveLoad() const noexcept
         -> std::size_t
     {
-        std::size_t Load = Mailbox_ ? Mailbox_->Size() : 0U;
+        std::size_t Load = 0U;
+        if (Mailbox_)
+        {
+            Load = Mailbox_->Size();
+        }
         if (AdmissionFence_)
             Load += AdmissionFence_->Active();
         return Load;
@@ -590,22 +597,33 @@ namespace Prism::Runtime
         const auto Storage = Prism::Executor::IoContextOwner::Storage(Executor());
         (void)Resources_.Tasks->Cancel();
         co_await Net::post(Scheduler_, Net::use_awaitable);
-        // CloseAdmission 后不会再有新预约，等待并发在途槽位发布并由邮箱排空。
-        for (std::size_t Turn = 0; Turn < 64U; ++Turn)
+        // CloseAdmission 后不会再有新预约，持续排空已发布命令并等待被抢占的生产者完成发布。
+        const auto MailboxDeadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+        Net::steady_timer MailboxWaitTimer(Scheduler_);
+        std::size_t IdleYields = 0U;
+        while (Mailbox_->Size() != 0U || DrainPosted_.load(std::memory_order_acquire))
         {
-            if (Mailbox_->Size() == 0 && !DrainPosted_.load(std::memory_order_acquire))
-            {
-                break;
-            }
             if (Mailbox_->HasPublished() && !DrainPosted_.load(std::memory_order_acquire))
             {
                 DrainMailbox();
-                if (Mailbox_->Size() == 0 && !DrainPosted_.load(std::memory_order_acquire))
-                {
-                    break;
-                }
+                IdleYields = 0U;
+                continue;
             }
-            co_await Net::post(Scheduler_, Net::use_awaitable);
+            if (std::chrono::steady_clock::now() >= MailboxDeadline)
+            {
+                break;
+            }
+            if (IdleYields < 8U)
+            {
+                ++IdleYields;
+                co_await Net::post(Scheduler_, Net::use_awaitable);
+            }
+            else
+            {
+                MailboxWaitTimer.expires_after(std::chrono::milliseconds{1});
+                boost::system::error_code TimerError;
+                co_await MailboxWaitTimer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
+            }
         }
         if (Mailbox_->Size() != 0 || DrainPosted_.load(std::memory_order_acquire))
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});

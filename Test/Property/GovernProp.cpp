@@ -8,23 +8,35 @@
 #include <Prism/Infra/Memory/ThreadCache.hpp>
 #include <Prism/Network/Dialer/Dialer.hpp>
 #include <Prism/Network/Dns/Cache.hpp>
+#include <Prism/Network/Dns/Coalescer.hpp>
 #include <Prism/Network/Dns/Detail/CacheResult.hpp>
+#include <Prism/Network/Dns/Resolver.hpp>
+#include <Prism/Network/DomainName.hpp>
 #include <Prism/Runtime/Session/HistoryGather.hpp>
 #include <Prism/Runtime/WorkGroup.hpp>
 
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
+#include <functional>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -194,12 +206,202 @@ namespace
         EXPECT_TRUE(Results.PeekConcurrent("c.example").has_value());
     }
 
+    /**
+     * @brief 检查别名改写、地址过滤、缓存复查和零期限路径。
+     * @param Resolver 测试持有的本机解析器，持续有效至关闭完成。
+     * @param Expected 验证跨过内置容量后仍按原顺序保留的地址。
+     * @return 本组查询和维护协程均结束后返回。
+     */
+    [[nodiscard]] auto CheckResolverStages(Prism::Network::Dns::Resolver& Resolver,
+        const std::vector<Net::ip::address>& Expected)
+        -> Net::awaitable<void>
+    {
+        using Code = Prism::Fault::Code;
+        for (const auto Name : {"alias.example", "ALIAS.EXAMPLE.", "target.example"})
+        {
+            const auto Found = co_await Resolver.AsyncResolve(Name);
+            EXPECT_TRUE(Found.has_value());
+            if (Found)
+            {
+                EXPECT_EQ(Found->Size(), Expected.size());
+                EXPECT_TRUE(std::equal(Found->begin(), Found->end(), Expected.begin(), Expected.end()));
+            }
+        }
+        for (const auto Name : {"192.0.2.1", "192.0.2.1.", "number.example"})
+        {
+            const auto Literal = co_await Resolver.AsyncResolve(Name);
+            EXPECT_TRUE(Literal.has_value());
+            if (Literal)
+            {
+                EXPECT_EQ(Literal->Size(), 1U);
+                if (!Literal->Empty())
+                {
+                    EXPECT_EQ((*Literal)[0], Expected.front());
+                }
+            }
+        }
+        const auto Negative = co_await Resolver.AsyncResolve("empty.example");
+        EXPECT_TRUE(Negative && Negative->Empty());
+        const auto Blocked = co_await Resolver.AsyncResolve("deny.example");
+        EXPECT_FALSE(Blocked.has_value());
+        if (!Blocked)
+        {
+            EXPECT_EQ(Blocked.error().Code, Code::Blocked);
+        }
+        const auto Timeout = co_await Resolver.AsyncResolve("uncached.invalid");
+        EXPECT_FALSE(Timeout.has_value());
+        if (!Timeout)
+        {
+            EXPECT_EQ(Timeout.error().Code, Code::Timeout);
+        }
+        const auto Closed = co_await Resolver.Shutdown();
+        EXPECT_TRUE(Closed.has_value());
+        const auto Late = co_await Resolver.AsyncResolve("target.example");
+        EXPECT_FALSE(Late.has_value());
+        if (!Late)
+        {
+            EXPECT_EQ(Late.error().Code, Code::Canceled);
+        }
+    }
+
+    TEST(GovernPropertyTest, DnsResolverChecksChangedNamesAndPreservesAddressOrder)
+    {
+        namespace Dns = Prism::Network::Dns;
+        Net::io_context Io;
+        Dns::Config Config;
+        Config.TimeoutMs = 0U;
+        Config.NegativeOnTimeout = false;
+        Config.DisableIpv6 = true;
+        Config.CnameRules = {{"alias.example", "target.example"}, {"number.example", "192.0.2.1"},
+            {"deny.example", "blocked.example"}};
+        std::vector<Net::ip::address> Expected;
+        for (std::uint32_t Index = 1U; Index <= 10U; ++Index)
+        {
+            Expected.emplace_back(Net::ip::address_v4(0xC0000200U + Index));
+        }
+        auto Mixed = Expected;
+        Mixed.insert(Mixed.begin(), Net::ip::address_v6::loopback());
+        Config.AddressRules = {{"target.example", std::move(Mixed)}, {"blocked.example", {}},
+            {"empty.example", {}, true}};
+        Dns::Resolver Resolver(Io.get_executor(), Config);
+        auto Checked = Net::co_spawn(Io, CheckResolverStages(Resolver, Expected), Net::use_future);
+        Io.run();
+        Checked.get();
+    }
+
+    TEST(GovernPropertyTest, DnsFlightReleasesIndexAndResultAfterLastWaiter)
+    {
+        namespace Dns = Prism::Network::Dns;
+        Net::io_context Io;
+        Dns::Coalescer<int> Queries(Io.get_executor(), {.MaxFlights = 1U, .MaxWaitersPerFlight = 1U});
+        const std::string Name = "coalesced-request.example";
+        std::weak_ptr<const int> Released;
+        {
+            const auto Leader = Queries.FindCreate(Name, 1U);
+            ASSERT_TRUE(Leader);
+            ASSERT_TRUE(Leader->IsNew);
+            const auto Waiter = Queries.FindCreate(Name, 1U);
+            ASSERT_TRUE(Waiter);
+            ASSERT_FALSE(Waiter->IsNew);
+            ASSERT_EQ(Waiter->Flight, Leader->Flight);
+            ASSERT_TRUE(Waiter->Flight->TryAcquireWaiter());
+            EXPECT_FALSE(Waiter->Flight->TryAcquireWaiter());
+            Queries.SetResult(Leader->Flight, 42);
+            Queries.CleanupFlight(Leader->Flight);
+            EXPECT_EQ(Queries.Size(), 1U);
+            EXPECT_FALSE(Queries.FindCreate(Name, 28U));
+
+            Waiter->Flight->ReleaseWaiter();
+            Queries.CleanupFlight(Waiter->Flight);
+            EXPECT_EQ(Queries.Size(), 0U);
+            const auto Result = Queries.GetResult(*Waiter->Flight);
+            ASSERT_TRUE(Result);
+            EXPECT_EQ(*Result, 42);
+            Released = Result;
+
+            const auto Next = Queries.FindCreate(Name, 1U);
+            ASSERT_TRUE(Next);
+            EXPECT_TRUE(Next->IsNew);
+            Queries.CleanupFlight(Leader->Flight);
+            EXPECT_EQ(Queries.Size(), 1U);
+            Queries.SetFailure(Next->Flight, {Prism::Fault::Code::Canceled});
+            Queries.CleanupFlight(Next->Flight);
+            EXPECT_EQ(Queries.Size(), 0U);
+            EXPECT_EQ(Next->Flight->PublicationFailure().Code, Prism::Fault::Code::Canceled);
+        }
+        EXPECT_TRUE(Released.expired());
+    }
+
+    TEST(GovernPropertyTest, DnsFlightOwnsLongestKeyAndSeparatesQueryTypes)
+    {
+        namespace Dns = Prism::Network::Dns;
+        Net::io_context Io;
+        Dns::Coalescer<int> Queries(Io.get_executor());
+        const std::string Label(63U, 'a');
+        const auto Name = Label + "." + Label + "." + Label + "." + std::string(61U, 'b');
+        ASSERT_EQ(Name.size(), Prism::Network::DomainName::Capacity);
+        constexpr auto MaxType = std::numeric_limits<std::uint16_t>::max();
+        const auto First = Queries.FindCreate(std::string(Name), MaxType);
+        ASSERT_TRUE(First);
+        EXPECT_EQ(First->Flight->Key(), Name + ":65535");
+        Queries.CleanupFlight(First->Flight);
+        EXPECT_EQ(Queries.Size(), 1U);
+        const auto Other = Queries.FindCreate(Name, 1U);
+        ASSERT_TRUE(Other);
+        EXPECT_TRUE(Other->IsNew);
+        const auto Repeat = Queries.FindCreate(Name, MaxType);
+        ASSERT_TRUE(Repeat);
+        EXPECT_EQ(Repeat->Flight, First->Flight);
+        const auto Invalid = Queries.FindCreate(Name + 'x', MaxType);
+        ASSERT_FALSE(Invalid);
+        EXPECT_EQ(Invalid.error().Code, Prism::Fault::Code::InvalidArgument);
+        EXPECT_EQ(Queries.Size(), 2U);
+        Queries.SetResult(First->Flight, 1);
+        Queries.SetResult(Other->Flight, 2);
+        Queries.CleanupFlight(First->Flight);
+        Queries.CleanupFlight(Other->Flight);
+        EXPECT_EQ(Queries.Size(), 0U);
+    }
+
+    /** @brief 仅在拨号器发出取消后结束的候选连接，记录套接字收尾状态。 */
+    struct PendingConnect final
+    {
+        /**
+         * @brief 在拨号候选的取消槽上等待，不向目标发起网络请求。
+         * @param Request 借用至等待结束的候选套接字和端点。
+         * @param Slot 由拨号器持有并在到期时触发的取消槽。
+         * @return 等待取消后返回原生等待错误。
+         */
+        [[nodiscard]] auto operator()(Prism::Network::Dialer::DialOptions::ConnectRequest Request,
+            Net::cancellation_slot Slot)
+            -> Net::awaitable<boost::system::error_code>
+        {
+            Started_ = Request.Socket.is_open();
+            Net::steady_timer Pending(Request.Socket.get_executor(), Net::steady_timer::time_point::max());
+            boost::system::error_code Error;
+            co_await Pending.async_wait(
+                Net::bind_cancellation_slot(Slot, Net::redirect_error(Net::use_awaitable, Error)));
+            Canceled_ = Error == Net::error::operation_aborted;
+            Closed_ = !Request.Socket.is_open();
+            co_return Error;
+        }
+
+        /** @brief 候选启动时套接字是否已打开。 */
+        bool Started_{false};
+        /** @brief 待决操作是否收到取消回执。 */
+        bool Canceled_{false};
+        /** @brief 候选退出时套接字是否已关闭。 */
+        bool Closed_{false};
+    };
+
     TEST(GovernPropertyTest, F18DialerStrictDeadlineTimeoutClosesSocket)
     {
         Net::io_context Io;
+        PendingConnect Probe;
         Prism::Network::Dialer::DialOptions Options;
         Options.Timeout = std::chrono::milliseconds{25};
         Options.Outbound = Prism::Network::OutboundPolicy::AllowAll;
+        Options.Connect = std::ref(Probe);
         Prism::Network::Dialer::Dialer Dialer{Io.get_executor(), Options};
         Prism::Network::Target Target;
         Target.Host = Prism::Network::Host{Prism::Network::Ipv4Bytes{{192, 0, 2, 1}}};
@@ -215,6 +417,10 @@ namespace
         ASSERT_TRUE(Result.has_value());
         ASSERT_FALSE(Result->has_value());
         EXPECT_TRUE(Result->error().Failed());
+        EXPECT_EQ(Result->error().Code, Prism::Fault::Code::Timeout);
+        EXPECT_TRUE(Probe.Started_);
+        EXPECT_TRUE(Probe.Canceled_);
+        EXPECT_TRUE(Probe.Closed_);
     }
 
     TEST(GovernPropertyTest, F19BytePoolReclaimBoundedCursorProgress)

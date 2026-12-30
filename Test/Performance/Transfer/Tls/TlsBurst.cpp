@@ -1,4 +1,7 @@
-/** @file TlsBurst.cpp @brief 回环 TLS 小块读取的探索性成本与暂存观察。 */
+/**
+ * @file TlsBurst.cpp
+ * @brief 回环 TLS 小块读取的探索性成本与暂存观察。
+ */
 #include <Prism/Network/Transport/Detail/TlsPlane.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
 #include <Prism/Network/Transport/Stream/Connector.hpp>

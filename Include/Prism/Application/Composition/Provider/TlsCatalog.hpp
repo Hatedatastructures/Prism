@@ -1,4 +1,7 @@
-/** @file TlsCatalog.hpp @brief TCP TLS 传输 的 typed Prepare/Freeze/Bind。 */
+/**
+ * @file TlsCatalog.hpp
+ * @brief TCP TLS 传输 的 typed Prepare/Freeze/Bind。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/ProtocolCatalog.hpp>

@@ -1,4 +1,7 @@
-/** @file DgSendAcc.hpp @brief 仅供 QUIC 发送生命周期测试访问门控状态。 */
+/**
+ * @file DgSendAcc.hpp
+ * @brief 仅供 QUIC 发送生命周期测试访问门控状态。
+ */
 #pragma once
 
 #include <Prism/Protocols/Quic/Session/Providers.hpp>

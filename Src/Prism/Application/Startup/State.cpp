@@ -285,11 +285,89 @@ namespace Prism::Application
         return FailedOwner;
     }
 
+    auto App::AppState::StopAuxiliaryThreadsForFatal() noexcept
+        -> void
+    {
+        if (ManagementController)
+        {
+            ManagementController->ForceStopAndJoin();
+        }
+        if (StorageOwner)
+        {
+            StorageOwner->ForceStopAndJoin();
+        }
+        if (Diagnose)
+        {
+            try
+            {
+                Diagnose->BeginShutdown();
+                (void)Diagnose->FinalizeShutdown();
+            }
+            catch (...)
+            {
+            }
+        }
+    }
+
+    auto App::AppState::LoadShutdownFailure() const noexcept
+        -> std::optional<Prism::Fault::Failure>
+    {
+        std::lock_guard Lock(ShutdownFailureMutex);
+        return ShutdownFailure;
+    }
+
+    auto App::AppState::TryEnterScopedCommand(std::shared_ptr<Net::cancellation_signal> CancelSignal)
+        -> bool
+    {
+        std::lock_guard Lock(ScopedCommandsMutex);
+        if (ScopedCommandsSealed)
+        {
+            return false;
+        }
+        ScopedCommandCancels.push_back(std::move(CancelSignal));
+        ++ActiveScopedCommands;
+        return true;
+    }
+
+    auto App::AppState::LeaveScopedCommand(
+        const std::shared_ptr<Net::cancellation_signal>& CancelSignal) noexcept
+        -> void
+    {
+        std::shared_ptr<Net::experimental::concurrent_channel<void(boost::system::error_code)>> Signal;
+        {
+            std::lock_guard Lock(ScopedCommandsMutex);
+            const auto It = std::find(ScopedCommandCancels.begin(), ScopedCommandCancels.end(), CancelSignal);
+            if (It != ScopedCommandCancels.end())
+            {
+                ScopedCommandCancels.erase(It);
+            }
+            if (ActiveScopedCommands > 0U)
+            {
+                --ActiveScopedCommands;
+            }
+            if (ActiveScopedCommands == 0U)
+            {
+                Signal = ScopedCommandDrainSignal;
+            }
+        }
+        if (Signal)
+        {
+            try
+            {
+                (void)Signal->try_send(boost::system::error_code{});
+            }
+            catch (...)
+            {
+            }
+        }
+    }
+
     auto App::AppState::FinalizeFailedShutdown() noexcept
         -> void
     {
         const auto Owner = RetainFailedShutdown();
         StopWorkers();
+        StopAuxiliaryThreadsForFatal();
         if (!Owner || !CanDetachFailedShutdown())
             return;
         Owner->Detach(shared_from_this(), true);
@@ -319,15 +397,91 @@ namespace Prism::Application
     auto App::AppState::RecordShutdownFailure(const Prism::Fault::Failure Cause) noexcept
         -> Prism::Fault::Failure
     {
-        if (!ShutdownFailure)
+        Prism::Fault::Failure First;
         {
-            ShutdownFailure = Cause;
+            std::lock_guard Lock(ShutdownFailureMutex);
+            if (!ShutdownFailure)
+            {
+                ShutdownFailure = Cause;
+            }
+            First = *ShutdownFailure;
         }
         ShutdownDrainFailed.store(true, std::memory_order_release);
-        ExitCode = 1;
+        ExitCode.store(1, std::memory_order_release);
         Phase.store(RuntimePhase::Failed, std::memory_order_release);
         RetainFailedShutdown();
-        return *ShutdownFailure;
+        return First;
+    }
+
+    App::AppState::AppState(Options Value)
+        : FailedOwner(std::make_shared<FailedShutdownOwner>(
+              Prism::Foundation::ResolveWorkerCount(Value.WorkerCount))),
+          Signals(Io), DiagnoseFlushTimer(Io), StatisticsFlushTimer(Io), StatisticsDrainTimer(Io),
+          MemoryMaintenanceTimer(Io), GenerationReaperSignal(Io),
+          ShutdownCoordinator(Net::make_strand(Io.get_executor())),
+          Tasks(std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor()))
+    {
+        GenerationReaperSignal.expires_at(Net::steady_timer::time_point::max());
+        Process = std::make_unique<Prism::Runtime::Process>(
+            Prism::Runtime::Process::Options{Prism::ProcessId{1}, Value.Generation,
+                Prism::Foundation::ResolveWorkerCount(Value.WorkerCount), 1024, std::move(Value.Dns),
+                GenerationPublisher, Value.BytePool, ClosingResources, Value.Outbound, Value.EnableIpv6});
+        Events = std::make_shared<Prism::Statistics::EventRing>();
+    }
+
+    App::AppState::~AppState() noexcept
+    {
+        StopWorkers();
+    }
+
+    auto App::AppState::StopForFatal()
+        -> void
+    {
+        ExitCode.store(1, std::memory_order_release);
+        Phase.store(RuntimePhase::Failed, std::memory_order_release);
+        ShutdownDrainFailed.store(true, std::memory_order_release);
+        StopRequested.store(true, std::memory_order_release);
+        Io.stop();
+        FinalizeFailedShutdown();
+    }
+
+    auto App::AppState::TcpEndpoints() const
+        -> std::vector<Net::ip::tcp::endpoint>
+    {
+        std::vector<Net::ip::tcp::endpoint> Endpoints;
+        Endpoints.reserve(Listeners.size());
+        for (const auto& Listener : Listeners)
+        {
+            if (Listener)
+                Endpoints.push_back(Listener->LocalEndpoint());
+        }
+        return Endpoints;
+    }
+
+    auto App::AppState::ReleaseInitialContextPins() noexcept
+        -> void
+    {
+        bool Expected = false;
+        if (!InitialContextPinsReleased.compare_exchange_strong(Expected, true, std::memory_order_acq_rel))
+        {
+            return;
+        }
+        RootContext = Prism::Diagnose::LogContext::Empty();
+        WorkerContexts.clear();
+    }
+
+    auto App::AppState::CurrentProcessContext() const noexcept
+        -> Prism::Diagnose::LogContext
+    {
+        const auto Snapshot = ActiveGenerationSnapshot();
+        if (Snapshot)
+        {
+            if (Snapshot->Services.Session)
+            {
+                return Snapshot->Services.Session->ProcessContext;
+            }
+        }
+        return RootContext;
     }
 
 } // namespace Prism::Application

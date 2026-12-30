@@ -1,4 +1,7 @@
-/** @file BoundCatalog.cpp @brief 已发布 provider binding catalog 的关闭与排空实现。 */
+/**
+ * @file BoundCatalog.cpp
+ * @brief 已发布 provider binding catalog 的关闭与排空实现。
+ */
 #include <Prism/Application/Composition/Provider/BoundCatalog.hpp>
 
 #include <algorithm>

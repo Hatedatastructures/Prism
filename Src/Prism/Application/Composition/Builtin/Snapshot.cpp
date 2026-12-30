@@ -1,4 +1,7 @@
-/** @file Snapshot.cpp @brief builtin 快照身份与调用实现。 */
+/**
+ * @file Snapshot.cpp
+ * @brief builtin 快照身份与调用实现。
+ */
 
 #include <Prism/Application/Composition/Builtin/Snapshot.hpp>
 

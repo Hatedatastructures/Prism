@@ -78,7 +78,7 @@ namespace Prism::Application::Shutdown
     inline auto MarkShutdownFailed(const std::shared_ptr<App::AppState>& State) noexcept
         -> void
     {
-        State->ExitCode = 1;
+        State->ExitCode.store(1, std::memory_order_release);
         State->Phase.store(RuntimePhase::Failed, std::memory_order_release);
         if (!State->Events)
         {

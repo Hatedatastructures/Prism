@@ -1,4 +1,7 @@
-/** @file ChildOwner.hpp @brief Mux 子流重置 owner 的模块内构造入口。 */
+/**
+ * @file ChildOwner.hpp
+ * @brief Mux 子流重置 owner 的模块内构造入口。
+ */
 #pragma once
 
 #include <Prism/Contracts/Plane/StreamCatalog.hpp>

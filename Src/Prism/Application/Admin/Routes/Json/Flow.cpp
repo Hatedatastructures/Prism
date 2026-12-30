@@ -1,4 +1,7 @@
-/** @file Flow.cpp @brief 流量响应 JSON 私有构建辅助实现。 */
+/**
+ * @file Flow.cpp
+ * @brief 流量响应 JSON 私有构建辅助实现。
+ */
 #include <Prism/Application/Admin/Routes/Json/Flow.hpp>
 
 #include <array>

@@ -1,4 +1,7 @@
-/** @file BoundTransport.cpp @brief 协议绑定载体的传输包装与 I/O 预约。 */
+/**
+ * @file BoundTransport.cpp
+ * @brief 协议绑定载体的传输包装与 I/O 预约。
+ */
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>

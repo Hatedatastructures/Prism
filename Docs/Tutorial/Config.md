@@ -23,22 +23,24 @@
 
 | 区域 | 用途 | 初学者需要记住 |
 | --- | --- | --- |
-| `Runtime` | worker 数量、session 超时、出站安全策略、每 IP 防护与内存池分段增长参数。 | `Prism.json` 默认 `MaxConnections: 4096`、`AllowPrivateOutbound: false`、`MaxConnectionsPerIp: 1024`、`MaxAdmissionsPerIpPerSecond: 500`、`IngressBurstPerIp: 1000`、`AuthFailureThreshold: 30`、`AuthBanSeconds: 60`；`0` 表示不限，生产公网部署建议保留非零上限并禁止私网/回环/元数据出站。Process 创建一个 `BytePool` 并共享给所有 Worker，`LimitBytes` 是整个 Runtime 池的总上限。 |
+| `Runtime` | worker 数量、session 超时、IPv6 开关、出站安全策略、每 IP 防护与内存池分段增长参数。 | `Prism.json` 默认 `MaxConnections: 4096`、`EnableIpv6: true`、`AllowPrivateOutbound: false`、`MaxConnectionsPerIp: 1024`、`MaxAdmissionsPerIpPerSecond: 500`、`IngressBurstPerIp: 1000`、`AuthFailureThreshold: 30`、`AuthBanSeconds: 60`；限流/并发/阈值类参数填 `0` 表示不限，而 `AuthBanSeconds` 有效范围为 `1..86400`（不接受 `0`）。生产公网部署建议保留非零上限并禁止私网/回环/元数据出站。Process 创建一个 `BytePool` 并共享给所有 Worker，`LimitBytes` 是整个 Runtime 池的总上限。 |
 | `Listeners` | TCP、UDP、QUIC 的监听地址和端口。 | 至少配置一个 TCP listener，最多 64 个；UDP 和 QUIC 各最多一个。多个 TCP listener 必须使用 `Configured` 识别，并为每个入口选择唯一协议候选；它们共用 `Runtime.MaxConnections` 与 `IngressGuard` 限流守卫。 |
 | `NativeTls` | 服务端原生 TLS 证书、私钥、最低协议版本与 ECH 配置。 | 默认 `MinVersion` 为 `"TLS1.2"`，可选 `"TLS1.3"`；强制禁用 SSLv2/SSLv3/TLS 1.0/TLS 1.1 与 TLS 压缩。 |
+| `Builtins` | 可选的内建协议/承载白名单过滤表。 | 留空数组 `[]` 表示启用全部已编译内建组件；非空时只允许加载清单中列出的内建名称。 |
 | `Protocols` | 声明要使用的协议实例和内建类型。 | 例如 `Builtin: "socks5"` 表示 SOCKS5 实例；还要由 `ProtocolBindings` 启用它。 |
 | `Carriers` | 配置 Native TLS、Reality、ShadowTLS 等承载及证书、密钥和识别条件。 | 只有选择相应承载的 binding 才会使用它。Reality 在认证失败且配置了 `HandshakeTarget` 时会向伪装目标透传原始握手（受 `AllowPrivateOutbound` 约束）。 |
 | `ProtocolBindings` | 通过 `ProtocolId` 连接协议实例，并设置 TCP/UDP、可选 carrier、mux 和识别规则。 | `ProtocolId` 必须与 `Protocols[].Id` 完全一致；未被 binding 使用的协议不会接入 listener。 |
-| `AccountGroups`、`Accounts` | 配置账户分组、用户名和凭据。 | 示例账户 `Id` 同时作为 SOCKS5 用户名。`Credential` 与 `Credentials` map 在非回环 listener 上禁止使用内置示例弱口令；生产环境应使用 `SecretRef`。 |
+| `AccountGroups`、`Accounts` | 配置账户分组、用户名、凭据及配额/限速/周期策略（`Policy`）。 | 示例账户 `Id` 同时作为 SOCKS5 用户名。组和账户均可通过 `Policy` 配置最大连接数、流数、速率、流量上限及计费周期（`day`/`week`/`month`/`none`）。`Credential` 与 `Credentials` map 在非回环 listener 上禁止使用内置示例弱口令；生产环境应使用 `SecretRef`。 |
+| `Secrets` | 可选的本地内联秘密键值表（`SecretRef` 回退源）。 | 仅适用于本机测试或受控文件权限场景；`Operations.Auth.PasswordSecretRef` 和 `POST /Operations/Reload` 均禁止内联 `Secrets`，生产部署应改用 `PRISM_SECRET_*` 环境变量。 |
 | `Routes` | 预留的路由配置区域。 | 当前必须保持空数组；非空数组会被启动校验拒绝。 |
-| `Dns` | 配置上游域名解析服务器。 | `AllowPrivateOutbound: false` 时会自动为 DNS 注入私有、回环与云元数据黑名单网段。 |
-| `Logging`、`Trace`、`Statistics` | 控制日志、请求关联信息和统计采样。 | 相对日志目录按进程的工作目录解析，不一定相对配置文件目录。 |
+| `Dns` | 配置上游域名解析服务器。 | `AllowPrivateOutbound: false` 时会自动为 DNS 注入私有、回环与云元数据黑名单网段，并按 RFC 6890 统一过滤非公网 IPv4/IPv6 地址。 |
+| `Logging`、`Trace`、`Statistics` | 控制日志、请求关联信息和统计采样。 | 相对日志目录按进程的工作目录解析，不一定相对配置文件目录；`Logging.Directory` 和 `Logging.FileName` 变更需重启进程生效。 |
 | `Operations` | 可选的纯回环 HTTP 管理 API 及其认证与防爆破参数。 | 默认关闭（`Prism.json` 中 `Enabled: false`）。仅允许回环地址（`127.0.0.1`、`localhost`、`::1`）；启用时必须在 `Auth.PasswordHash`（RFC 7914 `scrypt`）与 `Auth.PasswordSecretRef`（`PRISM_SECRET_<REF>`）之间二选一，严禁明文密码，否则启动按 Fail-Closed 失败。 |
-| `HotReload`、`Shutdown`、`Storage` | 控制配置发布确认、停机期限和持久化数据目录。 | 修改磁盘上的 JSON 不会自动让运行中的进程重新读取；可热重载范围仍受配置类型限制。 |
+| `HotReload`、`Shutdown`、`Storage` | 控制配置发布确认、停机期限和持久化数据目录。 | `HotReload.Enabled` 默认为 `true`；修改磁盘上的 JSON 不会自动让运行中的进程重新读取，需通过管理 API 触发重载。`Storage.HistoryMaxBytes` 控制内存历史统计窗口预算，`Storage.Directory` 指定 SQLite 账本目录。 |
 
-运行时的每 IP 并发、速率、突发及认证失败封禁参数在启动时装配。修改这些参数，或修改任何 `Operations.*` 与 `Operations.Auth.*` 字段时，重载会返回 `RestartRequired`，必须重启进程才会生效。`Runtime.AllowPrivateOutbound` 和 `NativeTls.MinVersion` 随候选代次装配。
+运行时的 `WorkerCount`、`MaxConnections`、每 IP 并发/速率/突发/认证失败封禁参数、`BytePool.{InitialBytes,GrowthBytes,LimitBytes}`，以及任何 `Listeners.{Tcp,Udp,Quic}`、`Operations.*`、`Operations.Auth.*`、`Logging.{Directory,FileName}`、`Storage.{Directory,HistoryMaxBytes}`、`Statistics.Enabled` 与 `Protocols.Quic.Engine` 字段均在启动时装配；修改这些字段执行热重载时会返回 `RestartRequired`，必须重启进程才会生效。`Runtime.AllowPrivateOutbound` 和 `NativeTls.MinVersion` 随候选代次装配。
 
-`BytePool` 的租约在使用结束后立即归还，可由后续请求复用。应用每 5 秒检查一次，持续空闲约 5–10 秒的整段存储可逐批释放；每次最多释放 32 段、通常不超过 2 MiB，单段本身大于 2 MiB 时则一次释放该段。仍有租约的分段会保留，其他空闲分段仍可回收；之后有新请求时再按配置增长。池容量指标不包含 worker 的 PMR 缓存、其他库分配和操作系统内存，因此池容量下降不保证进程工作集同步等额下降。
+`BytePool` 的租约在使用结束后立即归还，可由后续请求复用。应用每 500 毫秒执行一次维护调度，持续空闲约 5–10 秒的整段存储可逐批释放；每次最多释放 32 段、通常不超过 2 MiB，单段本身大于 2 MiB 时则一次释放该段。仍有租约的分段会保留，其他空闲分段仍可回收；之后有新请求时再按配置增长。池容量指标不包含 worker 的 PMR 缓存、其他库分配和操作系统内存，因此池容量下降不保证进程工作集同步等额下降。
 
 JSON 中 `true`/`false` 是开关，端口和超时是数字，字符串要用双引号，`[]` 表示空列表，`null` 表示未设置。不要在 JSON 值后面添加注释；需要改配置时，优先编辑完整示例里的字段，保留逗号和括号结构。
 

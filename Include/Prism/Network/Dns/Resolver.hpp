@@ -79,7 +79,7 @@ namespace Prism::Network::Dns
          * @brief 解析域名或 IP 字面量。
          * @param Host 域名或数值地址；在返回 awaitable 前复制为自有字符串。
          * @return 等待结束后返回独占有界地址列表，或保留领域类别和原生 cause 的失败；规则 Negative 为成功空表。
-         * @details 查询在串行 executor 执行。
+         * @details 快查在调用方执行，上游查询在串行执行域运行。
          * @note 返回前切回调用者 executor；解析流程捕获的取消映射为 Canceled。状态和输入保活至操作结束。
          */
         [[nodiscard]] auto AsyncResolve(std::string_view Host)

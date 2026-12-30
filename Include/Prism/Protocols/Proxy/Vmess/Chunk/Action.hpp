@@ -1,4 +1,7 @@
-/** @file Action.hpp @brief VMess 载体及其子载体的真实排空回执。 */
+/**
+ * @file Action.hpp
+ * @brief VMess 载体及其子载体的真实排空回执。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/TransportAction.hpp>

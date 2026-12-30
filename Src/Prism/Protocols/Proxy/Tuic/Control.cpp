@@ -1,4 +1,7 @@
-/** @file Control.cpp @brief TUIC 关联释放控制流及其真实退休。 */
+/**
+ * @file Control.cpp
+ * @brief TUIC 关联释放控制流及其真实退休。
+ */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>

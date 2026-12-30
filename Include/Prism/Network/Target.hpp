@@ -1,4 +1,7 @@
-/** @file Target.hpp @brief 唯一正式网络目标：拥有型主机、数值端口及路由意图。 */
+/**
+ * @file Target.hpp
+ * @brief 唯一正式网络目标：拥有型主机、数值端口及路由意图。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

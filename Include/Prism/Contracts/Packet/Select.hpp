@@ -1,4 +1,7 @@
-/** @file Select.hpp @brief 单包共享的同代 raw/QUIC ingress 选择。 */
+/**
+ * @file Select.hpp
+ * @brief 单包共享的同代 raw/QUIC ingress 选择。
+ */
 #pragma once
 
 #include <Prism/Contracts/Packet/Raw.hpp>

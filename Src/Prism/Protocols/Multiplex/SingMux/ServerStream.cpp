@@ -1,4 +1,7 @@
-/** @file ServerStream.cpp @brief sing-mux 子流 I/O 实现。 */
+/**
+ * @file ServerStream.cpp
+ * @brief sing-mux 子流 I/O 实现。
+ */
 #include <Prism/Network/Transport/Io/Completion.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Multiplex/SingMux/ServerStream.hpp>

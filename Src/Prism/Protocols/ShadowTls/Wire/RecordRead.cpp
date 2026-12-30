@@ -1,4 +1,7 @@
-/** @file RecordRead.cpp @brief ShadowTLS 记录批量读取与握手状态移交。 */
+/**
+ * @file RecordRead.cpp
+ * @brief ShadowTLS 记录批量读取与握手状态移交。
+ */
 #include <Prism/Protocols/ShadowTls/Wire/RecordRead.hpp>
 
 #include <algorithm>

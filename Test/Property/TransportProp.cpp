@@ -3,6 +3,10 @@
  * @brief TLS 解析器、ReplayIo 取消非粘滞、ProbeBuf 终态、Xhttp 写队列上限与前缀接力属性测试。
  */
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Memory/Pool/OwnedBytes.hpp>
+#include <Prism/Network/Transport/Activity/ConnLifetime.hpp>
+#include <Prism/Network/Transport/Relay/BufferPool.hpp>
+#include <Prism/Network/Transport/Relay/Lane.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Network/Transport/Stream/PreviewIo.hpp>
 #include <Prism/Network/Transport/Stream/ReplayIo.hpp>
@@ -16,12 +20,19 @@
 #include <TestSupport/Fixtures/Wire/Transport.hpp>
 
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/buffer.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/error.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <boost/asio/write.hpp>
+#include <boost/system/error_code.hpp>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -422,6 +433,135 @@ namespace
                     Prism::Testing::ExpectFixtureCloseReceipt(R2);
                 }
             });
+    }
+
+    /** @brief 控制首个空 EOF 的来源和中继池可用容量。 */
+    enum class HalfCloseCase
+    {
+        /** @brief 两块容量，首个方向已预读到 EOF。 */
+        Prefetched,
+        /** @brief 一块容量，双向初始申请须回退到分片。 */
+        SharedBlock,
+        /** @brief 首次申请时占满池，等待中继从 socket 确认 EOF。 */
+        Probe
+    };
+
+    /**
+     * @brief 等待对端半关闭并确认此前没有未读字节。
+     * @param Peer 借用至读取结束的回环对端。
+     * @return 等待 EOF 断言完成。
+     */
+    [[nodiscard]] auto ExpectRelayEof(Net::ip::tcp::socket& Peer)
+        -> Net::awaitable<void>
+    {
+        std::array<std::byte, 1> Buffer{};
+        boost::system::error_code Error;
+        const auto Count = co_await Peer.async_read_some(Net::buffer(Buffer),
+            Net::redirect_error(Net::use_awaitable, Error));
+        EXPECT_EQ(Count, 0U);
+        EXPECT_EQ(Error, Net::error::eof);
+    }
+
+    /**
+     * @brief 收到中继半关闭后释放占位块，再发送反向数据和 FIN。
+     * @param Peer 借用至半关闭完成的回环对端。
+     * @param Held 用于迫使首读走探测路径的可选占位块。
+     * @return 等待反向写入和半关闭完成，异常由测试协程接收。
+     */
+    [[nodiscard]] auto ReplyAfterRelayEof(Net::ip::tcp::socket& Peer, Prism::Memory::OwnedBytes Held)
+        -> Net::awaitable<void>
+    {
+        co_await ExpectRelayEof(Peer);
+        Held.Release();
+        const std::array Reply{std::byte{0x5A}};
+        const auto Sent = co_await Net::async_write(Peer, Net::buffer(Reply), Net::use_awaitable);
+        EXPECT_EQ(Sent, Reply.size());
+        Peer.shutdown(Net::ip::tcp::socket::shutdown_send);
+    }
+
+    /**
+     * @brief 验证空 EOF 后的反向首写只持有本方向租约，结束后完整归还。
+     * @param Scenario 首读终态和缓冲容量场景。
+     * @return 等待双向中继、回环对端和资源回执完成。
+     */
+    [[nodiscard]] auto CheckHalfCloseLease(const HalfCloseCase Scenario)
+        -> Net::awaitable<void>
+    {
+        using Tcp = Net::ip::tcp;
+        using Net::experimental::awaitable_operators::operator&&;
+        const auto Executor = co_await Net::this_coro::executor;
+        Tcp::acceptor Acceptor(Executor, {Net::ip::address_v4::loopback(), 0});
+        Tcp::socket Client(Executor);
+        Tcp::socket Peer(Executor);
+        co_await Client.async_connect(Acceptor.local_endpoint(), Net::use_awaitable);
+        auto First = co_await Acceptor.async_accept(Net::use_awaitable);
+        co_await Peer.async_connect(Acceptor.local_endpoint(), Net::use_awaitable);
+        auto Second = co_await Acceptor.async_accept(Net::use_awaitable);
+        Acceptor.close();
+        Client.shutdown(Tcp::socket::shutdown_send);
+
+        Prism::Memory::BytePoolOptions Options{.BlockCount = 1U};
+        if (Scenario == HalfCloseCase::Prefetched)
+        {
+            Options.BlockCount = 2U;
+        }
+        auto Bytes = std::make_shared<Prism::Memory::BytePool>(Options);
+        Prism::Transport::BufferPool Buffers(Bytes);
+        Prism::Memory::OwnedBytes Held;
+        Prism::Transport::TcpStreamInput Source{.Socket = std::move(First)};
+        if (Scenario == HalfCloseCase::Probe)
+        {
+            Held = Bytes->TryAcquire(Options.BlockSize).value();
+        }
+        else
+        {
+            Source.ReadSegments.push_back({{}, {Prism::Fault::Code::Eof}});
+        }
+
+        auto Lifetime = std::make_shared<Prism::Transport::ConnLifetime>(Executor);
+        std::array<std::size_t, 2> FirstWrites{};
+        std::size_t ActiveAtReply = 0U;
+        Prism::Transport::RelayLaneInput Input{
+            .First = std::make_unique<Prism::Transport::TcpStream>(std::move(Source)),
+            .Second = std::make_unique<Prism::Transport::TcpStream>(
+                Prism::Transport::TcpStreamInput{.Socket = std::move(Second)}),
+            .Buffers = &Buffers,
+            .Lifetime = Lifetime,
+            .Directions = Lifetime->AcquireDirections(),
+            .FirstTransfer = [&](const std::size_t Direction) noexcept
+            {
+                ++FirstWrites[Direction];
+                ActiveAtReply = Buffers.ActiveLeases();
+            }};
+        const auto Result = co_await (Prism::Transport::RelayLane::Run(std::move(Input)) &&
+            ReplyAfterRelayEof(Peer, std::move(Held)));
+        EXPECT_TRUE(Result.Failure.Succeeded());
+        EXPECT_EQ(Result.Total[0], 0U);
+        EXPECT_EQ(Result.Total[1], 1U);
+        EXPECT_EQ(FirstWrites[0], 0U);
+        EXPECT_EQ(FirstWrites[1], 1U);
+        EXPECT_EQ(ActiveAtReply, 1U);
+        const auto Drain = Lifetime->BeginDrain();
+        EXPECT_FALSE(Drain.value());
+        EXPECT_EQ(Buffers.ActiveLeases(), 0U);
+        EXPECT_EQ(Bytes->UsedBytes(), 0U);
+
+        std::array<std::byte, 1> Received{};
+        const auto Count = co_await Client.async_read_some(Net::buffer(Received), Net::use_awaitable);
+        EXPECT_EQ(Count, 1U);
+        EXPECT_EQ(Received.front(), std::byte{0x5A});
+        co_await ExpectRelayEof(Client);
+    }
+
+    TEST(TransportPropertyTest, TcpRelayEmptyEofOnlyLeasesForRemainingDirection)
+    {
+        constexpr std::array Cases{HalfCloseCase::Prefetched, HalfCloseCase::SharedBlock, HalfCloseCase::Probe};
+        for (const auto Scenario : Cases)
+        {
+            SCOPED_TRACE(static_cast<int>(Scenario));
+            Net::io_context Ioc;
+            Prism::Testing::RunCoro(Ioc, CheckHalfCloseLease(Scenario));
+        }
     }
 
     TEST(TransportPropertyTest, ByteStreamSyncFastPathAndFallbackEquivalence)

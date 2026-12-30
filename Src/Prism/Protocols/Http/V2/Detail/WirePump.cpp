@@ -22,8 +22,6 @@ namespace Prism::Http2::Detail
         FailureCallback OnFailure)
         : Endpoint_(std::move(Endpoint)), Session_(std::move(Session)), OnFailure_(std::move(OnFailure))
     {
-        Batch_.reserve(FlushThreshold);
-        Inflight_.reserve(FlushThreshold);
     }
 
     auto WirePump::CloseFailure() const noexcept
@@ -268,6 +266,66 @@ namespace Prism::Http2::Detail
         }
     }
 
+    auto WirePump::AcquireEvent(const EventKind Kind, const Net::any_io_executor& CallerExecutor)
+        -> std::shared_ptr<Event>
+    {
+        for (auto Iterator = FreeEvents_.begin(); Iterator != FreeEvents_.end(); ++Iterator)
+        {
+            auto& Candidate = *Iterator;
+            if (Candidate && Candidate.use_count() == 1 && Candidate->Done &&
+                Candidate->Done.use_count() == 1 && Candidate->Done->is_open() &&
+                Candidate->Done->get_executor() == CallerExecutor)
+            {
+                auto Reused = std::move(Candidate);
+                FreeEvents_.erase(Iterator);
+                Reused->Kind = Kind;
+                Reused->StreamId = 0;
+                Reused->Payload.clear();
+                Reused->Borrowed = {};
+                Reused->Headers.clear();
+                Reused->Offset = 0;
+                Reused->Reservation = 0;
+                return Reused;
+            }
+        }
+        auto Created = std::make_shared<Event>();
+        Created->Kind = Kind;
+        Created->Done = std::make_shared<CompletionChannel>(CallerExecutor, 1);
+        return Created;
+    }
+
+    auto WirePump::RecycleEvent(std::shared_ptr<Event> Item) noexcept
+        -> void
+    {
+        constexpr std::size_t MaxFreeEvents = 4U;
+        constexpr std::size_t MaxRetainedPayloadBytes = 64U * 1024U;
+        if (Closed_ || Retired_.load(std::memory_order_acquire) || FreeEvents_.size() >= MaxFreeEvents ||
+            !Item || Item.use_count() != 1 || !Item->Done || Item->Done.use_count() != 1 ||
+            !Item->Done->is_open())
+        {
+            return;
+        }
+        Item->Borrowed = {};
+        Item->Headers.clear();
+        Item->Offset = 0;
+        Item->Reservation = 0;
+        if (Item->Payload.capacity() > MaxRetainedPayloadBytes)
+        {
+            std::vector<std::byte>{}.swap(Item->Payload);
+        }
+        else
+        {
+            Item->Payload.clear();
+        }
+        try
+        {
+            FreeEvents_.push_back(std::move(Item));
+        }
+        catch (...)
+        {
+        }
+    }
+
     auto WirePump::RetireWriter(std::exception_ptr Error) noexcept
         -> void
     {
@@ -275,6 +333,11 @@ namespace Prism::Http2::Detail
             RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Error)));
         if (FirstFailure_.Failed())
             FailOutstanding(FirstFailure_);
+        std::vector<std::byte>{}.swap(Batch_);
+        std::vector<std::byte>{}.swap(ControlBatch_);
+        std::vector<std::byte>{}.swap(Inflight_);
+        FreeEvents_.clear();
+        FreeEvents_.shrink_to_fit();
         Retired_.store(true, std::memory_order_release);
         if (Idle_)
             Idle_->close();
@@ -289,14 +352,13 @@ namespace Prism::Http2::Detail
         }
         if (!WithinBudget(Data.size(), WireBudget - ControlReserve - FrameReserve))
             co_return Prism::IoResult{0, RejectOverBudget()};
-        auto Item = std::make_shared<Event>();
-        Item->Kind = EventKind::Data;
-        Item->StreamId = StreamId;
-        Item->Reservation = Data.size();
+        std::shared_ptr<Event> Item;
         try
         {
+            Item = AcquireEvent(EventKind::Data, co_await Net::this_coro::executor);
+            Item->StreamId = StreamId;
+            Item->Reservation = Data.size();
             Item->Payload.assign(Data.begin(), Data.end());
-            Item->Done = std::make_shared<CompletionChannel>(co_await Net::this_coro::executor, 1);
         }
         catch (...)
         {
@@ -315,9 +377,11 @@ namespace Prism::Http2::Detail
         {
             co_return Prism::IoResult{0, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
         }
+        const auto WrittenOffset = Item->Offset;
+        RecycleEvent(std::move(Item));
         if (Failure.Failed())
         {
-            co_return Prism::IoResult{Item->Offset, Failure};
+            co_return Prism::IoResult{WrittenOffset, Failure};
         }
         co_return Prism::IoResult{Data.size(), {}};
     }
@@ -339,13 +403,11 @@ namespace Prism::Http2::Detail
         std::shared_ptr<Event> Item;
         try
         {
-            Item = std::make_shared<Event>();
-            Item->Kind = EventKind::Data;
+            Item = AcquireEvent(EventKind::Data, co_await Net::this_coro::executor);
             Item->StreamId = StreamId;
             Item->Reservation = Prefix.size();
             Item->Payload.assign(Prefix.begin(), Prefix.end());
             Item->Borrowed = Data;
-            Item->Done = std::make_shared<CompletionChannel>(co_await Net::this_coro::executor, 1);
         }
         catch (...)
         {
@@ -377,8 +439,10 @@ namespace Prism::Http2::Detail
                 co_await Item->Done->async_receive(Net::redirect_error(Net::use_awaitable, Error));
             if (!Error)
             {
+                const auto WrittenOffset = Item->Offset;
+                RecycleEvent(std::move(Item));
                 if (Failure.Failed())
-                    co_return Prism::IoResult{Item->Offset, Failure};
+                    co_return Prism::IoResult{WrittenOffset, Failure};
                 co_return Prism::IoResult{Prefix.size() + Data.size(), {}};
             }
             Item->Borrowed = {};
@@ -530,7 +594,7 @@ namespace Prism::Http2::Detail
             {
                 if (!WithinBudget(0, WireBudget))
                     return std::unexpected(RejectOverBudget());
-                if (Session_->Collect(ControlBatch_))
+                if (Session_->CollectReusable(ControlBatch_, FlushThreshold))
                 {
                     StartWriter();
                     if (FirstFailure_.Failed())
@@ -575,16 +639,11 @@ namespace Prism::Http2::Detail
         co_return co_await Endpoint_->WriteSome(Chunk);
     }
 
-    auto WirePump::FlushControlBatch()
+    auto WirePump::FlushInflight()
         -> Net::awaitable<WriteResult>
     {
-        if (ControlBatch_.empty())
-        {
-            co_return WriteResult{};
-        }
-        Inflight_.clear();
-        Inflight_.swap(ControlBatch_);
         std::size_t Offset = 0;
+        std::size_t SyncWrites = 0U;
         while (Offset < Inflight_.size())
         {
             // 每次底层回执后检查停止状态：取消与成功短写交错时不得再次提交。
@@ -594,7 +653,25 @@ namespace Prism::Http2::Detail
             }
             const auto Chunk =
                 std::span<const std::byte>(Inflight_.data() + Offset, Inflight_.size() - Offset);
-            const auto Written = co_await WriteWire(Chunk);
+            Prism::IoResult Written;
+            if (Endpoint_ && SyncWrites < 4U)
+            {
+                if (const auto Sync = Endpoint_->TryWriteSomeSync(Chunk))
+                {
+                    Written = *Sync;
+                    ++SyncWrites;
+                }
+                else
+                {
+                    SyncWrites = 0U;
+                    Written = co_await WriteWire(Chunk);
+                }
+            }
+            else
+            {
+                SyncWrites = 0U;
+                Written = co_await WriteWire(Chunk);
+            }
             if (Written.Failure.Failed())
             {
                 RecordFailure(Written.Failure);
@@ -612,6 +689,18 @@ namespace Prism::Http2::Detail
         co_return WriteResult{};
     }
 
+    auto WirePump::FlushControlBatch()
+        -> Net::awaitable<WriteResult>
+    {
+        if (ControlBatch_.empty())
+        {
+            co_return WriteResult{};
+        }
+        Inflight_.clear();
+        Inflight_.swap(ControlBatch_);
+        co_return co_await FlushInflight();
+    }
+
     auto WirePump::FlushBatch()
         -> Net::awaitable<WriteResult>
     {
@@ -625,35 +714,9 @@ namespace Prism::Http2::Detail
         {
             co_return WriteResult{};
         }
-        std::size_t Offset = 0;
         Inflight_.clear();
         Inflight_.swap(Batch_);
-        Batch_.reserve(FlushThreshold);
-        while (Offset < Inflight_.size())
-        {
-            // 每次底层回执后检查停止状态：取消与成功短写交错时不得再次提交。
-            if (FirstFailure_.Failed())
-            {
-                co_return std::unexpected(FirstFailure_);
-            }
-            const auto Chunk =
-                std::span<const std::byte>(Inflight_.data() + Offset, Inflight_.size() - Offset);
-            const auto Written = co_await WriteWire(Chunk);
-            if (Written.Failure.Failed())
-            {
-                RecordFailure(Written.Failure);
-                co_return std::unexpected(Written.Failure);
-            }
-            if (Written.Bytes == 0 || Written.Bytes > Chunk.size())
-            {
-                const auto Failure = Prism::Fault::Failure{Prism::Fault::Code::IoError};
-                RecordFailure(Failure);
-                co_return std::unexpected(Failure);
-            }
-            Offset += Written.Bytes;
-        }
-        Inflight_.clear();
-        co_return WriteResult{};
+        co_return co_await FlushInflight();
     }
 
     auto WirePump::AssembleDataFrame(Event& Current)
@@ -724,6 +787,10 @@ namespace Prism::Http2::Detail
                 (void)RejectOverBudget();
                 co_return false;
             }
+        }
+        if (Batch_.capacity() < FlushThreshold)
+        {
+            Batch_.reserve(FlushThreshold);
         }
         const auto Status = Session_->AppendData({Current.StreamId, Pending.first(Count), false}, Batch_);
         if (Status == SubmitDataStatus::Blocked)

@@ -23,6 +23,14 @@ namespace DnsPerf
      */
     [[nodiscard]] auto RunDnsPreflight()
         -> bool;
+
+    /**
+     * @brief 独立检查取消一轮合并查询后的退出回执与线程收尾。
+     * @return 取消和收尾均符合预期时返回真。
+     */
+    [[nodiscard]] auto RunRoundCancellationPreflight()
+        -> bool;
+
     /**
      * @brief 执行合并查询对照的预检及多 owner 轮次。
      * @return 预检和所有组均有效时返回 0，否则返回 1。
@@ -271,9 +279,21 @@ auto main(int Argc, char** Argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("== preview DNS 性能基准 ==\n");
-    if (Argc > 1 && std::strcmp(Argv[1], "--coalescer-compare") == 0)
+    if (Argc > 1)
     {
-        return DnsPerf::RunCoalescerCompare();
+        const std::string_view Mode{Argv[1]};
+        if (Mode == "--coalescer-compare")
+        {
+            return DnsPerf::RunCoalescerCompare();
+        }
+        if (Mode == "--coalescer-cancel")
+        {
+            if (!DnsPerf::RunRoundCancellationPreflight())
+            {
+                return 1;
+            }
+            return 0;
+        }
     }
     if (!DnsPerf::RunDnsPreflight())
     {

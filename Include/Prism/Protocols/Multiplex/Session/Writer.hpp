@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Prism/Infra/Error.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Multiplex/Session/Session.hpp>
@@ -14,6 +15,7 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
@@ -53,7 +55,15 @@ namespace Prism::Mux
         std::size_t Total = 0;
         while (Total < Buffer.size())
         {
-            const auto Part = co_await Plane->ReadSome(Buffer.subspan(Total));
+            Prism::IoResult Part;
+            if (const auto Sync = Plane->TryReadSomeSync(Buffer.subspan(Total)))
+            {
+                Part = *Sync;
+            }
+            else
+            {
+                Part = co_await Plane->ReadSome(Buffer.subspan(Total));
+            }
             if (Part.Bytes > Buffer.size() - Total)
                 co_return Prism::IoResult{Total, {Prism::Fault::Code::InvalidArgument, Part.Failure.Native}};
             Total += Part.Bytes;
@@ -77,7 +87,15 @@ namespace Prism::Mux
         const auto Bytes = Prism::AsBytes(Buffer);
         while (Offset < Bytes.size())
         {
-            const auto Part = co_await Plane->WriteSome(Bytes.subspan(Offset));
+            Prism::IoResult Part;
+            if (const auto Sync = Plane->TryWriteSomeSync(Bytes.subspan(Offset)))
+            {
+                Part = *Sync;
+            }
+            else
+            {
+                Part = co_await Plane->WriteSome(Bytes.subspan(Offset));
+            }
             if (Part.Failure.Failed())
             {
                 co_return Detail::FrameWriteResult{make_error_code(Error::IoError), Part.Failure};
@@ -94,7 +112,7 @@ namespace Prism::Mux
 
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::EnqueueWrite(std::vector<std::uint8_t> Frame, ProtocolEc& ErrorCode,
-        const bool AllowControlSlack)
+        const Detail::WriteOptions Options)
         -> std::shared_ptr<WriteRequest>
     {
         if (SessionClosed_ || !Raw_ || !Raw_->IsOpen())
@@ -106,7 +124,7 @@ namespace Prism::Mux
         {
             constexpr std::size_t ControlFrameBudgetSlack{4096U};
             auto Limit = Opt_.MaxPendingWriteBytes;
-            if (AllowControlSlack)
+            if (Options.AllowControlSlack)
             {
                 if (Limit <= (std::numeric_limits<std::size_t>::max)() - ControlFrameBudgetSlack)
                 {
@@ -120,11 +138,28 @@ namespace Prism::Mux
             const auto Used = (std::min)(PendingWriteBytes_, Limit);
             if (Frame.size() > Limit - Used)
             {
+                Pools_.RecycleTx(std::move(Frame));
                 ErrorCode = make_error_code(Error::BadLength);
                 return {};
             }
         }
-        auto Request = std::make_shared<WriteRequest>(Ex_, std::move(Frame));
+        std::shared_ptr<WriteRequest> Request;
+        if (!FreeWriteRequests_.empty())
+        {
+            Request = std::move(FreeWriteRequests_.back());
+            FreeWriteRequests_.pop_back();
+            Request->Frame = std::move(Frame);
+            Request->Canceled = false;
+            Request->BudgetReleased = false;
+            Request->CompletionSent = false;
+            Request->HasWaiter = Options.HasWaiter;
+            Request->Completion.reset();
+        }
+        else
+        {
+            Request = std::make_shared<WriteRequest>(Ex_, std::move(Frame));
+            Request->HasWaiter = Options.HasWaiter;
+        }
         PendingWrites_.push_back(Request);
         if (Opt_.MaxPendingWriteBytes != 0)
         {
@@ -141,7 +176,8 @@ namespace Prism::Mux
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
         ProtocolEc ErrorCode;
-        auto Request = EnqueueWrite(std::move(Frame), ErrorCode, AllowControlSlack);
+        auto Request = EnqueueWrite(std::move(Frame), ErrorCode,
+            Detail::WriteOptions{.AllowControlSlack = AllowControlSlack, .HasWaiter = true});
         if (!Request)
         {
             co_return ErrorCode;
@@ -149,7 +185,19 @@ namespace Prism::Mux
         try
         {
             // 取消只中断 producer 的 completion wait；in-flight Request 仍由 writer 持有到真实写入完成。
-            co_return co_await Request->Completion.async_receive(Net::use_awaitable);
+            const auto Result = co_await Request->Completion.async_receive(Net::use_awaitable);
+            if (!SessionClosed_ && !Request->Canceled && Request.use_count() == 1 &&
+                Prism::Executor::RunningInThisThread(Ex_) &&
+                FreeWriteRequests_.size() < Detail::FrameBufferPool::MaxEntries)
+            {
+                Request->Frame.clear();
+                Request->BudgetReleased = false;
+                Request->CompletionSent = false;
+                Request->HasWaiter = false;
+                Request->Completion.reset();
+                FreeWriteRequests_.push_back(std::move(Request));
+            }
+            co_return Result;
         }
         catch (...)
         {
@@ -169,8 +217,13 @@ namespace Prism::Mux
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::StartWriter() -> void
     {
-        if (WriterRunning_ || SessionClosed_ || !PlaneReady_)
+        if (SessionClosed_ || !PlaneReady_)
         {
+            return;
+        }
+        if (WriterRunning_)
+        {
+            (void)WriterWake_.try_send(boost::system::error_code{});
             return;
         }
         WriterRunning_ = true;
@@ -201,7 +254,10 @@ namespace Prism::Mux
         }
         Request->CompletionSent = true;
         ReleasePendingWriteBudget(Request);
-        (void)Request->Completion.try_send(boost::system::error_code{}, ErrorCode);
+        if (Request->HasWaiter)
+        {
+            (void)Request->Completion.try_send(boost::system::error_code{}, ErrorCode);
+        }
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
@@ -226,8 +282,18 @@ namespace Prism::Mux
         std::shared_ptr<WriteRequest> Request;
         try
         {
-            while (!PendingWrites_.empty())
+            while (!SessionClosed_)
             {
+                if (PendingWrites_.empty())
+                {
+                    boost::system::error_code WakeError;
+                    co_await WriterWake_.async_receive(Net::redirect_error(Net::use_awaitable, WakeError));
+                    if (WakeError || SessionClosed_)
+                    {
+                        break;
+                    }
+                    continue;
+                }
                 Request = std::move(PendingWrites_.front());
                 PendingWrites_.pop_front();
                 if (!Request)
@@ -237,6 +303,7 @@ namespace Prism::Mux
                 if (Request->Canceled)
                 {
                     CompleteWriteRequest(Request, make_error_code(Error::Canceled));
+                    Pools_.RecycleTx(std::move(Request->Frame));
                     Request.reset();
                     continue;
                 }
@@ -259,7 +326,24 @@ namespace Prism::Mux
                     break;
                 }
                 CompleteWriteRequest(Request, WriteResult.ErrorCode);
-                Request.reset();
+                if (!SessionClosed_)
+                {
+                    Pools_.RecycleTx(std::move(Request->Frame));
+                }
+                if (!SessionClosed_ && !Request->Canceled && Request.use_count() == 1 &&
+                    FreeWriteRequests_.size() < Detail::FrameBufferPool::MaxEntries)
+                {
+                    Request->Frame.clear();
+                    Request->BudgetReleased = false;
+                    Request->CompletionSent = false;
+                    Request->HasWaiter = false;
+                    Request->Completion.reset();
+                    FreeWriteRequests_.push_back(std::move(Request));
+                }
+                else
+                {
+                    Request.reset();
+                }
             }
         }
         catch (...)

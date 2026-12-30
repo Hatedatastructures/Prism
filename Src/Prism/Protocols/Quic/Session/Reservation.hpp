@@ -1,4 +1,7 @@
-/** @file Reservation.hpp @brief 原生 QUIC 连接的预约和回调作用域类型。 */
+/**
+ * @file Reservation.hpp
+ * @brief 原生 QUIC 连接的预约和回调作用域类型。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -100,12 +103,19 @@ namespace Prism::Quic::Detail
     {
     public:
         /**
-         * @brief 为待构建包占用一个发送槽。
+         * @brief 为待构建包尝试占用一个发送槽。
          * @param Owner 借用的连接，须保持有效至预约退出。
          * @param Control 为 true 时占用控制包额度，否则占用数据包额度。
-         * @throws std::logic_error 对应发送槽额度已满。
+         * @return 成功返回已占用的发送槽预约；额度已满时返回 ResourceUnavailable 错误。
          */
-        OutboundReservation(QuicSession& Owner, bool Control);
+        [[nodiscard]] static auto TryReserve(QuicSession& Owner, bool Control)
+            -> std::expected<OutboundReservation, Prism::Fault::Failure>;
+
+        /**
+         * @brief 转移发送槽预约的提交与回滚责任。
+         * @param Other 移交预约的源对象。
+         */
+        OutboundReservation(OutboundReservation&& Other) noexcept;
 
         /** @brief 未提交时登记槽位回滚，并推进预约退休。 */
         ~OutboundReservation() noexcept;
@@ -124,6 +134,13 @@ namespace Prism::Quic::Detail
         auto operator=(const OutboundReservation&) -> OutboundReservation& = delete;
 
         /**
+         * @brief 禁止移动赋值以保留已有预约的回滚责任。
+         * @param 1 被禁止赋值的预约。
+         * @return 此重载已删除，不可调用。
+         */
+        auto operator=(OutboundReservation&&) -> OutboundReservation& = delete;
+
+        /**
          * @brief 借用当前预约的发送包。
          * @return 队列包引用；提交或回滚后不应继续依赖。
          */
@@ -134,14 +151,20 @@ namespace Prism::Quic::Detail
          * @brief 提交已构建的发送包。
          * @param Length 已构建长度，须大于零且不超过包容量。
          * @param Path 调用期间借用的原生路径，用于读取远端地址。
-         * @return 成功表示发送槽已提交；连接关闭或远端地址无效时返回错误。
-         * @note 长度越界会终止进程。
+         * @return 成功表示发送槽已提交；长度越界、预约无效、连接关闭或远端地址无效时返回错误。
          */
         [[nodiscard]] auto Queue(std::size_t Length, const ngtcp2_path& Path)
             -> std::expected<void, Prism::Fault::Failure>;
 
     private:
-        /** @brief 未提交时借用的连接；提交后置空。 */
+        /**
+         * @brief 用已分配的发送槽构造预约。
+         * @param Owner 借用的连接指针。
+         * @param Packet 借用的已分配出站包指针。
+         */
+        OutboundReservation(QuicSession* Owner, QuicPacket* Packet) noexcept;
+
+        /** @brief 未提交时借用的连接；提交或移交后置空。 */
         QuicSession* Owner_;
         /** @brief 指向预留的队列包；队列回收后失效。 */
         QuicPacket* Packet_;

@@ -1,4 +1,7 @@
-/** @file Egress.hpp @brief Contract::StreamEgress 端口：把 TCP 拨号全部委托给唯一 Dialer engine。 */
+/**
+ * @file Egress.hpp
+ * @brief Contract::StreamEgress 端口：把 TCP 拨号全部委托给唯一 Dialer engine。
+ */
 
 #pragma once
 

@@ -199,11 +199,10 @@ namespace DnsPerf
             if (IoThread.joinable())
             {
                 RequestRoundStop();
-                const auto Active = std::atomic_load_explicit(&ActiveRound_, std::memory_order_acquire);
-                if (Active && Active->Retired)
+                const auto Active = ActiveRound_.load(std::memory_order_acquire);
+                if (Active)
                 {
-                    auto RetiredFuture = Active->Retired->Promise.get_future();
-                    if (RetiredFuture.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+                    if (Active->Retirement.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
                     {
                         Stopped = false;
                         IoContext.stop();
@@ -253,9 +252,8 @@ namespace DnsPerf
         auto LaunchRound(const std::size_t Flights, const std::shared_ptr<CoalescerRoundSignals>& Signals)
             -> void override
         {
-            Signals->Retired = std::make_shared<ReadySignal>();
             Signals->StopRequested.store(false, std::memory_order_release);
-            std::atomic_store_explicit(&ActiveRound_, Signals, std::memory_order_release);
+            ActiveRound_.store(Signals, std::memory_order_release);
             try
             {
                 Net::co_spawn(IoContext, RunRound(Flights, Signals),
@@ -263,12 +261,7 @@ namespace DnsPerf
             }
             catch (...)
             {
-                Signals->Ready->Publish(false);
-                Signals->Fail(MakeExceptionInfo(std::current_exception()));
-                Signals->Done->Publish(false);
-                Signals->Retired->Publish(true);
-                std::atomic_store_explicit(&ActiveRound_, std::shared_ptr<CoalescerRoundSignals>{},
-                    std::memory_order_release);
+                CompleteRound(Signals, std::current_exception(), false);
             }
         }
 
@@ -317,8 +310,14 @@ namespace DnsPerf
             }
         }
 
-        auto RunRound(const std::size_t Flights, std::shared_ptr<CoalescerRoundSignals> Signals)
-            -> Net::awaitable<void>
+        /**
+         * @brief 等待放行并运行本轮查询批次。
+         * @param Flights 本轮批次数量。
+         * @param Signals 按值保活的轮次信号。
+         * @return 等待所有批次结束，取消或失败时返回假，异常交给完成回调。
+         */
+        [[nodiscard]] auto RunRound(const std::size_t Flights, std::shared_ptr<CoalescerRoundSignals> Signals)
+            -> Net::awaitable<bool>
         {
             Signals->Ready->Publish(true);
             boost::system::error_code BeginError;
@@ -326,48 +325,39 @@ namespace DnsPerf
             if (BeginError)
             {
                 Signals->Fail(MakeErrorInfo(BeginError));
-                Signals->Done->Publish(false);
-                Signals->Retired->Publish(true);
-                std::atomic_store_explicit(&ActiveRound_, std::shared_ptr<CoalescerRoundSignals>{},
-                    std::memory_order_release);
-                co_return;
+                co_return false;
             }
-            bool Success = false;
-            try
-            {
-                Success = co_await RunBatch(Flights, Signals);
-            }
-            catch (...)
-            {
-                Signals->Fail(MakeExceptionInfo(std::current_exception()));
-            }
-            Signals->Done->Publish(Success && Signals->Error.Category == "none");
-            Signals->Retired->Publish(true);
-            std::atomic_store_explicit(&ActiveRound_, std::shared_ptr<CoalescerRoundSignals>{},
-                std::memory_order_release);
+            co_return co_await RunBatch(Flights, Signals);
         }
 
-        auto CompleteRound(const std::shared_ptr<CoalescerRoundSignals>& Signals, std::exception_ptr Failure)
+        /**
+         * @brief 在通知下一轮前解除当前轮次的登记，交付退出和执行结果。
+         * @param Signals 启动路径或完成回调持有的轮次信号。
+         * @param Failure 协程启动或执行异常，正常返回时为空。
+         * @param Success 批次是否执行成功。
+         */
+        auto CompleteRound(const std::shared_ptr<CoalescerRoundSignals>& Signals, std::exception_ptr Failure,
+            const bool Success)
             -> void
         {
             if (Failure)
             {
                 Signals->Ready->Publish(false);
                 Signals->Fail(MakeExceptionInfo(Failure));
-                Signals->Done->Publish(false);
             }
-            Signals->Retired->Publish(true);
+            ActiveRound_.store({}, std::memory_order_release);
+            Signals->Retired.Publish(true);
+            Signals->Done->Publish(Success && Signals->Error.Category == "none");
         }
 
         auto RequestRoundStop() noexcept
             -> void
         {
-            const auto Signals = std::atomic_load_explicit(&ActiveRound_, std::memory_order_acquire);
+            const auto Signals = ActiveRound_.load(std::memory_order_acquire);
             if (Signals)
             {
                 Signals->StopRequested.store(true, std::memory_order_release);
-                const auto Batch =
-                    std::atomic_load_explicit(&Signals->ActiveBatch, std::memory_order_acquire);
+                const auto Batch = Signals->ActiveBatch.load(std::memory_order_acquire);
                 Net::post(IoContext, std::bind_front(&CoalOwner::StopRoundOnIo, this, Signals, Batch));
             }
             if (Runtime)
@@ -396,7 +386,7 @@ namespace DnsPerf
             -> Net::awaitable<bool>
         {
             const auto Batch = std::make_shared<CoalescerBatch>(IoContext.get_executor());
-            std::atomic_store_explicit(&Signals->ActiveBatch, Batch, std::memory_order_release);
+            Signals->ActiveBatch.store(Batch, std::memory_order_release);
             const auto ResolverValue = ResolverOwner.get();
             for (std::size_t Index = 0; Index < CoalescerWaiters; ++Index)
             {
@@ -420,8 +410,7 @@ namespace DnsPerf
             {
                 co_await Batch->Done->async_receive(Net::use_awaitable);
             }
-            std::atomic_store_explicit(&Signals->ActiveBatch, std::shared_ptr<CoalescerBatch>{},
-                std::memory_order_release);
+            Signals->ActiveBatch.store({}, std::memory_order_release);
             for (std::size_t Index = 0; Index < CoalescerWaiters; ++Index)
             {
                 if (!Batch->Success[Index])
@@ -438,7 +427,7 @@ namespace DnsPerf
             -> Net::awaitable<bool>
         {
             const auto Batch = std::make_shared<CoalescerBatch>(IoContext.get_executor());
-            std::atomic_store_explicit(&Signals->ActiveBatch, Batch, std::memory_order_release);
+            Signals->ActiveBatch.store(Batch, std::memory_order_release);
             const auto ResolverValue = ResolverOwner.get();
             try
             {
@@ -452,8 +441,7 @@ namespace DnsPerf
                 PublishBatchDone(Batch, 0);
             }
             co_await Batch->Done->async_receive(Net::use_awaitable);
-            std::atomic_store_explicit(&Signals->ActiveBatch, std::shared_ptr<CoalescerBatch>{},
-                std::memory_order_release);
+            Signals->ActiveBatch.store({}, std::memory_order_release);
             if (!Batch->Success[0])
             {
                 Signals->Fail(Batch->Errors[0]);
@@ -497,7 +485,8 @@ namespace DnsPerf
         std::vector<std::string> IsolatedDomains_;
         std::size_t QueryStart{0};
         std::size_t ResponseStart{0};
-        std::shared_ptr<CoalescerRoundSignals> ActiveRound_;
+        /** @brief 供控制线程获取正在执行的轮次，退出通知前由执行线程清空。 */
+        std::atomic<std::shared_ptr<CoalescerRoundSignals>> ActiveRound_;
     };
 
     auto MakeCoalescerOwner()

@@ -1,9 +1,13 @@
-/** @file AdminAuth.cpp @brief 管理 API scrypt 认证、防暴破、会话隔离与 Fail-Closed 回归测试。 */
+/**
+ * @file AdminAuth.cpp
+ * @brief 管理 API scrypt 认证、防暴破、会话隔离与 Fail-Closed 回归测试。
+ */
 
 #include <Prism/Application/Admin/Http/Router.hpp>
 #include <Prism/Application/Admin/Http/Server.hpp>
 #include <Prism/Application/Admin/Models.hpp>
 #include <Prism/Application/Admin/SessionStore.hpp>
+#include <Prism/Application/App.hpp>
 #include <Prism/Application/Configuration/Parser.hpp>
 #include <Prism/Application/OperationsConfig.hpp>
 #include <Prism/Infra/Crypto/PasswordHash.hpp>
@@ -16,6 +20,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/ip/udp.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_future.hpp>
 #include <boost/asio/write.hpp>
@@ -27,8 +32,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -194,6 +201,119 @@ namespace
         EXPECT_FALSE(Crypto::ParsePasswordHash("scrypt$16384$8$1$00112233445566778899AABBCCDDEEFF$"
                                                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
                          .has_value());
+    }
+
+    TEST(OperationsAdminAuth, ApplicationBindsLoopbackAndDrainsWithManagementEnabled)
+    {
+        const auto Loaded = Config::ConfigParser::PrepareFile({.Path = FindDefaultConfig()});
+        ASSERT_TRUE(Loaded.has_value());
+        auto Document = Loaded->Configuration();
+        ASSERT_EQ(Document.Listeners.Tcp.size(), 1U);
+        ASSERT_EQ(Document.Listeners.Udp.size(), 1U);
+        ASSERT_TRUE(Document.Listeners.Quic.empty());
+        ASSERT_EQ(Document.Accounts.size(), 1U);
+        ASSERT_EQ(Document.Listeners.Tcp.front().Address, "127.0.0.1");
+        ASSERT_EQ(Document.Listeners.Udp.front().Address, "127.0.0.1");
+
+        // 业务配置要求非零端口，先借用系统分配的回环端口，启动前归还。
+        Net::io_context Io;
+        const auto Loopback = Net::ip::address_v4::loopback();
+        Tcp::acceptor TcpProbe(Io, {Loopback, 0});
+        Net::ip::udp::socket UdpProbe(Io, {Loopback, 0});
+        Document.Listeners.Tcp.front().Port = TcpProbe.local_endpoint().port();
+        Document.Listeners.Udp.front().Port = UdpProbe.local_endpoint().port();
+        Document.Operations.Enabled = true;
+        Document.Operations.Endpoint = "127.0.0.1:0";
+        Document.Operations.Auth.PasswordSecretRef = "test-admin";
+        Document.Accounts.front().Credential.clear();
+        Document.Accounts.front().Credentials.clear();
+        Document.Accounts.front().SecretRef = "test-account";
+        Document.Secrets.clear();
+
+        const auto Directory = std::filesystem::current_path() /
+            ("PrismLoopback-" + std::to_string(TcpProbe.local_endpoint().port()));
+        ASSERT_TRUE(std::filesystem::create_directory(Directory));
+        /** @brief 仅清理本次成功创建的目录，等待应用对象先析构。 */
+        struct FixtureFiles final
+        {
+            /** @brief 本测试独占的目录。 */
+            const std::filesystem::path& Path_;
+
+            /** @brief 删除临时配置、数据库和日志，断言没有残留文件句柄。 */
+            ~FixtureFiles()
+            {
+                std::error_code Error;
+                std::filesystem::remove_all(Path_, Error);
+                EXPECT_FALSE(Error);
+            }
+        } Files{Directory};
+        Document.Logging.Directory = (Directory / "logs").string();
+        Document.Storage.Directory = "state";
+        const auto Json = Config::ConfigParser::SerializeJson(Document);
+        ASSERT_TRUE(Json.has_value());
+        const auto Path = Directory / "Prism.json";
+        std::ofstream File(Path, std::ios::binary);
+        File << *Json;
+        File.close();
+        ASSERT_TRUE(File.good());
+
+        std::ostringstream Output;
+        Prism::Application::App Service(Prism::Application::Options{.ConfigurationPath = Path,
+            .Output = &Output,
+            .SecretResolver = [](std::string_view) { return std::optional<std::string>{StrongPassword}; }});
+        TcpProbe.close();
+        UdpProbe.close();
+        const auto Ready = Service.Start();
+        ASSERT_TRUE(Ready.has_value()) << static_cast<unsigned>(Ready.error().Code);
+        EXPECT_TRUE(Service.IsReady());
+        ASSERT_EQ(Ready->TcpPorts.size(), 1U);
+        EXPECT_EQ(Ready->TcpPorts.front(), Document.Listeners.Tcp.front().Port);
+        EXPECT_TRUE(Ready->UdpSocketReady);
+        EXPECT_EQ(Ready->UdpPort, Document.Listeners.Udp.front().Port);
+        EXPECT_FALSE(Ready->QuicReady);
+        ASSERT_NE(Ready->OperationsPort, 0U);
+        const std::string Request = "GET /Operations/Metadata HTTP/1.1\r\nHost: 127.0.0.1:" +
+            std::to_string(Ready->OperationsPort) + "\r\nConnection: close\r\n\r\n";
+        auto Exchange = Net::co_spawn(Io, SendRawHttp(Io, {Loopback, Ready->OperationsPort}, Request),
+            Net::use_future);
+        Io.run();
+        const auto Response = Exchange.get();
+        EXPECT_NE(Response.find("401 Unauthorized"), std::string::npos);
+        EXPECT_NE(Response.find("Cache-Control: no-store"), std::string::npos);
+        Service.Stop();
+        Service.Stop();
+        EXPECT_EQ(Service.Run(), 0);
+        EXPECT_TRUE(Service.IsStopped());
+        EXPECT_FALSE(Service.IsReady());
+    }
+
+    TEST(OperationsAdminAuth, OnlyLoopbackEndpointsAreAcceptedWithValidAuthentication)
+    {
+        const auto Loaded = Config::ConfigParser::PrepareFile({.Path = FindDefaultConfig()});
+        ASSERT_TRUE(Loaded.has_value());
+        auto Document = Loaded->Configuration();
+        EXPECT_FALSE(Document.Operations.Enabled);
+        EXPECT_FALSE(Document.Runtime.AllowPrivateOutbound);
+        const auto Hash = Crypto::HashPassword(StrongPassword, FastTestScrypt);
+        ASSERT_TRUE(Hash.has_value());
+        Document.Operations.Enabled = true;
+        Document.Operations.Auth.PasswordHash = *Hash;
+        for (const auto Endpoint : {"127.0.0.1:0", "[::1]:0", "localhost:0"})
+        {
+            Document.Operations.Endpoint = Endpoint;
+            const auto Json = Config::ConfigParser::SerializeJson(Document);
+            ASSERT_TRUE(Json.has_value());
+            EXPECT_TRUE(Config::ConfigParser::Parse({.Json = *Json}).has_value());
+        }
+        for (const auto Endpoint : {"0.0.0.0:0", "[::]:0", "management.invalid:0"})
+        {
+            Document.Operations.Endpoint = Endpoint;
+            const auto Json = Config::ConfigParser::SerializeJson(Document);
+            ASSERT_TRUE(Json.has_value());
+            const auto Parsed = Config::ConfigParser::Parse({.Json = *Json});
+            ASSERT_FALSE(Parsed.has_value());
+            EXPECT_EQ(Parsed.error().Path, "Operations.Endpoint");
+        }
     }
 
     TEST(OperationsAdminAuth, ConfigurationFailClosedAndRedactsPasswordHash)

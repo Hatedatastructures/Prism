@@ -1,4 +1,7 @@
-/** @file Worker.cpp @brief worker 通用执行上下文与内存资源实现。 */
+/**
+ * @file Worker.cpp
+ * @brief worker 通用执行上下文与内存资源实现。
+ */
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Resource/Worker.hpp>
 #include <Prism/Infra/Resource/WorkerMemory.hpp>

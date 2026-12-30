@@ -1,4 +1,7 @@
-/** @file State.cpp @brief 会话关闭审计的单次提交实现。 */
+/**
+ * @file State.cpp
+ * @brief 会话关闭审计的单次提交实现。
+ */
 #include <Prism/Infra/Text/FixedText.hpp>
 #include <Prism/Runtime/Session/Trace/State.hpp>
 

@@ -1,4 +1,7 @@
-/** @file Server.hpp @brief H2Mux HTTP/2 根 owner、并发准入和流实际退休。 */
+/**
+ * @file Server.hpp
+ * @brief H2Mux HTTP/2 根 owner、并发准入和流实际退休。
+ */
 #pragma once
 #include <Prism/Protocols/Multiplex/H2Mux/Stream.hpp>
 

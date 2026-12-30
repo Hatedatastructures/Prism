@@ -1,4 +1,7 @@
-/** @file Allocator.hpp @brief 完成处理器关联分配器及其材料。 */
+/**
+ * @file Allocator.hpp
+ * @brief 完成处理器关联分配器及其材料。
+ */
 #pragma once
 
 #include <boost/asio/any_completion_handler.hpp>

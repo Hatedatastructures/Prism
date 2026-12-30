@@ -1,4 +1,7 @@
-/** @file Metrics.cpp @brief 在控制执行域复制真实进程统计快照。 */
+/**
+ * @file Metrics.cpp
+ * @brief 在控制执行域复制真实进程统计快照。
+ */
 
 #include <Prism/Application/Commands/Telemetry/Metrics.hpp>
 

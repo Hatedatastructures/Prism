@@ -1,4 +1,7 @@
-/** @file Rules.hpp @brief DNS 域名规则与黑名单引擎接口。 */
+/**
+ * @file Rules.hpp
+ * @brief DNS 域名规则与黑名单引擎接口。
+ */
 #pragma once
 
 #include <Prism/Infra/Deviant.hpp>
@@ -60,6 +63,8 @@ namespace Prism::Network::Dns
         std::vector<boost::asio::ip::network_v4> BlacklistV4;
         /** @brief IPv6 黑名单网段。 */
         std::vector<boost::asio::ip::network_v6> BlacklistV6;
+        /** @brief 是否直接按出站公网策略屏蔽全部非公网地址。 */
+        bool BlockNonPublic{false};
     };
 
     namespace Detail
@@ -246,5 +251,7 @@ namespace Prism::Network::Dns
         std::vector<V4Prefix> NetsV4_;
         /** @brief 黑名单中的 IPv6 网段。 */
         std::vector<boost::asio::ip::network_v6> NetsV6_;
+        /** @brief 是否使用统一的公网地址判定拦截所有非公网地址。 */
+        bool BlockNonPublic_{false};
     };
 } // namespace Prism::Network::Dns

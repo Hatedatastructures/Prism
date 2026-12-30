@@ -13,7 +13,7 @@ description: 修改协议识别、preread、TLS ClientHello/ServerHello、ALPN�
 
 候选协议难以一次判定时，当前实现走 `MixedTrial` 路径，由 `TrialMode` 串行协调结构检查、认证试探、候选决策和提交清理：
 
-- `TrialPlan` / `TrialTypes.hpp` — 计划与中间模型。
+- `TrialPlan` / `Types.hpp` — 计划与中间模型。
 - `TrialPrepare` — 单个候选的试探尝试。
 - `TrialPick` — 只负责候选集合收敛、优先级决策和结果字段归一化。
 - `TrialClean` — 统一处理控制终态、replay 结果和 commit 后的 transport 所有权。

@@ -1,4 +1,7 @@
-/** @file Dialer.cpp @brief TCP 拨号与阶段观察的非模板实现。 */
+/**
+ * @file Dialer.cpp
+ * @brief TCP 拨号与阶段观察的非模板实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Executor/TimeoutWheel.hpp>
 #include <Prism/Network/Dialer/Dialer.hpp>
@@ -742,32 +745,22 @@ namespace Prism::Network::Dialer
             }
         };
 
-        // 每工作线程共享粗粒度拨号超时轮（Timeout >= 500ms 启用）：
-        // 活跃拨号数归零即销毁定时器，零悬垂 io_context 引用；稳态高并发下消除每连接 steady_timer 构造与 cancel IOCP 投递。
-        using CoarseDialWheel = Prism::Executor::CoarseTimeoutWheel<DirectAttempt, DirectWheelTimeout>;
-
-        [[nodiscard]] auto ThreadDialWheel() noexcept
-            -> CoarseDialWheel&
-        {
-            static thread_local CoarseDialWheel Wheel{};
-            return Wheel;
-        }
+        // 绑定执行上下文的粗粒度拨号超时轮登记句柄（Timeout >= 500ms 启用）：
+        // 随 io_context 停机清理，RAII 自动注销，消除每连接 steady_timer 与跨线程 TLS 风险。
+        using DialWheelRegistration =
+            Prism::Executor::CoarseTimeoutRegistration<DirectAttempt, DirectWheelTimeout>;
 
         struct DirectTimerGuard final
         {
             std::shared_ptr<DirectAttempt> State;
-            bool UsesWheel{false};
+            DialWheelRegistration WheelRegistration;
 
             ~DirectTimerGuard() noexcept
             {
                 if (!State)
                     return;
                 State->Finished = true;
-                if (UsesWheel)
-                {
-                    ThreadDialWheel().Unregister(*State);
-                    return;
-                }
+                WheelRegistration.Reset();
                 if (State->Timer)
                 {
                     try
@@ -842,17 +835,18 @@ namespace Prism::Network::Dialer
             {
                 co_return std::unexpected(ExceptionFailure(std::current_exception()));
             }
-            DirectTimerGuard Guard{Direct, false};
+            DirectTimerGuard Guard{Direct, {}};
             std::optional<std::chrono::steady_clock::time_point> Deadline;
             if (Options.Timeout.count() > 0)
             {
                 Deadline = std::chrono::steady_clock::now() + Options.Timeout;
-                if (Options.Timeout >= std::chrono::milliseconds(500) &&
-                    ThreadDialWheel().Register(CallerExecutor, *Deadline, Direct))
+                if (Options.Timeout >= std::chrono::milliseconds(500))
                 {
-                    Guard.UsesWheel = true;
+                    Guard.WheelRegistration =
+                        Prism::Executor::RegisterCoarseTimeout<DirectAttempt, DirectWheelTimeout>(
+                            CallerExecutor, *Deadline, Direct);
                 }
-                else
+                if (!Guard.WheelRegistration.Active())
                 {
                     Direct->Timer.emplace(CallerExecutor);
                     Direct->Timer->expires_at(*Deadline);
@@ -907,12 +901,8 @@ namespace Prism::Network::Dialer
                     break;
             }
             Direct->Finished = true;
-            if (Guard.UsesWheel)
-            {
-                Guard.UsesWheel = false;
-                ThreadDialWheel().Unregister(*Direct);
-            }
-            else if (Direct->Timer)
+            Guard.WheelRegistration.Reset();
+            if (Direct->Timer)
             {
                 try
                 {

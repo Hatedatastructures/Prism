@@ -1,4 +1,7 @@
-/** @file Takeover.cpp @brief 已认证载体的数据面与前缀一次性移交。 */
+/**
+ * @file Takeover.cpp
+ * @brief 已认证载体的数据面与前缀一次性移交。
+ */
 #include <Prism/Network/Transport/Activity/Takeover.hpp>
 #include <Prism/Network/Transport/Encrypted.hpp>
 #include <Prism/Network/Transport/IoAdapter.hpp>

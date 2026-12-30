@@ -1,4 +1,7 @@
-/** @file Model.hpp @brief 有界会话生命周期轨迹的值模型与查询合同。 */
+/**
+ * @file Model.hpp
+ * @brief 有界会话生命周期轨迹的值模型与查询合同。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Code.hpp>

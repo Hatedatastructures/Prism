@@ -1,20 +1,29 @@
-/** @file FileTransaction.cpp @brief Reload 配置文件原子替换事务实现。 */
+/**
+ * @file FileTransaction.cpp
+ * @brief Reload 配置文件原子替换事务实现。
+ */
 #include <Prism/Application/Commands/Control/FileTransaction.hpp>
 
+#include <algorithm>
+#include <cerrno>
 #include <fstream>
 #include <iterator>
 #include <system_error>
 
 #if defined(_WIN32)
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace Prism::Application::OperationsConfigurationPersistence
 {
     FileTxn::FileTxn(FileTxn&& Other) noexcept
         : Path_(std::move(Other.Path_)), Temporary_(std::move(Other.Temporary_)),
-          Original_(std::move(Other.Original_)), HadOriginal_(Other.HadOriginal_),
-          Active_(std::exchange(Other.Active_, false))
+          Original_(std::move(Other.Original_)), OriginalPermissions_(Other.OriginalPermissions_),
+          HadOriginal_(Other.HadOriginal_), Active_(std::exchange(Other.Active_, false))
     {
     }
 
@@ -27,6 +36,7 @@ namespace Prism::Application::OperationsConfigurationPersistence
             Path_ = std::move(Other.Path_);
             Temporary_ = std::move(Other.Temporary_);
             Original_ = std::move(Other.Original_);
+            OriginalPermissions_ = Other.OriginalPermissions_;
             HadOriginal_ = Other.HadOriginal_;
             Active_ = std::exchange(Other.Active_, false);
         }
@@ -57,6 +67,10 @@ namespace Prism::Application::OperationsConfigurationPersistence
             return std::unexpected(Failure{Prism::Fault::Code::IoError});
         if (Result.HadOriginal_)
         {
+            const auto Status = std::filesystem::status(Path, Error);
+            if (Error)
+                return std::unexpected(Failure{Prism::Fault::Code::IoError});
+            Result.OriginalPermissions_ = Status.permissions();
             std::ifstream File(Path, std::ios::binary);
             if (!File)
                 return std::unexpected(Failure{Prism::Fault::Code::IoError});
@@ -64,22 +78,10 @@ namespace Prism::Application::OperationsConfigurationPersistence
             if (File.bad())
                 return std::unexpected(Failure{Prism::Fault::Code::IoError});
         }
-        if (!Write(Result.Temporary_, Json))
-            return std::unexpected(Failure{Prism::Fault::Code::IoError});
-        if (Result.HadOriginal_)
+        if (!WriteExclusive(Result.Temporary_, Json, Result.OriginalPermissions_))
         {
-            const auto Permissions = std::filesystem::status(Path, Error).permissions();
-            if (Error)
-            {
-                (void)Remove(Result.Temporary_);
-                return std::unexpected(Failure{Prism::Fault::Code::IoError});
-            }
-            std::filesystem::permissions(Result.Temporary_, Permissions, Error);
-            if (Error)
-            {
-                (void)Remove(Result.Temporary_);
-                return std::unexpected(Failure{Prism::Fault::Code::IoError});
-            }
+            (void)Remove(Result.Temporary_);
+            return std::unexpected(Failure{Prism::Fault::Code::IoError});
         }
         if (!ReplacePath(Result.Temporary_, Path))
         {
@@ -105,8 +107,12 @@ namespace Prism::Application::OperationsConfigurationPersistence
         auto Restored = false;
         if (HadOriginal_)
         {
-            if (!Write(Temporary_, Original_))
+            (void)Remove(Temporary_);
+            if (!WriteExclusive(Temporary_, Original_, OriginalPermissions_))
+            {
+                (void)Remove(Temporary_);
                 return std::unexpected(Failure{Prism::Fault::Code::IoError});
+            }
             Restored = ReplacePath(Temporary_, Path_);
             if (!Restored)
                 (void)Remove(Temporary_);
@@ -120,17 +126,77 @@ namespace Prism::Application::OperationsConfigurationPersistence
         return {};
     }
 
-    auto FileTxn::Write(const std::filesystem::path& Path, const std::string_view Text) noexcept
+    auto FileTxn::WriteExclusive(const std::filesystem::path& Path, const std::string_view Text,
+        const std::optional<std::filesystem::perms> Permissions) noexcept
         -> bool
     {
         try
         {
-            std::ofstream File(Path, std::ios::binary | std::ios::out | std::ios::trunc);
-            if (!File)
+#if defined(_WIN32)
+            HANDLE Handle = ::CreateFileW(Path.c_str(), GENERIC_WRITE, 0U, nullptr, CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (Handle == INVALID_HANDLE_VALUE)
                 return false;
-            File.write(Text.data(), static_cast<std::streamsize>(Text.size()));
-            File.flush();
-            return static_cast<bool>(File);
+            std::size_t Offset = 0U;
+            bool Ok = true;
+            while (Offset < Text.size())
+            {
+                const auto Chunk = (std::min)(Text.size() - Offset, std::size_t{1U << 20U});
+                DWORD Written = 0U;
+                if (::WriteFile(Handle, Text.data() + Offset, static_cast<DWORD>(Chunk), &Written, nullptr) ==
+                        FALSE ||
+                    Written == 0U)
+                {
+                    Ok = false;
+                    break;
+                }
+                Offset += static_cast<std::size_t>(Written);
+            }
+            if (Ok && ::FlushFileBuffers(Handle) == FALSE)
+                Ok = false;
+            if (::CloseHandle(Handle) == FALSE)
+                Ok = false;
+            if (!Ok)
+                return false;
+#else
+            const int Fd = ::open(Path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                static_cast<mode_t>(0600));
+            if (Fd < 0)
+                return false;
+            std::size_t Offset = 0U;
+            bool Ok = true;
+            while (Offset < Text.size())
+            {
+                const auto Written = ::write(Fd, Text.data() + Offset, Text.size() - Offset);
+                if (Written < 0)
+                {
+                    if (errno == EINTR)
+                        continue;
+                    Ok = false;
+                    break;
+                }
+                if (Written == 0)
+                {
+                    Ok = false;
+                    break;
+                }
+                Offset += static_cast<std::size_t>(Written);
+            }
+            if (Ok && ::fsync(Fd) != 0)
+                Ok = false;
+            if (::close(Fd) != 0)
+                Ok = false;
+            if (!Ok)
+                return false;
+#endif
+            if (Permissions)
+            {
+                std::error_code Error;
+                std::filesystem::permissions(Path, *Permissions, Error);
+                if (Error)
+                    return false;
+            }
+            return true;
         }
         catch (...)
         {
@@ -158,7 +224,18 @@ namespace Prism::Application::OperationsConfigurationPersistence
 #else
         std::error_code Error;
         std::filesystem::rename(Source, Destination, Error);
-        return !Error;
+        if (Error)
+            return false;
+        auto Parent = Destination.parent_path();
+        if (Parent.empty())
+            Parent = ".";
+        const int DirFd = ::open(Parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (DirFd >= 0)
+        {
+            (void)::fsync(DirFd);
+            (void)::close(DirFd);
+        }
+        return true;
 #endif
     }
 

@@ -1,4 +1,7 @@
-/** @file Mode.cpp @brief 串行混合试探识别协调器实现。 */
+/**
+ * @file Mode.cpp
+ * @brief 串行混合试探识别协调器实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Prism/Runtime/Recognition/Trial/Mode.hpp>

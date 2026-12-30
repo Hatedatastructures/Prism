@@ -1,4 +1,7 @@
-/** @file Executor.hpp @brief 单线程存储执行域，封止、真实排空及完成返回原 executor。 */
+/**
+ * @file Executor.hpp
+ * @brief 单线程存储执行域，封止、真实排空及完成返回原 executor。
+ */
 #pragma once
 
 #include <Prism/Infra/Sqlite.hpp>
@@ -80,7 +83,7 @@ namespace Prism::Resource::Storage
         [[nodiscard]] auto Shutdown(Function Close)
             -> Net::awaitable<std::expected<void, Fault::Failure>>
         {
-            Gate_.fetch_or(ClosedBit, std::memory_order_acq_rel);
+            State_->Gate.fetch_or(ClosedBit, std::memory_order_acq_rel);
             auto Token = Net::use_awaitable;
             co_return co_await Net::async_initiate<decltype(Token),
                 void(std::expected<void, Fault::Failure>)>(
@@ -95,23 +98,37 @@ namespace Prism::Resource::Storage
         auto Join()
             -> void;
 
+        /**
+         * @brief 致命停机路径强制停止并回收存储线程。
+         * @details 禁止从存储线程调用。
+         */
+        auto ForceStopAndJoin() noexcept
+            -> void;
+
     private:
         /** @brief 准入计数中的封止位。 */
         static constexpr auto ClosedBit = std::uint64_t{1} << 63U;
-        /**
-         * @brief 尝试为工作取得准入，封止后返回 false。
-         * @return 成功增加准入计数时为 true；入口已封止时为 false。
-         */
-        [[nodiscard]] auto Enter()
-            -> bool;
 
-        /** @brief 归还一次工作准入并通知排空。 */
-        auto Leave()
-            -> void;
+        /** @brief 与线程池所有权分离的共享排空状态。 */
+        struct ControlState final
+        {
+            /** @brief 尝试为工作取得准入，封止后返回 false。 */
+            [[nodiscard]] auto Enter() noexcept
+                -> bool;
 
-        /** @brief 无受理工作时执行等待中的关闭动作。 */
-        auto NotifyDrain()
-            -> void;
+            /** @brief 归还一次工作准入并通知排空。 */
+            auto Leave()
+                -> void;
+
+            /** @brief 无受理工作时执行等待中的关闭动作。 */
+            auto NotifyDrain()
+                -> void;
+
+            /** @brief 封止位与当前受理工作计数。 */
+            std::atomic<std::uint64_t> Gate{0};
+            /** @brief 等待受理计数归零的关闭工作。 */
+            std::vector<std::move_only_function<void()>> DrainWaiters;
+        };
 
         /**
          * @brief 执行工作并将异常转换为失败结果。
@@ -142,15 +159,15 @@ namespace Prism::Resource::Storage
         }
 
         /**
-         * @brief 在存储线程执行工作并将结果投递回完成域。
+         * @brief 在存储线程执行工作并将结果与工作对象交回完成域销毁。
          * @tparam Function 存储工作类型。
          * @tparam Handler 完成处理器类型。
          */
         template <class Function, class Handler>
         struct Job final
         {
-            /** @brief 工作和结果投递期间保活的执行器。 */
-            std::shared_ptr<Executor> Owner;
+            /** @brief 仅保活共享排空状态，不持有线程池。 */
+            std::shared_ptr<ControlState> State;
             /** @brief 待执行的存储工作。 */
             Function Work;
             /** @brief 接收工作结果的完成处理器。 */
@@ -158,16 +175,21 @@ namespace Prism::Resource::Storage
             /** @brief 结果交付前保活完成执行器的工作守卫。 */
             decltype(Net::make_work_guard(Net::get_associated_executor(std::declval<Handler>()))) Guard;
 
-            /** @brief 执行工作、归还预约并投递结果。 */
+            /** @brief 执行工作、归还预约并投递结果与工作对象回完成域。 */
             auto operator()()
                 -> void
             {
                 auto Result = Invoke(Work);
-                Owner->Leave();
+                State->Leave();
                 const auto CompletionExecutor = Guard.get_executor();
                 Net::post(CompletionExecutor,
-                    [Self = std::move(Owner), Done = std::move(Completion), Keep = std::move(Guard),
-                        Value = std::move(Result)]() mutable { Done(std::move(Value)); });
+                    [RetiredWork = std::move(Work), Done = std::move(Completion), Keep = std::move(Guard),
+                        Value = std::move(Result)]() mutable
+                    {
+                        auto Dispose = std::move(RetiredWork);
+                        (void)Dispose;
+                        Done(std::move(Value));
+                    });
             }
         };
 
@@ -192,19 +214,29 @@ namespace Prism::Resource::Storage
             auto operator()(Handler Completion)
                 -> void
             {
-                if (!Owner->Enter())
+                if (!Owner->State_->Enter())
                 {
                     using Result = std::invoke_result_t<Function>;
                     auto CompletionExecutor = Net::get_associated_executor(Completion);
                     auto Guard = Net::make_work_guard(CompletionExecutor);
-                    const auto Executor = Guard.get_executor();
-                    Net::post(Executor, [Done = std::move(Completion), Keep = std::move(Guard)]() mutable
+                    const auto Target = Guard.get_executor();
+                    Net::post(Target, [Done = std::move(Completion), Keep = std::move(Guard)]() mutable
                         { Done(Result(std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable}))); });
                     return;
                 }
                 auto Guard = Net::make_work_guard(Net::get_associated_executor(Completion));
-                Net::post(Owner->Pool_,
-                    Job<Function, Handler>{Owner, std::move(Work), std::move(Completion), std::move(Guard)});
+                auto State = Owner->State_;
+                try
+                {
+                    Net::post(Owner->Pool_,
+                        Job<Function, Handler>{State, std::move(Work), std::move(Completion),
+                            std::move(Guard)});
+                }
+                catch (...)
+                {
+                    State->Leave();
+                    throw;
+                }
             }
         };
 
@@ -216,8 +248,8 @@ namespace Prism::Resource::Storage
         template <class Function, class Handler>
         struct DrainJob final
         {
-            /** @brief 排空及结果投递期间保活的执行器。 */
-            std::shared_ptr<Executor> Owner;
+            /** @brief 仅保活共享排空状态，不持有线程池。 */
+            std::shared_ptr<ControlState> State;
             /** @brief 待执行的关闭工作。 */
             Function Close;
             /** @brief 接收关闭结果的完成处理器。 */
@@ -225,24 +257,29 @@ namespace Prism::Resource::Storage
             /** @brief 结果交付前保活完成执行器的工作守卫。 */
             decltype(Net::make_work_guard(Net::get_associated_executor(std::declval<Handler>()))) Guard;
 
-            /** @brief 执行关闭工作并投递结果。 */
+            /** @brief 执行关闭工作并将结果与关闭闭包交回完成域销毁。 */
             auto Finish()
                 -> void
             {
                 auto Result = Invoke(Close);
                 const auto CompletionExecutor = Guard.get_executor();
                 Net::post(CompletionExecutor,
-                    [Self = std::move(Owner), Done = std::move(Completion), Keep = std::move(Guard),
-                        Value = std::move(Result)]() mutable { Done(std::move(Value)); });
+                    [RetiredClose = std::move(Close), Done = std::move(Completion), Keep = std::move(Guard),
+                        Value = std::move(Result)]() mutable
+                    {
+                        auto Dispose = std::move(RetiredClose);
+                        (void)Dispose;
+                        Done(std::move(Value));
+                    });
             }
 
             /** @brief 登记关闭工作并检查准入计数是否归零。 */
             auto operator()()
                 -> void
             {
-                const auto Self = Owner;
-                Owner->DrainWaiters_.emplace_back([Value = std::move(*this)]() mutable { Value.Finish(); });
-                Self->NotifyDrain();
+                const auto SharedState = State;
+                SharedState->DrainWaiters.emplace_back([Value = std::move(*this)]() mutable { Value.Finish(); });
+                SharedState->NotifyDrain();
             }
         };
 
@@ -269,16 +306,14 @@ namespace Prism::Resource::Storage
             {
                 auto Guard = Net::make_work_guard(Net::get_associated_executor(Completion));
                 Net::post(Owner->Pool_,
-                    DrainJob<Function, Handler>{Owner, std::move(Close), std::move(Completion),
+                    DrainJob<Function, Handler>{Owner->State_, std::move(Close), std::move(Completion),
                         std::move(Guard)});
             }
         };
 
+        /** @brief 与线程池解耦的共享准入与排空状态。 */
+        std::shared_ptr<ControlState> State_;
         /** @brief 执行存储工作的单线程池。 */
         Net::thread_pool Pool_;
-        /** @brief 封止位与当前受理工作计数。 */
-        std::atomic<std::uint64_t> Gate_{0};
-        /** @brief 等待受理计数归零的关闭工作。 */
-        std::vector<std::move_only_function<void()>> DrainWaiters_;
     };
 } // namespace Prism::Resource::Storage

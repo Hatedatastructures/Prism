@@ -1,4 +1,7 @@
-/** @file CodingList.cpp @brief 解析 HTTP 传输构建及其参数。 */
+/**
+ * @file CodingList.cpp
+ * @brief 解析 HTTP 传输构建及其参数。
+ */
 #include "CodingList.hpp"
 
 #include "FieldText.hpp"

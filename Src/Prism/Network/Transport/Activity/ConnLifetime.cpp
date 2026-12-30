@@ -1,4 +1,7 @@
-/** @file ConnLifetime.cpp @brief 连接方向预约及真实取消后的排空。 */
+/**
+ * @file ConnLifetime.cpp
+ * @brief 连接方向预约及真实取消后的排空。
+ */
 #include <Prism/Network/Transport/Activity/ConnLifetime.hpp>
 
 #include <boost/asio/dispatch.hpp>

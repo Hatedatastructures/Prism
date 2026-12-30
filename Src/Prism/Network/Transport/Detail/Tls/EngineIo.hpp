@@ -1,4 +1,7 @@
-/** @file EngineIo.hpp @brief 固定Asio 1.89 SSL engine操作；保留字节并只发送本端close_notify。 */
+/**
+ * @file EngineIo.hpp
+ * @brief 固定Asio 1.89 SSL engine操作；保留字节并只发送本端close_notify。
+ */
 #pragma once
 #include <boost/asio/detail/buffer_sequence_adapter.hpp>
 #include <boost/asio/ssl/detail/engine.hpp>

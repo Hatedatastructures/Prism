@@ -1,4 +1,7 @@
-/** @file HttpRoute.hpp @brief HTTP 连接 owner 使用的强认证与路由响应异步分派实现。 */
+/**
+ * @file HttpRoute.hpp
+ * @brief HTTP 连接 owner 使用的强认证与路由响应异步分派实现。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Http/ReplyDone.hpp>
@@ -65,7 +68,7 @@ namespace Prism::Operations::Detail::RouteHttpDispatch
     template <typename StateValue>
     [[nodiscard]] inline auto HandleLogin(const std::shared_ptr<StateValue>& State, const HttpReq& Request,
         const boost::asio::ip::address& Peer)
-        -> std::string
+        -> boost::asio::awaitable<std::string>
     {
         auto Password = HttpDetail::ParseLoginPassword(Request.Body);
         if (!Password)
@@ -74,18 +77,16 @@ namespace Prism::Operations::Detail::RouteHttpDispatch
             {
                 (void)State->Ingress->RecordFailure(Peer);
             }
-            return HttpDetail::MakeErrorResponse(400, "invalid_login_payload");
+            co_return HttpDetail::MakeErrorResponse(400, "invalid_login_payload");
         }
-        auto Outcome = State->Sessions->Login(*Password, Peer);
-        OPENSSL_cleanse(Password->data(), Password->size());
-        Password->clear();
+        auto Outcome = co_await State->Sessions->LoginAsync(std::move(*Password), Peer);
         if (Outcome.Status == LoginStatus::Busy)
         {
-            return HttpDetail::MakeRetryableErrorResponse(503, "auth_busy", Outcome.RetryAfterSeconds);
+            co_return HttpDetail::MakeRetryableErrorResponse(503, "auth_busy", Outcome.RetryAfterSeconds);
         }
         if (Outcome.Status == LoginStatus::RateLimited)
         {
-            return HttpDetail::MakeRateLimitedResponse(Outcome.RetryAfterSeconds);
+            co_return HttpDetail::MakeRateLimitedResponse(Outcome.RetryAfterSeconds);
         }
         if (Outcome.Status != LoginStatus::Ok)
         {
@@ -93,7 +94,7 @@ namespace Prism::Operations::Detail::RouteHttpDispatch
             {
                 (void)State->Ingress->RecordFailure(Peer);
             }
-            return HttpDetail::MakeUnauthorizedResponse();
+            co_return HttpDetail::MakeUnauthorizedResponse();
         }
         if (State->Ingress)
         {
@@ -104,10 +105,10 @@ namespace Prism::Operations::Detail::RouteHttpDispatch
         Outcome.SessionToken.clear();
         if (!Body)
         {
-            return HttpDetail::MakeErrorResponse(500, "auth_response_failed");
+            co_return HttpDetail::MakeErrorResponse(500, "auth_response_failed");
         }
         auto Response = HttpDetail::MakeResponse(200, std::move(*Body));
-        return Response;
+        co_return Response;
     }
 
     /** @brief 已通过令牌校验的请求上下文，仅同步借用。 */
@@ -203,7 +204,7 @@ namespace Prism::Operations::Detail::RouteHttpDispatch
         }
         if (Request.Method == "POST" && Request.Target == "/Operations/Auth/Login")
         {
-            co_return HandleLogin(State, Request, *RemoteAddress);
+            co_return co_await HandleLogin(State, Request, *RemoteAddress);
         }
         const auto Token = HttpDetail::RequestSecurity::ExtractBearerToken(Request.Authorization);
         std::optional<AuthSessionView> Session;

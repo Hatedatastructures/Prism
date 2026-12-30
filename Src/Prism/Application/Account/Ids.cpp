@@ -1,4 +1,7 @@
-/** @file Ids.cpp @brief Prism 账户身份注册和候选身份提交实现。 */
+/**
+ * @file Ids.cpp
+ * @brief Prism 账户身份注册和候选身份提交实现。
+ */
 #include <Prism/Application/AccountIds.hpp>
 
 #include <limits>

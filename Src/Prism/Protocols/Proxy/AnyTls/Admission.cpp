@@ -1,4 +1,7 @@
-/** @file Admission.cpp @brief AnyTLS admission 与 session 发布实现。 */
+/**
+ * @file Admission.cpp
+ * @brief AnyTLS admission 与 session 发布实现。
+ */
 #include <Prism/Account/Auth/Retry.hpp>
 #include <Prism/Contracts/Ingress/Retirement.hpp>
 #include <Prism/Contracts/Transport/MuxRootTicket.hpp>

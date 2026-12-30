@@ -1,4 +1,7 @@
-/** @file FatalState.hpp @brief 原 execution_context 的不可恢复异常源和线程入口通知。 */
+/**
+ * @file FatalState.hpp
+ * @brief 原 execution_context 的不可恢复异常源和线程入口通知。
+ */
 #pragma once
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/execution/context.hpp>
@@ -103,7 +106,10 @@ namespace Prism::Executor
     public:
         /** @brief Asio 服务类型标识。 */
         inline static Net::execution_context::id id;
-        /** @brief 创建上下文的异常源服务。 @param Context 所属执行上下文。 */
+        /**
+         * @brief 创建上下文的异常源服务。
+         * @param Context 所属执行上下文。
+         */
         explicit FatalContext(Net::execution_context& Context);
         /** @brief 服务持有的异常源。 */
         std::shared_ptr<FatalState> State;

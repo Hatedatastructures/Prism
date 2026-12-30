@@ -88,6 +88,8 @@ namespace Prism::Mux
         bool BudgetReleased{false};
         /** @brief 是否已尝试交付本请求的完成结果。 */
         bool CompletionSent{false};
+        /** @brief 是否有调用方等待本请求的完成通道。 */
+        bool HasWaiter{false};
     };
 
     /**
@@ -279,7 +281,9 @@ namespace Prism::Mux
                     co_return make_error_code(Error::BrokenPipe);
                 }
             }
-            const auto Ec = co_await RawWrite(C::BuildData(StreamId, Data.subspan(Done, N)));
+            auto Frame = Pools_.AcquireTx();
+            C::BuildDataInto(StreamId, Data.subspan(Done, N), Frame);
+            const auto Ec = co_await RawWrite(std::move(Frame));
             if (Ec)
             {
                 if constexpr (UsesFlowControl())
@@ -315,6 +319,15 @@ namespace Prism::Mux
             (void)co_await RawWrite(C::BuildRst(StreamId), true);
         }
         co_return;
+    }
+
+    template <typename C, Prism::Memory::Restrict Memory>
+    inline auto Session<C, Memory>::RecycleRxBuffer(std::vector<std::uint8_t>&& Buffer) noexcept -> void
+    {
+        if (!SessionClosed_)
+        {
+            Pools_.RecycleRx(std::move(Buffer));
+        }
     }
 
     template <typename C, Prism::Memory::Restrict Memory>

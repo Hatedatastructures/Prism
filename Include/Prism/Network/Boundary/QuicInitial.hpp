@@ -43,6 +43,8 @@ namespace Prism::Boundary
         std::array<std::uint8_t, MaxQuicInitialAlpns> AlpnLengths{};
         /** @brief 实际提取到的 ALPN 数量。 */
         std::uint8_t AlpnCount{0};
+        /** @brief 已解析的 CRYPTO 字节是否覆盖完整 ClientHello 握手消息。 */
+        bool Complete{false};
 
         /**
          * @brief 获取提取到的 SNI 视图。

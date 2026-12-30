@@ -1,4 +1,7 @@
-/** @file Server.cpp @brief Operations HTTP listener 与排空实现。 */
+/**
+ * @file Server.cpp
+ * @brief Operations HTTP listener 与排空实现。
+ */
 #include <Prism/Application/Admin/Http/Detail/Connection.hpp>
 #include <Prism/Application/Admin/Http/Detail/Lifecycle.hpp>
 #include <Prism/Application/Admin/Http/Server.hpp>

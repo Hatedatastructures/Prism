@@ -1,4 +1,7 @@
-/** @file Config.cpp @brief DNS 上游地址配置解析实现。 */
+/**
+ * @file Config.cpp
+ * @brief DNS 上游地址配置解析实现。
+ */
 #include <Prism/Network/Dns/Config.hpp>
 
 #include <charconv>

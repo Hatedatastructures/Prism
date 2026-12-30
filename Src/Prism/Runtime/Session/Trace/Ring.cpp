@@ -1,4 +1,7 @@
-/** @file Ring.cpp @brief 定长会话跟踪存储与写入器实现。 */
+/**
+ * @file Ring.cpp
+ * @brief 定长会话跟踪存储与写入器实现。
+ */
 #include <Prism/Runtime/Session/Trace/Ring.hpp>
 
 #include <algorithm>
@@ -24,7 +27,8 @@ namespace Prism::Runtime
         const auto Sequence = ++NextSequence_;
         Value.Sequence = Sequence;
         auto& Slot = Slots_[static_cast<std::size_t>((Sequence - 1U) % Capacity)];
-        Slot.Sequence.store(0U, std::memory_order_release);
+        Slot.Sequence.store(0U, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
         Store(Slot, Value);
         Slot.Sequence.store(Sequence, std::memory_order_release);
         PublishedSequence_.store(Sequence, std::memory_order_release);
@@ -87,7 +91,8 @@ namespace Prism::Runtime
                 continue;
             }
             auto Value = Load(Slot);
-            const auto After = Slot.Sequence.load(std::memory_order_acquire);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const auto After = Slot.Sequence.load(std::memory_order_relaxed);
             if (After != Before)
             {
                 ++ConcurrentReadSkips;

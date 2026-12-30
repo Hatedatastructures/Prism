@@ -1,4 +1,7 @@
-/** @file Prepare.hpp @brief 诊断后端 epoch 配置与路径准备实现。 */
+/**
+ * @file Prepare.hpp
+ * @brief 诊断后端 epoch 配置与路径准备实现。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Diagnostic/Backend/Owner.hpp>

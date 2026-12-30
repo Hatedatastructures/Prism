@@ -1,4 +1,7 @@
-/** @file FragIo.hpp @brief 限制 Mux 基准的内存流分片并统计部分 I/O。 */
+/**
+ * @file FragIo.hpp
+ * @brief 限制 Mux 基准的内存流分片并统计部分 I/O。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Io/Callback.hpp>

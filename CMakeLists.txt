@@ -88,7 +88,6 @@ if(PRISM_DEPS_CACHE)
     cmake_path(ABSOLUTE_PATH PRISM_DEPS_CACHE BASE_DIRECTORY "${CMAKE_SOURCE_DIR}"
                OUTPUT_VARIABLE _deps_cache_root)
     set(_cache "${_deps_cache_root}/_deps")
-    set(FETCHCONTENT_SOURCE_DIR_SPDLOG      "${_cache}/spdlog-src"     CACHE PATH "" FORCE)
     set(FETCHCONTENT_SOURCE_DIR_BOOST_SRC   "${_cache}/boost_src-src"  CACHE PATH "" FORCE)
     set(FETCHCONTENT_SOURCE_DIR_GLAZE       "${_cache}/glaze-src"      CACHE PATH "" FORCE)
     set(FETCHCONTENT_SOURCE_DIR_BORINGSSL   "${_cache}/boringssl-src"  CACHE PATH "" FORCE)
@@ -96,20 +95,6 @@ if(PRISM_DEPS_CACHE)
     set(FETCHCONTENT_SOURCE_DIR_NGHTTP2     "${_cache}/nghttp2-src"    CACHE PATH "" FORCE)
 endif()
 
-
-# --- spdlog v1.17.0 ---
-# 日志库。含少量编译组件（rotating_file_sink、async_logger 等），
-# 但源码量很小，FetchContent 拉取编译只需十几秒。
-# SPDLOG_BUILD_EXAMPLE=OFF: 不编译 spdlog 自带示例
-# SPDLOG_BUILD_TESTS=OFF: 不编译 spdlog 自带测试
-set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
-set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    spdlog
-    URL https://github.com/gabime/spdlog/archive/refs/tags/v1.17.0.tar.gz
-    URL_HASH SHA256=d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744
-)
-FetchContent_MakeAvailable(spdlog)
 
 # --- Boost 1.89.0 ---
 # 项目仅使用 Boost.Asio（协程/异步 I/O）和 Boost.System（error_code），均为 header-only。

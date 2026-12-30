@@ -1,4 +1,7 @@
-/** @file CommandOutcome.hpp @brief 配置首因转换为安全公开校验结果的接口。 */
+/**
+ * @file CommandOutcome.hpp
+ * @brief 配置首因转换为安全公开校验结果的接口。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Models.hpp>

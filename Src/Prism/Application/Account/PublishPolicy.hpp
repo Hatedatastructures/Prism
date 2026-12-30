@@ -1,4 +1,7 @@
-/** @file PublishPolicy.hpp @brief 从唯一 generation publication 读取账户策略的内部适配。 */
+/**
+ * @file PublishPolicy.hpp
+ * @brief 从唯一 generation publication 读取账户策略的内部适配。
+ */
 #pragma once
 
 #include <Prism/Account/Policy/Policy.hpp>

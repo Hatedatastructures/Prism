@@ -11,6 +11,8 @@
 #include <Prism/Application/Startup/State.hpp>
 
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/system/system_error.hpp>
 
@@ -98,6 +100,24 @@ namespace Prism::Application::CommandOperationOwner
         {
         }
 
+        /** @brief 作用域结束时向运行时注销当前在途命令。 */
+        struct ActiveGuard final
+        {
+            /** @brief 登记命令的应用运行状态。 */
+            std::shared_ptr<RuntimeState> State;
+            /** @brief 本次命令关联的取消信号。 */
+            std::shared_ptr<Net::cancellation_signal> CancelSignal;
+
+            /** @brief 析构时释放命令计数并触发排空通知。 */
+            ~ActiveGuard() noexcept
+            {
+                if (State && CancelSignal)
+                {
+                    State->LeaveScopedCommand(CancelSignal);
+                }
+            }
+        };
+
         /** @brief 终态提交完成前保活的应用运行状态。 */
         std::shared_ptr<RuntimeState> RuntimePin;
         /** @brief 终态提交期间保活的 executor 控制上下文。 */
@@ -155,9 +175,10 @@ namespace Prism::Application::CommandOperationOwner
      * @return 等待实际操作退出及终态提交尝试；达到期限后的成功映射为 Timeout，原有失败保留其原因。
      */
     [[nodiscard]] inline auto RunScopedCommandOperation(std::shared_ptr<CmdOwner> Owner,
-        Net::awaitable<ShutdownOutcome> Operation)
+        std::shared_ptr<Net::cancellation_signal> CancelSignal, Net::awaitable<ShutdownOutcome> Operation)
         -> Net::awaitable<void>
     {
+        const CmdOwner::ActiveGuard Active{Owner->RuntimePin, std::move(CancelSignal)};
         Prism::Application::OperationsEventProducer::Append(Owner->RuntimePin,
             Prism::Application::OperationsEventProducer::MakeAccepted(Owner->EventIdentity));
         ShutdownOutcome Outcome;
@@ -230,21 +251,32 @@ namespace Prism::Application::CommandOperationOwner
             return Result;
         }
 
+        auto CancelSignal = std::make_shared<Net::cancellation_signal>();
+        if (!Request.State->TryEnterScopedCommand(CancelSignal))
+        {
+            auto Result = Prism::Operations::CommandResult::Blocked(Request.Correlation,
+                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            Prism::Operations::ApplyCommandTarget(Result, Request.Target);
+            return Result;
+        }
         try
         {
             auto Owner = std::make_shared<CmdOwner>(Request, MakeEventIdentity(Request));
+            auto Slot = CancelSignal->slot();
             Net::co_spawn(Request.State->ShutdownCoordinator,
-                RunScopedCommandOperation(Owner, std::move(Request.Operation)),
-                [Owner](std::exception_ptr Exception) noexcept
-                {
-                    if (Exception)
+                RunScopedCommandOperation(Owner, CancelSignal, std::move(Request.Operation)),
+                Net::bind_cancellation_slot(Slot,
+                    [Owner](std::exception_ptr Exception) noexcept
                     {
-                        RecordTerminalPublicationFailure(Owner, FailureFromException(Exception));
-                    }
-                });
+                        if (Exception)
+                        {
+                            RecordTerminalPublicationFailure(Owner, FailureFromException(Exception));
+                        }
+                    }));
         }
         catch (...)
         {
+            Request.State->LeaveScopedCommand(CancelSignal);
             auto Result = Prism::Operations::CommandResult::FromFailure(Request.Correlation,
                 FailureFromException(std::current_exception()));
             Prism::Operations::ApplyCommandTarget(Result, Request.Target);

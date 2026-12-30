@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief 工厂向协议会话移交包服务和观察快照。 */
+/**
+ * @file Binding.hpp
+ * @brief 工厂向协议会话移交包服务和观察快照。
+ */
 #pragma once
 #include <Prism/Contracts/Packet/Service.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

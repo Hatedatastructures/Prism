@@ -1,4 +1,7 @@
-/** @file ConfigMode.cpp @brief 配置识别协调器实现。 */
+/**
+ * @file ConfigMode.cpp
+ * @brief 配置识别协调器实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Prism/Runtime/Recognition/Profile/ConfigMode.hpp>

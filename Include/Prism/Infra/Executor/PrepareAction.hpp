@@ -1,4 +1,7 @@
-/** @file PrepareAction.hpp @brief 预建关闭动作及原 executor 失败交付保留。 */
+/**
+ * @file PrepareAction.hpp
+ * @brief 预建关闭动作及原 executor 失败交付保留。
+ */
 #pragma once
 #include <Prism/Infra/Executor/Reaper.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>

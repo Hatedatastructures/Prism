@@ -1,4 +1,7 @@
-/** @file PostCode.hpp @brief worker 命令交付的唯一公开结果。 */
+/**
+ * @file PostCode.hpp
+ * @brief worker 命令交付的唯一公开结果。
+ */
 #pragma once
 
 #include <cstdint>

@@ -1,4 +1,7 @@
-/** @file QuicState.hpp @brief 实际 QUIC 连接集合、原 executor 回收与 typed 排空失败。 */
+/**
+ * @file QuicState.hpp
+ * @brief 实际 QUIC 连接集合、原 executor 回收与 typed 排空失败。
+ */
 #pragma once
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Executor/Reaper.hpp>

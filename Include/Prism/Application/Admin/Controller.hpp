@@ -74,10 +74,10 @@ namespace Prism::Operations
         explicit Controller(Options OptionsValue);
 
         /**
-         * @brief 销毁管理控制器。
-         * @note 管理线程仍可 join 时销毁会终止进程；成功启动后须完成排空和回收。
+         * @brief 销毁管理控制器并在需要时强制回收管理线程。
+         * @details 未经正常 Drain 时将兜底停机并汇合线程。
          */
-        ~Controller() noexcept = default;
+        ~Controller() noexcept;
 
         /**
          * @brief 禁止复制控制器。
@@ -131,6 +131,13 @@ namespace Prism::Operations
          */
         [[nodiscard]] auto Join() noexcept
             -> std::expected<void, Prism::Fault::Failure>;
+
+        /**
+         * @brief 致命停机或析构兜底路径强制停止管理循环并回收管理线程。
+         * @details 禁止从管理线程自身调用。
+         */
+        auto ForceStopAndJoin() noexcept
+            -> void;
 
         /**
          * @brief 获取管理监听端点。

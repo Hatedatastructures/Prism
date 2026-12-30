@@ -1,4 +1,7 @@
-/** @file IoCallback.cpp @brief 类型擦除完成结果的交付实现。 */
+/**
+ * @file IoCallback.cpp
+ * @brief 类型擦除完成结果的交付实现。
+ */
 #include <Prism/Network/Transport/Io/Callback.hpp>
 
 #include <boost/asio/error.hpp>

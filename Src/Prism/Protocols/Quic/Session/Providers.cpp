@@ -527,6 +527,20 @@ namespace Prism::Quic::Detail
                     State->ReceivedOffset += Count;
                     if (State->ReceivedOffset == Front.size())
                     {
+                        constexpr std::size_t MaxSpareChunks = 2U;
+                        constexpr std::size_t MaxRetainedChunkBytes = 64U * 1024U;
+                        if (State->SpareReceived.size() < MaxSpareChunks && Front.capacity() != 0U &&
+                            Front.capacity() <= MaxRetainedChunkBytes)
+                        {
+                            Front.clear();
+                            try
+                            {
+                                State->SpareReceived.push_back(std::move(Front));
+                            }
+                            catch (...)
+                            {
+                            }
+                        }
                         State->Received.pop_front();
                         State->ReceivedOffset = 0;
                     }
@@ -546,17 +560,20 @@ namespace Prism::Quic::Detail
             }
             if (State->PeerReset)
             {
+                std::vector<std::vector<std::byte>>{}.swap(State->SpareReceived);
                 ErrorCode = State->PeerReadFailure;
                 co_return 0;
             }
             if (State->PeerFin)
             {
+                std::vector<std::vector<std::byte>>{}.swap(State->SpareReceived);
                 ErrorCode = static_cast<std::error_code>(
                     boost::asio::error::make_error_code(boost::asio::error::eof));
                 co_return 0;
             }
             if (State->Closed || !Connection || !NativeReservation || !*NativeReservation)
             {
+                std::vector<std::vector<std::byte>>{}.swap(State->SpareReceived);
                 ErrorCode = ToStdError(Prism::Error::BrokenPipe);
                 co_return 0;
             }
@@ -644,8 +661,10 @@ namespace Prism::Quic::Detail
             ErrorCode = ToStdError(Prism::Error::BrokenPipe);
             co_return 0;
         }
-        std::vector<std::byte> Copy(Buffer.begin(), Buffer.end());
-        co_return co_await Connection->WriteStream(State->Id, std::move(Copy), ErrorCode);
+        auto Prepared = State->AcquireSentData(Buffer);
+        const auto Result = co_await Connection->WriteStreamOnExecutor(State, std::move(Prepared));
+        ErrorCode = Result.Error;
+        co_return Result.Bytes;
     }
 
     auto NativeStream::Close()

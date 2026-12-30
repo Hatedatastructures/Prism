@@ -102,6 +102,15 @@ namespace Prism::Protocols
         return Server_ && Server_->ReceivePacket(Payload, Peer);
     }
 
+    [[nodiscard]] auto QuicLife::ReceivePacketBatch(
+        const std::span<const Prism::Contract::QuicIngressPacketView> Packets)
+        -> std::size_t
+    {
+        if (!Server_ || Packets.empty())
+            return 0U;
+        return Server_->ReceivePacketBatch(Packets);
+    }
+
     [[nodiscard]] auto QuicLife::State() const noexcept
         -> Prism::Contract::QuicConnectionState
     {

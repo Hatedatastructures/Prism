@@ -1,4 +1,7 @@
-/** @file PacketSession.cpp @brief Trojan 包目标转换实现。 */
+/**
+ * @file PacketSession.cpp
+ * @brief Trojan 包目标转换实现。
+ */
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Session/Exchange.hpp>
 

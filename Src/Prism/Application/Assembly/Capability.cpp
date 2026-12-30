@@ -1,4 +1,7 @@
-/** @file Capability.cpp @brief 将应用运行与配置能力声明映射为 typed 集合。 */
+/**
+ * @file Capability.cpp
+ * @brief 将应用运行与配置能力声明映射为 typed 集合。
+ */
 
 #include <Prism/Application/Assembly/Capability.hpp>
 #include <Prism/Application/Composition/Builtin/Protocols.hpp>

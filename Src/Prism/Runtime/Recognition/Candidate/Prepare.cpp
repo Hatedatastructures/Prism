@@ -1,4 +1,7 @@
-/** @file Prepare.cpp @brief 一次性已准备候选提交实现。 */
+/**
+ * @file Prepare.cpp
+ * @brief 一次性已准备候选提交实现。
+ */
 #include <Prism/Runtime/Recognition/Candidate/Handle.hpp>
 #include <Prism/Runtime/Recognition/Candidate/Prepare.hpp>
 #include <Prism/Runtime/Recognition/Controller.hpp>

@@ -1,4 +1,7 @@
-/** @file ProtocolText.hpp @brief 协议模式、标识和服务端名称的文本检查。 */
+/**
+ * @file ProtocolText.hpp
+ * @brief 协议模式、标识和服务端名称的文本检查。
+ */
 #pragma once
 
 #include <cstddef>

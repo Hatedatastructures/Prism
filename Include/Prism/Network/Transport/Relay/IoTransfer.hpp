@@ -1,4 +1,7 @@
-/** @file IoTransfer.hpp @brief 冷移交期间的未消费读取状态及终态交付顺序。 */
+/**
+ * @file IoTransfer.hpp
+ * @brief 冷移交期间的未消费读取状态及终态交付顺序。
+ */
 #pragma once
 
 #include <Prism/Infra/Error.hpp>

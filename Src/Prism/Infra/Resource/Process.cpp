@@ -1,4 +1,7 @@
-/** @file Process.cpp @brief 进程级池、停止门与内存快照实现。 */
+/**
+ * @file Process.cpp
+ * @brief 进程级池、停止门与内存快照实现。
+ */
 #include <Prism/Infra/Resource/Process.hpp>
 
 #include <atomic>

@@ -1,4 +1,7 @@
-/** @file Catalog.cpp @brief typed provider Prepare/Freeze/Bind 事务实现。 */
+/**
+ * @file Catalog.cpp
+ * @brief typed provider Prepare/Freeze/Bind 事务实现。
+ */
 
 #include <Prism/Application/Composition/InstancePrepare.hpp>
 #include <Prism/Application/Composition/Provider/BoundCatalog.hpp>

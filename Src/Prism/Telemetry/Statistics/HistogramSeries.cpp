@@ -1,4 +1,7 @@
-/** @file HistogramSeries.cpp @brief 历史窗口聚合与缺测区间实现。 */
+/**
+ * @file HistogramSeries.cpp
+ * @brief 历史窗口聚合与缺测区间实现。
+ */
 #include <Prism/Telemetry/Statistics/Analysis/HistogramSeries.hpp>
 
 #include <algorithm>

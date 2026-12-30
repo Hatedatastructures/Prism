@@ -1,4 +1,7 @@
-/** @file Account.cpp @brief Prism 账户凭据和协议账户目录冷路径装配。 */
+/**
+ * @file Account.cpp
+ * @brief Prism 账户凭据和协议账户目录冷路径装配。
+ */
 
 #include <Prism/Account/Account.hpp>
 #include <Prism/Application/Assembly/Account.hpp>

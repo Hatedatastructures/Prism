@@ -1,4 +1,7 @@
-/** @file CredentialPin.cpp @brief 固定账户绑定及其所属凭据材料的实现。 */
+/**
+ * @file CredentialPin.cpp
+ * @brief 固定账户绑定及其所属凭据材料的实现。
+ */
 
 #include <Prism/Protocols/Common/Provider/CredentialPin.hpp>
 

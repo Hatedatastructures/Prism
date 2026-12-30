@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -40,6 +41,24 @@ namespace Prism::Contract
         [[nodiscard]] virtual auto SendTo(std::span<const std::byte> Payload,
             const boost::asio::ip::udp::endpoint& Peer)
             -> boost::asio::awaitable<boost::system::error_code> = 0;
+
+        /**
+         * @brief 在调用线程与发送执行域一致且无阻塞时尝试同步批量发送，免去协程帧与结果向量分配。
+         * @param Payloads 借用的包视图及其字节，须保持有效至返回。
+         * @param Peer 借用的目标端点。
+         * @param[out] OutError 同步发送遇到硬错误时写入，成功或未命中时保持空值。
+         * @return 命中同步发送或硬错误时返回本次消耗的包数；跨执行域或内核缓冲满需异步等待时返回 std::nullopt。
+         */
+        [[nodiscard]] virtual auto TrySendBatchSync(
+            std::span<const std::span<const std::byte>> Payloads,
+            const boost::asio::ip::udp::endpoint& Peer, boost::system::error_code& OutError) noexcept
+            -> std::optional<std::size_t>
+        {
+            (void)Payloads;
+            (void)Peer;
+            (void)OutError;
+            return std::nullopt;
+        }
 
         /**
          * @brief 将一组 QUIC 包按序发往同一端点。

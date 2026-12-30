@@ -1,4 +1,7 @@
-/** @file MemStream.hpp @brief 同一strand上的有界内存流，统一IoResult和真实等待操作。 */
+/**
+ * @file MemStream.hpp
+ * @brief 同一strand上的有界内存流，统一IoResult和真实等待操作。
+ */
 #pragma once
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>

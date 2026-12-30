@@ -1,4 +1,7 @@
-/** @file TlsPlane.cpp @brief relay 独占期 TLS 密文 I/O 同步驱动的读写与半关闭实现。 */
+/**
+ * @file TlsPlane.cpp
+ * @brief relay 独占期 TLS 密文 I/O 同步驱动的读写与半关闭实现。
+ */
 #include <Prism/Network/Transport/Detail/Tls/Direct.hpp>
 #include <Prism/Network/Transport/Detail/Tls/Input.hpp>
 #include <Prism/Network/Transport/Detail/TlsPlane.hpp>
@@ -47,8 +50,20 @@ namespace Prism::Transport::Detail
         extern "C" auto DirectBioCtrlBridge(BIO* Bio, const int Cmd, long, void*) noexcept
             -> long
         {
-            auto* Plane = Bio ? static_cast<TlsPlane*>(::BIO_get_data(Bio)) : nullptr;
-            return Plane ? Plane->HandleBioCtrl(Cmd) : ((Cmd == BIO_CTRL_FLUSH || Cmd == BIO_CTRL_SET_CLOSE) ? 1 : 0);
+            TlsPlane* Plane = nullptr;
+            if (Bio != nullptr)
+            {
+                Plane = static_cast<TlsPlane*>(::BIO_get_data(Bio));
+            }
+            if (Plane != nullptr)
+            {
+                return Plane->HandleBioCtrl(Cmd);
+            }
+            if (Cmd == BIO_CTRL_FLUSH || Cmd == BIO_CTRL_SET_CLOSE)
+            {
+                return 1;
+            }
+            return 0;
         }
 
         [[nodiscard]] auto MapSslFailure(const int SslError, const unsigned long SysError,
@@ -59,9 +74,16 @@ namespace Prism::Transport::Detail
                     boost::system::error_code(static_cast<int>(SysError), boost::asio::error::get_ssl_category())));
             if (SslError == SSL_ERROR_SYSCALL)
             {
-                const auto Code = (SysError == 0)
-                    ? boost::system::error_code(boost::asio::ssl::error::unspecified_system_error)
-                    : boost::system::error_code(static_cast<int>(SysError), boost::asio::error::get_ssl_category());
+                boost::system::error_code Code;
+                if (SysError == 0)
+                {
+                    Code = boost::system::error_code(boost::asio::ssl::error::unspecified_system_error);
+                }
+                else
+                {
+                    Code = boost::system::error_code(static_cast<int>(SysError),
+                        boost::asio::error::get_ssl_category());
+                }
                 return Prism::Fault::FromNative(static_cast<std::error_code>(Code));
             }
             return {Fallback};
@@ -244,7 +266,7 @@ namespace Prism::Transport::Detail
         const auto Need = static_cast<std::size_t>(InLen);
         if (!Plane->Aggregate_ && !Plane->EnsureAggregate((std::max)(Need, SmallAggregateSize)))
         {
-            ::BIO_set_retry_write(Bio);
+            Plane->BioAllocFailed_ = true;
             return -1;
         }
         if (Plane->AggregateUsed_ == 0 && Need > Plane->AggregateCapacity_)
@@ -258,7 +280,7 @@ namespace Prism::Transport::Detail
         const auto Count = (std::min)(Need, Available);
         if (Count == 0)
         {
-            ::BIO_set_retry_write(Bio);
+            Plane->BioAllocFailed_ = true;
             return -1;
         }
         std::memcpy(Plane->Aggregate_.get() + Plane->AggregateUsed_, In, Count);
@@ -297,8 +319,10 @@ namespace Prism::Transport::Detail
     {
         if (Buffer.empty())
             return Prism::IoResult{};
+        if (SslReadTerminal_.Failed())
+            return Prism::IoResult{0, SslReadTerminal_};
         if (!DirectView_ || !DirectView_->IsDuplexValid() || !DirectBio_ || FlushActive_ ||
-            AggregateUsed_ > AggregateSent_)
+            WriteInFlight_ || AggregateUsed_ > AggregateSent_)
             return std::nullopt;
         try
         {
@@ -322,6 +346,14 @@ namespace Prism::Transport::Detail
                 }
                 const int SslError = ::SSL_get_error(Ssl, Decrypted);
                 const auto SysError = static_cast<unsigned long>(::ERR_get_error());
+                if (BioAllocFailed_)
+                {
+                    SslReadTerminal_ = {Prism::Fault::Code::ResourceUnavailable};
+                    ReleaseInputStageIfEmpty();
+                    if (Total != 0U)
+                        return Prism::IoResult{Total, {}};
+                    return Prism::IoResult{0, SslReadTerminal_};
+                }
                 if (AggregateUsed_ > AggregateSent_)
                 {
                     Prism::IoResult Flushed;
@@ -348,8 +380,13 @@ namespace Prism::Transport::Detail
                     continue;
                 }
                 if (SslError == SSL_ERROR_ZERO_RETURN)
-                    return (Total != 0U) ? Prism::IoResult{Total, {}}
-                                         : Prism::IoResult{0, {Prism::Fault::Code::Eof}};
+                {
+                    SslReadTerminal_ = {Prism::Fault::Code::Eof};
+                    ReleaseInputStageIfEmpty();
+                    if (Total != 0U)
+                        return Prism::IoResult{Total, {}};
+                    return Prism::IoResult{0, SslReadTerminal_};
+                }
                 if (SslError == SSL_ERROR_WANT_READ)
                 {
                     if (Total != 0U)
@@ -381,9 +418,12 @@ namespace Prism::Transport::Detail
                     }
                     return std::nullopt;
                 }
+                const auto Mapped = MapSslFailure(SslError, SysError, Prism::Fault::Code::IoError);
+                SslReadTerminal_ = Mapped;
+                ReleaseInputStageIfEmpty();
                 if (Total != 0U)
                     return Prism::IoResult{Total, {}};
-                return Prism::IoResult{0, MapSslFailure(SslError, SysError, Prism::Fault::Code::IoError)};
+                return Prism::IoResult{0, Mapped};
             }
         }
         catch (...)
@@ -395,22 +435,9 @@ namespace Prism::Transport::Detail
     auto TlsPlane::ReserveOperation()
         -> ReservationResult
     {
-        std::shared_ptr<void> Token;
-        try
+        if (!DirectView_ || !DirectView_->TryBeginDuplexOperation())
         {
-            Token = DirectView_->AcquireOperationLease();
-        }
-        catch (const std::bad_alloc&)
-        {
-            return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
-        }
-        catch (...)
-        {
-            return std::unexpected(Fault::Failure{Fault::Code::IoError});
-        }
-        if (!Token)
-        {
-            if (Leaf_->IsOpen())
+            if (Leaf_ && Leaf_->IsOpen())
             {
                 return std::unexpected(Fault::Failure{Fault::Code::Blocked});
             }
@@ -418,9 +445,11 @@ namespace Prism::Transport::Detail
         }
         auto Reservation = Activity_->TryAcquire(Owner_);
         if (!Reservation)
+        {
+            DirectView_->EndDuplexOperation();
             return std::unexpected(Reservation.error());
-        Reservation->AttachChildPin(std::move(Token));
-        return std::move(*Reservation);
+        }
+        return OperationLease{Leaf_, DirectView_, std::move(*Reservation)};
     }
 
     auto TlsPlane::CanRetryReservation(const Fault::Failure Failure) const noexcept
@@ -448,9 +477,36 @@ namespace Prism::Transport::Detail
             Result.error() = Retry.error();
     }
 
-    auto TlsPlane::ReadDirectLoop(std::span<std::byte> Buffer, const Net::cancellation_state Cancellation)
+    auto TlsPlane::AcquireWriteTurn(const Net::cancellation_state Cancellation)
+        -> boost::asio::awaitable<Prism::Fault::Failure>
+    {
+        while (WriteInFlight_)
+        {
+            if (!!Cancellation.cancelled() || !DirectView_ || !DirectView_->IsDuplexValid())
+            {
+                co_return Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+            }
+            if (!WriteWaiters_)
+            {
+                WriteWaiters_.emplace(Executor_, 1U);
+            }
+            boost::system::error_code WaitError;
+            co_await WriteWaiters_->async_receive(Net::redirect_error(Net::use_awaitable, WaitError));
+        }
+        if (!!Cancellation.cancelled() || !DirectView_ || !DirectView_->IsDuplexValid())
+        {
+            co_return Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+        }
+        WriteInFlight_ = true;
+        co_return Prism::Fault::Failure{};
+    }
+
+    auto TlsPlane::ReadDirectLoop(std::span<std::byte> Buffer, const Net::cancellation_state Cancellation,
+        bool SkipInitialFill)
         -> boost::asio::awaitable<Prism::IoResult>
     {
+        if (SslReadTerminal_.Failed())
+            co_return Prism::IoResult{0, SslReadTerminal_};
         auto* Ssl = Engine_.native_handle();
         std::size_t Total = 0;
         while (true)
@@ -472,6 +528,14 @@ namespace Prism::Transport::Detail
             }
             const int SslError = ::SSL_get_error(Ssl, Decrypted);
             const auto SysError = static_cast<unsigned long>(::ERR_get_error());
+            if (BioAllocFailed_)
+            {
+                SslReadTerminal_ = {Prism::Fault::Code::ResourceUnavailable};
+                ReleaseInputStageIfEmpty();
+                if (Total != 0)
+                    co_return Prism::IoResult{Total, {}};
+                co_return Prism::IoResult{0, SslReadTerminal_};
+            }
             if (AggregateUsed_ > AggregateSent_ && !FlushActive_)
             {
                 Prism::IoResult Flushed;
@@ -488,7 +552,13 @@ namespace Prism::Transport::Detail
                 continue;
             }
             if (SslError == SSL_ERROR_ZERO_RETURN)
-                co_return (Total != 0) ? Prism::IoResult{Total, {}} : Prism::IoResult{0, {Prism::Fault::Code::Eof}};
+            {
+                SslReadTerminal_ = {Prism::Fault::Code::Eof};
+                ReleaseInputStageIfEmpty();
+                if (Total != 0)
+                    co_return Prism::IoResult{Total, {}};
+                co_return Prism::IoResult{0, SslReadTerminal_};
+            }
             if (SslError == SSL_ERROR_WANT_READ)
             {
                 if (Total != 0)
@@ -507,7 +577,15 @@ namespace Prism::Transport::Detail
                     co_return Prism::IoResult{0, ReadTerminal_};
                 if (!!Cancellation.cancelled())
                     co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
-                auto Filled = FillInput();
+                Prism::IoResult Filled;
+                if (SkipInitialFill)
+                {
+                    SkipInitialFill = false;
+                }
+                else
+                {
+                    Filled = FillInput();
+                }
                 if (Filled.Bytes == 0 && !Filled.Failure.Failed())
                     Filled = co_await WaitAndFillInput();
                 if (Filled.Failure.Code == Prism::Fault::Code::Canceled)
@@ -516,9 +594,12 @@ namespace Prism::Transport::Detail
                     ReadTerminal_ = Filled.Failure;
                 continue;
             }
+            const auto Mapped = MapSslFailure(SslError, SysError, Prism::Fault::Code::IoError);
+            SslReadTerminal_ = Mapped;
+            ReleaseInputStageIfEmpty();
             if (Total != 0)
                 co_return Prism::IoResult{Total, {}};
-            co_return Prism::IoResult{0, MapSslFailure(SslError, SysError, Prism::Fault::Code::IoError)};
+            co_return Prism::IoResult{0, Mapped};
         }
     }
 
@@ -540,9 +621,27 @@ namespace Prism::Transport::Detail
         try
         {
             if (!DirectView_ || !DirectView_->IsDuplexValid() || !DirectBio_)
+            {
                 Result = Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+            }
+            else if (const bool CanSync = !FlushActive_ && !WriteInFlight_ && AggregateUsed_ == AggregateSent_;
+                CanSync)
+            {
+                if (const auto Sync = TryReadSomeSync(Buffer))
+                {
+                    Result = *Sync;
+                }
+                else
+                {
+                    const bool SkipFill = InputOffset_ == InputEnd_ && !ReadTerminal_.Failed() &&
+                        AggregateUsed_ == AggregateSent_;
+                    Result = co_await ReadDirectLoop(Buffer, Cancellation, SkipFill);
+                }
+            }
             else
-                Result = co_await ReadDirectLoop(Buffer, Cancellation);
+            {
+                Result = co_await ReadDirectLoop(Buffer, Cancellation, false);
+            }
         }
         catch (const boost::system::system_error& Error)
         {
@@ -554,6 +653,81 @@ namespace Prism::Transport::Detail
         }
         Reservation->Returned();
         co_return Result;
+    }
+
+    auto TlsPlane::TryWriteDirectSync(std::span<const std::byte> Buffer, std::size_t& Accepted,
+        Prism::IoResult& Result) noexcept
+        -> bool
+    {
+        auto* Ssl = Engine_.native_handle();
+        while (Accepted < Buffer.size())
+        {
+            if (!DirectView_ || !DirectView_->IsDuplexValid())
+            {
+                Result = Prism::IoResult{Accepted, {Prism::Fault::Code::Canceled}};
+                return true;
+            }
+            const auto Chunk = (std::min)(RecordLimit, Buffer.size() - Accepted);
+            ::ERR_clear_error();
+            const int Encrypted = ::SSL_write(Ssl, Buffer.data() + Accepted, static_cast<int>(Chunk));
+            if (Encrypted > 0)
+            {
+                Accepted += static_cast<std::size_t>(Encrypted);
+                TotalTransferred_ += static_cast<std::size_t>(Encrypted);
+                if (!BulkBuffersTuned_ && TotalTransferred_ >= 65536U)
+                    TuneBulkBuffers();
+                if (Accepted < Buffer.size() &&
+                    (AggregateUsed_ >= 112U * 1024U ||
+                        AggregateCapacity_ - AggregateUsed_ < RecordLimit + RecordOverheadAllowance))
+                {
+                    Prism::IoResult Flushed;
+                    if (!TryFlushAggregateSync(Leaf_->NativeSocket(), Flushed))
+                        return false;
+                    if (Flushed.Failure.Failed())
+                    {
+                        Failed_ = true;
+                        Result = Prism::IoResult{Accepted, Flushed.Failure};
+                        return true;
+                    }
+                }
+                continue;
+            }
+            const int SslError = ::SSL_get_error(Ssl, Encrypted);
+            const auto SysError = static_cast<unsigned long>(::ERR_get_error());
+            if (BioAllocFailed_)
+            {
+                Failed_ = true;
+                Result = Prism::IoResult{Accepted, {Prism::Fault::Code::ResourceUnavailable}};
+                return true;
+            }
+            if (SslError == SSL_ERROR_WANT_WRITE)
+            {
+                Prism::IoResult Flushed;
+                if (!TryFlushAggregateSync(Leaf_->NativeSocket(), Flushed))
+                    return false;
+                if (Flushed.Failure.Failed())
+                {
+                    Failed_ = true;
+                    Result = Prism::IoResult{Accepted, Flushed.Failure};
+                    return true;
+                }
+                continue;
+            }
+            Failed_ = true;
+            Result = Prism::IoResult{Accepted, MapSslFailure(SslError, SysError, Prism::Fault::Code::Blocked)};
+            return true;
+        }
+        Prism::IoResult Flushed;
+        if (!TryFlushAggregateSync(Leaf_->NativeSocket(), Flushed))
+            return false;
+        if (Flushed.Failure.Failed())
+        {
+            Failed_ = true;
+            Result = Prism::IoResult{Accepted, Flushed.Failure};
+            return true;
+        }
+        Result = Prism::IoResult{Accepted, {}};
+        return true;
     }
 
     auto TlsPlane::WriteDirectLoop(std::span<const std::byte> Buffer, const Net::cancellation_state Cancellation)
@@ -591,6 +765,11 @@ namespace Prism::Transport::Detail
             }
             const int SslError = ::SSL_get_error(Ssl, Encrypted);
             const auto SysError = static_cast<unsigned long>(::ERR_get_error());
+            if (BioAllocFailed_)
+            {
+                Failed_ = true;
+                co_return Prism::IoResult{Accepted, {Prism::Fault::Code::ResourceUnavailable}};
+            }
             if (SslError == SSL_ERROR_WANT_WRITE)
             {
                 Prism::IoResult Flushed;
@@ -635,16 +814,79 @@ namespace Prism::Transport::Detail
         ++OutputUsers_;
         try
         {
-            const std::size_t Required =
-                (Buffer.size() < RecordLimit) ? (Buffer.size() + RecordOverheadAllowance) : AggregateSize;
-            if (WriteShutdown_ || Failed_)
-                Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
-            else if (!DirectView_ || !DirectView_->IsDuplexValid() || !DirectBio_)
-                Result = Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
-            else if (!EnsureAggregate(Required))
-                Result = Prism::IoResult{0, {Prism::Fault::Code::ResourceUnavailable}};
+            Prism::Fault::Failure TurnFailure;
+            if (WriteInFlight_)
+            {
+                TurnFailure = co_await AcquireWriteTurn(Cancellation);
+            }
+            else if (!DirectView_ || !DirectView_->IsDuplexValid())
+            {
+                TurnFailure = {Prism::Fault::Code::Canceled};
+            }
             else
-                Result = co_await WriteDirectLoop(Buffer, Cancellation);
+            {
+                WriteInFlight_ = true;
+            }
+            if (TurnFailure.Failed())
+            {
+                Result = Prism::IoResult{0, TurnFailure};
+            }
+            else
+            {
+                struct WriteTurnRelease final
+                {
+                    bool& Active;
+                    std::optional<Net::experimental::channel<void(boost::system::error_code)>>& Waiters;
+
+                    ~WriteTurnRelease() noexcept
+                    {
+                        Active = false;
+                        if (Waiters)
+                        {
+                            (void)Waiters->try_send(boost::system::error_code{});
+                        }
+                    }
+                } WriteGuard{WriteInFlight_, WriteWaiters_};
+
+                const auto Records = (Buffer.size() + RecordLimit - 1U) / RecordLimit;
+                const auto Required =
+                    (std::min)(AggregateSize, Buffer.size() + Records * RecordOverheadAllowance);
+                if (WriteShutdown_ || Failed_)
+                {
+                    Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+                }
+                else if (!DirectView_ || !DirectView_->IsDuplexValid() || !DirectBio_)
+                {
+                    Result = Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+                }
+                else if (!EnsureAggregate(Required))
+                {
+                    Result = Prism::IoResult{0, {Prism::Fault::Code::ResourceUnavailable}};
+                }
+                else
+                {
+                    std::size_t Accepted = 0U;
+                    if (!TryWriteDirectSync(Buffer, Accepted, Result))
+                    {
+                        const auto Flushed = co_await FlushAggregateWith(Leaf_->NativeSocket());
+                        if (Flushed.Failure.Failed())
+                        {
+                            Failed_ = true;
+                            Result = Prism::IoResult{Accepted, Flushed.Failure};
+                        }
+                        else if (Accepted < Buffer.size())
+                        {
+                            const auto Rest =
+                                co_await WriteDirectLoop(Buffer.subspan(Accepted), Cancellation);
+                            Result = Prism::IoResult{Accepted + Rest.Bytes, Rest.Failure};
+                        }
+                        else
+                        {
+                            Result = Prism::IoResult{Accepted, {}};
+                        }
+                    }
+                }
+            }
         }
         catch (const boost::system::system_error& Error)
         {
@@ -677,7 +919,30 @@ namespace Prism::Transport::Detail
         ++OutputUsers_;
         try
         {
-            Result = co_await ShutdownCore();
+            const auto TurnFailure = co_await AcquireWriteTurn(Cancellation);
+            if (TurnFailure.Failed())
+            {
+                Result = std::unexpected(TurnFailure);
+            }
+            else
+            {
+                struct WriteTurnRelease final
+                {
+                    bool& Active;
+                    std::optional<Net::experimental::channel<void(boost::system::error_code)>>& Waiters;
+
+                    ~WriteTurnRelease() noexcept
+                    {
+                        Active = false;
+                        if (Waiters)
+                        {
+                            (void)Waiters->try_send(boost::system::error_code{});
+                        }
+                    }
+                } WriteGuard{WriteInFlight_, WriteWaiters_};
+
+                Result = co_await ShutdownCore();
+            }
         }
         catch (const boost::system::system_error& Error)
         {
@@ -690,6 +955,31 @@ namespace Prism::Transport::Detail
         --OutputUsers_;
         Reservation->Returned();
         co_return Result;
+    }
+
+    auto TlsPlane::ReleaseAggregateIfIdle() noexcept
+        -> void
+    {
+        if (!FlushActive_ && AggregateUsed_ == AggregateSent_)
+        {
+            Aggregate_.reset();
+            AggregateCapacity_ = 0;
+            AggregateUsed_ = 0;
+            AggregateSent_ = 0;
+        }
+    }
+
+    auto TlsPlane::ReleaseInputStageIfEmpty() noexcept
+        -> void
+    {
+        if (InputOffset_ == InputEnd_)
+        {
+            std::vector<std::byte>{}.swap(InputStage_);
+            InputOffset_ = 0;
+            InputEnd_ = 0;
+            PendingInput_ = false;
+            UseInputTail_ = false;
+        }
     }
 
     auto TlsPlane::EnsureAggregate(const std::size_t Required) noexcept
@@ -895,6 +1185,8 @@ namespace Prism::Transport::Detail
             NativeError = ::ERR_get_error();
         }
         const auto State = ::SSL_get_shutdown(Ssl);
+        if (BioAllocFailed_)
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         if (Reason != SSL_ERROR_NONE && Reason != SSL_ERROR_WANT_READ && Reason != SSL_ERROR_WANT_WRITE)
         {
             if (NativeError == 0)
@@ -941,6 +1233,7 @@ namespace Prism::Transport::Detail
             if (ShutdownGenerated_)
             {
                 WriteShutdown_ = true;
+                ReleaseAggregateIfIdle();
                 co_return ControlResult{};
             }
             if (Drained.Bytes == 0 && Flushed.Bytes == 0)

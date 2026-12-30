@@ -446,7 +446,7 @@ TCP Accept
 | `401` | `unauthorized` | 认证层 | 密码错误、缺失 Bearer 头、令牌格式非 64 位小写 hex、令牌不存在/已过期/已注销或源 IP 不匹配 | 重新调用 `POST /Operations/Auth/Login` |
 | `403` | `forbidden` | 安全层 | `Host` 头与实际监听回环 IP 字面量不匹配，或 `Origin` 头与 `http://<Host>` 不匹配，或无法取得客户端源地址 | 勿用域名别名，确保 `Host` 为实际监听回环 IP:端口 |
 | `404` | `route_not_found` | 路由层 | 未匹配任何已注册的 `/Operations/*` 路径 | 核对路径大小写（区分大小写）与段数 |
-| `405` | `method_not_allowed` | 路由层 | 路径存在但 HTTP 方法不受支持 | 检查应使用 `GET` 还是 `POST` |
+| `405` | `method_not_allowed` | 路由层（内部保底） | 路径存在但 HTTP 方法不受支持（注：HTTP 解析层已在前置阶段对非 `GET`/`POST` 直接返回 `400 bad_request`） | 仅使用接口声明的 `GET` 或 `POST` 方法 |
 | `409` | `incarnation_mismatch` | 防重放层 | 运维变更 `POST` 缺失或携带旧进程代次的 `X-Prism-Incarnation` | 重新登录或调用 `GET /Operations/Metadata` 刷新代次并重新确认状态后再操作 |
 | `413` | `request_too_large` | 解析层 | 请求行 > 2 KiB、请求头 > 16 KiB、请求体超过路由上限（Login 2 KiB / UsageAdjustments 8 KiB / Reload 72 KiB）或总长 > 88 KiB | 精简请求内容，确认配置 JSON 不超过 64 KiB |
 | `429` | `rate_limited` | 防爆破层 | 命中单 IP 渐进退避、单 IP 指数封禁或全局防爆破锁（附 `retry_after` 与 `Retry-After` 头） | 等待至少 `retry_after` 秒后再试 |
@@ -1189,7 +1189,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Generations?id=1" -Head
 }
 ```
 
-**常见错误响应**：`400 bad_generation_id`、`401 unauthorized`、`403 forbidden`、`404 not_found`（指定代次不存在）。
+**常见错误响应**：`400 bad_generation_id`、`401 unauthorized`、`403 forbidden`、`503 unavailable`（查询非当前活跃代次或进程不匹配时返回 `503`，旧代次不支持查询）。
 
 ---
 
@@ -1224,7 +1224,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Processes/1/Generations
   -Headers @{ Authorization = "Bearer $Token" }
 ```
 
-**常见错误响应**：`400 bad_generation_scope`、`401 unauthorized`、`403 forbidden`、`404 not_found`。
+**常见错误响应**：`400 bad_generation_scope`、`401 unauthorized`、`403 forbidden`、`503 unavailable`（进程 ID 或代次 ID 与当前活跃代次不匹配时返回 `503`）。
 
 ---
 
@@ -1512,7 +1512,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Workers?id=1" -Headers 
 }
 ```
 
-**常见错误响应**：`400 bad_page`、`400 bad_id`、`401 unauthorized`、`403 forbidden`、`404 not_found`。
+**常见错误响应**：`400 bad_page`、`400 bad_id`、`401 unauthorized`、`403 forbidden`（按 `?id=` 查询不存在的 Worker 时返回 `200 OK` 及空 `items: []`）。
 
 ---
 
@@ -1548,7 +1548,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Workers?id=1" -Headers 
 | `account_key` | `string` | **无持久键时省略** | 账户持久标识（用于 `AccountUsage` 与 `UsageAdjustments`） |
 | `active_streams` | `string (uint64) \| null` | 可空 | 当前活跃多路复用子流数；不可用时为 `null` |
 | `upload_bytes_per_second` / `download_bytes_per_second` | `string (uint64) \| null` | 可空 | 最近采样周期的上/下行速率（B/s）；无样本为 `null` |
-| `effective_policy` | `object` | **无策略快照时省略** | 合并后的生效策略：`max_connections`、`max_streams`、`upload_bytes_per_second`、`download_bytes_per_second`、`limit_bytes`、`admissions_per_second`（均 `string (uint64) \| null`，`null` 表示不限）、`cycle`（`string`）、`utc_offset_minutes`（`string (int64)`） |
+| `effective_policy` | `object` | **无策略快照时省略** | 合并后的生效策略：`max_connections`、`max_streams`、`upload_bytes_per_second`、`download_bytes_per_second`、`limit_bytes`、`admissions_per_second`（均 `string (uint64) \| null`，`null` 表示不限）、`cycle`（`"day"` \| `"week"` \| `"month"` \| `"none"`）、`utc_offset_minutes`（`string (int64)`） |
 | `policy_sources` | `object` | **无策略快照时省略** | 与 `effective_policy` 同名的 8 个键，每个值为 `"account"` \| `"group"` \| `"system"`，说明该项策略的继承来源 |
 
 #### 调用与响应示例
@@ -1589,7 +1589,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Accounts?cursor=0&limit
           "download_bytes_per_second": "10485760",
           "limit_bytes": "107374182400",
           "admissions_per_second": "20",
-          "cycle": "monthly",
+          "cycle": "month",
           "utc_offset_minutes": "480"
         },
         "policy_sources": {
@@ -1612,7 +1612,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Accounts?cursor=0&limit
 }
 ```
 
-**常见错误响应**：`400 bad_page`、`400 bad_id`、`401 unauthorized`、`403 forbidden`、`404 not_found`。
+**常见错误响应**：`400 bad_page`、`400 bad_id`、`401 unauthorized`、`403 forbidden`、`503 unavailable`（按 `?id=` 查询不存在的账户时返回 `200 OK` 及空 `items: []`）。
 
 ---
 
@@ -1643,7 +1643,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Accounts?cursor=0&limit
 | `transport` | `string` | 必含 | 传输类型（如 `"tcp"`） |
 | `identity` | `string` | 必含 | 账户身份标识文本 |
 | `source_address` | `string` | 必含 | 客户端源 IP 与端口 |
-| `protocol` | `string` | 必含 | 已识别的代理协议名称（如 `"socks5"`、`"vless"`） |
+| `protocol` | `string` | 必含 | 已识别的代理协议类型枚举十进制编号字符串（对应 `ProtocolType` 数值，如 `"2"`） |
 | `target` | `string` | 必含 | 代理目标地址与端口（如 `"example.com:443"`） |
 | `active` | `boolean` | 必含 | 会话是否活跃 |
 | `draining` | `boolean` | 必含 | 是否正处于停机/排空状态 |
@@ -1679,7 +1679,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Sessions?cursor=0&limit
         "transport": "tcp",
         "identity": "local",
         "source_address": "127.0.0.1:54321",
-        "protocol": "socks5",
+        "protocol": "2",
         "target": "example.com:443",
         "active": true,
         "draining": false,
@@ -1695,7 +1695,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Sessions?cursor=0&limit
 }
 ```
 
-**常见错误响应**：`400 bad_page`、`400 bad_id`、`401 unauthorized`、`403 forbidden`、`404 not_found`。
+**常见错误响应**：`400 bad_page`、`400 bad_id`、`401 unauthorized`、`403 forbidden`（按 `?id=` 查询不存在的会话时返回 `200 OK` 及空 `items: []`）。
 
 ---
 
@@ -2317,7 +2317,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/Events?cursor=0&limit=2
 | 参数名 | 类型 | 必填 | 默认值 / 约束 | 说明 |
 | --- | --- | :---: | --- | --- |
 | `scope` | `string` | **是** | `process` \| `worker` \| `account` \| `group` \| `ingress` \| `protocol_type` \| `protocol_instance` | 资源维度 |
-| `key` | `string` | **是** | URL 解码后 `1..256` 字节，禁止控制字符 | 持久资源键（`scope=process` 时传 `process`；`scope=account` 传 `account_key`；其余传对应资源 ID） |
+| `key` | `string` | **是** | URL 解码后 `1..256` 字节，禁止控制字符 | 持久资源键（`scope=process` 时传 `process`；`scope=account` 传 `account_key`；`scope=protocol_type` 传正整数 `ProtocolType` 枚举值字符串；其余传对应资源 ID） |
 | `from` | `string (UTC)` | **是** | 严格 24 位 `YYYY-MM-DDTHH:MM:SS.sssZ`（URL 编码），`>= 1970-01-01` | 窗口起点（含） |
 | `to` | `string (UTC)` | **是** | 严格 24 位 UTC，`to > from` 且 `to - from <= 30 天` | 窗口终点（不含） |
 | `metric` | `string` | 否 | 默认 `traffic`；可选 `traffic` \| `recognition_admission` \| `dns_resolution` \| `tcp_connect` | 指标类型 |
@@ -2481,7 +2481,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/HistoryBatch?scope=acco
 | `cycle_start` | `string (UTC)` | 否 | 当前计费周期起始时间（调用 `UsageAdjustments` 时需换算为 Unix 毫秒字符串） |
 | `cycle_end` | `string (UTC) \| null` | 是 | 当前计费周期结束时间；无周期上限时为 `null` |
 | `revision` | `string (uint64)` | 否 | 账本乐观锁修订号（提交 `POST /Operations/UsageAdjustments` 时必填） |
-| `limit_bytes` | `string (uint64) \| null` | 是 | 本周期基础额度上限（字节）；不限额账户为 `null` |
+| `limit_bytes` | `string (uint64) \| null` | 是 | 本周期生效总上限（**已包含**基础额度 + `additional_bytes` 人工追加额度，字节）；不限额账户为 `null`，客户端切勿再次累加 `additional_bytes` |
 | `additional_bytes` | `string (uint64)` | 否 | 本周期人工追加的额外额度（字节） |
 | `settled_bytes` | `string (uint64)` | 否 | 本周期已结算用量（字节） |
 | `reserved_bytes` | `string (uint64)` | 否 | 当前在途连接已块预约但尚未结算的字节数 |
@@ -2553,7 +2553,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/AccountUsage?account_ke
 | --- | --- | :---: | --- | --- |
 | `mode` | `string` | **是** | `validate_only` \| `apply` \| `apply_and_persist` | `validate_only` 仅校验与重启策略检查；`apply` 切换内存运行代次；`apply_and_persist` 生效并持久化到磁盘配置 |
 | `base_generation` | `string (uint64)` | **是** | 正整数十进制字符串（如 `"1"`） | 乐观并发锁，必须匹配当前活跃代次，否则返回 `409 conflict` |
-| `configuration` | `object` | **是** | 完整 `PrismConfig` JSON 对象（嵌套深度上限 64） | 若省略已有账户内联 `Credential`、QUIC `Uuid` 或 `Operations.Auth.PasswordHash`（且 `PasswordSecretRef` 为空），服务端自动继承当前配置中已有的秘密来源 |
+| `configuration` | `object` | **是** | 完整 `PrismConfig` JSON 对象（嵌套深度上限 64） | **严禁提交任何内联 `Secrets` map 或明文凭据字段**（会被 `ParseForOperationsReload` 直接拒绝）；省略已有账户 `Credential`、QUIC `Uuid` 或 `Operations.Auth.PasswordHash` 时，服务端自动继承当前运行代次的秘密来源；`apply_and_persist` 写盘时也会原子保留磁盘原文件中的 `Secrets` 对象 |
 
 #### 不可热重载字段（触发 `409 restart_required`）
 
@@ -2562,7 +2562,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:9090/Operations/AccountUsage?account_ke
 - `Runtime.*`：`WorkerCount`、`MaxConnections`、`MaxConnectionsPerIp`、`MaxAdmissionsPerIpPerSecond`、`IngressBurstPerIp`、`AuthFailureThreshold`、`AuthBanSeconds`、`BytePool.{InitialBytes,GrowthBytes,LimitBytes}`
 - `Listeners.{Tcp,Udp,Quic}`（增删、地址、端口、超时或识别模式变更）
 - `Operations.*` 及全部 `Operations.Auth.*`（9 个认证与防爆破字段）
-- `Storage.{Directory,HistoryMaxBytes}`、`Statistics.Enabled`、`Protocols.Quic.Engine`
+- `Logging.{Directory,FileName}`、`Storage.{Directory,HistoryMaxBytes}`、`Statistics.Enabled`、`Protocols.Quic.Engine`
 
 #### 请求与响应示例
 
@@ -2590,12 +2590,12 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/Reload" `
   -Body $ReloadBody
 ```
 
-**成功响应 `200 OK`（`validate_only` 通过或 `apply` 完成）**：
+**异步受理响应 `202 Accepted`（`validate_only` / `apply` / `apply_and_persist` 均异步提交并返回 `operation` ID，须轮询 `GET /Operations/Operations/{operation}` 获取最终结果）**：
 
 ```json
 {
   "correlation": "101",
-  "status": "completed",
+  "status": "accepted",
   "operation": "6",
   "generation": "2",
   "worker": "0",
@@ -2615,23 +2615,26 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/Reload" `
 ```json
 {
   "correlation": "101",
-  "status": "rejected",
+  "status": "invalid",
   "operation": "0",
-  "generation": "1",
+  "generation": "0",
   "worker": "0",
   "account": "0",
   "session": "0",
   "stream": "0",
   "task": "0",
-  "message": "configuration validation failed",
+  "message": "configuration_invalid",
   "configuration_issues": [
     {
-      "code": "InvalidValue",
+      "code": "invalid_value",
       "path": "Operations.Auth.SessionIdleSeconds",
-      "message": "SessionIdleSeconds must be between 60 and 86400"
+      "message": "配置字段未通过当前服务端校验"
     }
   ],
-  "restart_required_fields": []
+  "restart_required_fields": [],
+  "failure": {
+    "code": "ConfigErr"
+  }
 }
 ```
 
@@ -2648,13 +2651,13 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/Reload" `
   "session": "0",
   "stream": "0",
   "task": "0",
-  "message": "restart required for changed fields",
+  "message": "",
   "configuration_issues": [],
   "restart_required_fields": ["Operations.Auth.MaxAuthFailures"]
 }
 ```
 
-**常见错误响应**：`400 bad_command`、`400 rejected`、`401 unauthorized`、`403 forbidden`、`409 incarnation_mismatch`、`409 conflict`、`409 restart_required`、`413 request_too_large`、`503 unavailable`。
+**常见错误响应**：`400 bad_command`、`400 invalid`、`401 unauthorized`、`403 forbidden`、`409 incarnation_mismatch`、`409 conflict`、`409 restart_required`、`413 request_too_large`、`503 unavailable`。
 
 ---
 
@@ -2672,7 +2675,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/Reload" `
 | 参数名 | 类型 | 必填 | 默认值 / 约束 | 说明 |
 | --- | --- | :---: | --- | --- |
 | `worker` | `uint64` | 否 | `0` | `0` 表示排空整个进程并优雅停机；正整数表示仅排空该 Worker |
-| `force` | `boolean` | 否 | `false`（接受 `true`/`1`/`false`/`0`） | 是否强制加速取消活动任务 |
+| `force` | `boolean` | 否 | `false`（接受 `true`/`1`/`false`/`0`） | 当前实现**不支持强制排空**：传 `true`/`1` 会直接返回 `400 rejected`（`force_drain_unsupported` / `force_worker_drain_unsupported`），请固定保持 `false` 或省略 |
 | `correlation` | `uint64` | 否 | 自动分配 | 请求关联 ID（也可使用 `X-Correlation-Id` 头） |
 
 > **禁止参数**：不可传递已废弃的 `stop_accepting` 参数，否则返回 `400 bad_command`。
@@ -2724,6 +2727,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/Drain?work
 | 属性 | 取值 |
 | --- | --- |
 | **认证 / 防重放 / 幂等 / 能力** | Bearer 令牌 + `X-Prism-Incarnation` + **`Idempotency-Key`** / `accounts.usage.adjust` |
+| **路径与查询参数** | **严格精确匹配 `/Operations/UsageAdjustments`**，禁止携带任何 query 参数（含 `?correlation=`；携带任意 query 会返回 `404 route_not_found`，关联 ID 请用 `X-Correlation-Id` 请求头） |
 | **请求头与正文上限** | `Content-Type: application/json`；HTTP 上限 `8 KiB`，业务解析器上限 `4,096 B` |
 
 #### 专用必填请求头
@@ -2784,20 +2788,20 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/UsageAdjus
   -Body $AdjBody
 ```
 
-**成功响应 `200 OK`**：
+**同步成功响应 `200 OK`（同步账本写入完成，不创建异步操作，`operation` 固定为 `"0"`）**：
 
 ```json
 {
   "correlation": "23",
   "status": "completed",
-  "operation": "8",
+  "operation": "0",
   "generation": "1",
   "worker": "0",
   "account": "1",
   "session": "0",
   "stream": "0",
   "task": "0",
-  "message": "",
+  "message": "usage_adjusted",
   "configuration_issues": [],
   "restart_required_fields": [],
   "process": "1"
@@ -2838,10 +2842,12 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/Accounts/1
   -Headers @{ Authorization = "Bearer $Token"; 'X-Prism-Incarnation' = $Incarnation }
 ```
 
+**异步受理响应 `202 Accepted`（须通过 `GET /Operations/Operations/9` 轮询执行与排空结果）**：
+
 ```json
 {
   "correlation": "24",
-  "status": "completed",
+  "status": "accepted",
   "operation": "9",
   "generation": "1",
   "worker": "0",
@@ -3141,9 +3147,9 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9090/Operations/Processes/
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `code` | `string` | 配置校验错误码（如 `"MissingField"`、`"InvalidValue"`、`"UnresolvedSecret"`） |
+| `code` | `string` | `snake_case` 配置校验错误码（如 `"missing_field"`、`"invalid_value"`、`"unresolved_secret"`） |
 | `path` | `string` | 出错的配置 JSON 路径（如 `"Operations.Auth.PasswordHash"`） |
-| `message` | `string` | 英文错误详情说明 |
+| `message` | `string` | 脱敏后的固定中文说明（如 `"配置字段未通过当前服务端校验"`），不回显原始配置值 |
 
 ### 11.13 `PageEnvelope`
 

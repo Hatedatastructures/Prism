@@ -7,10 +7,6 @@
 #include <Prism/Protocols/Proxy/Hysteria2/Hysteria2.hpp>
 #include <Prism/Protocols/Quic/StreamLink.hpp>
 
-#if defined(__linux__)
-#include <time.h>
-#endif
-
 #include <Prism/Protocols/Quic/EngBatch/DgSendAcc.hpp>
 #include <Prism/Protocols/Quic/EngLoop/LoopHelp.hpp>
 
@@ -20,11 +16,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <deque>
 #include <exception>
 #include <memory>
-#include <ranges>
 #include <span>
 #include <string>
 #include <system_error>
@@ -32,12 +26,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <Windows.h>
-#endif
 #include "QuicQuicResult.hpp"
 
 namespace
@@ -173,12 +161,15 @@ namespace
         const std::shared_ptr<ExternalIngressPumpState>& State)
         -> Net::awaitable<void>
     {
-        std::array<std::byte, 65536> Buffer{};
+        ConfigureExternalSocket(*Peers.ServerSocket);
+        constexpr std::size_t MaxBatch = 64U;
+        std::vector<std::array<std::byte, 2048U>> Slots(MaxBatch);
+        std::array<Prism::Contract::QuicIngressPacketView, MaxBatch> Views{};
         while (!State->Stop.load(std::memory_order_acquire))
         {
             boost::asio::ip::udp::endpoint From;
             boost::system::error_code Error;
-            const auto Length = co_await Peers.ServerSocket->async_receive_from(Net::buffer(Buffer), From,
+            const auto Length = co_await Peers.ServerSocket->async_receive_from(Net::buffer(Slots[0]), From,
                 Net::redirect_error(Net::use_awaitable, Error));
             if (State->Stop.load(std::memory_order_acquire))
                 co_return;
@@ -187,39 +178,29 @@ namespace
                 State->Failed.store(true, std::memory_order_release);
                 co_return;
             }
-            State->Packets.fetch_add(1U, std::memory_order_relaxed);
-            if (!Peers.Server->ReceivePacket(std::span<const std::byte>(Buffer.data(), Length), From))
+            std::size_t Count = 0U;
+            Views[Count++] = Prism::Contract::QuicIngressPacketView{
+                std::span<const std::byte>(Slots[0].data(), Length), From};
+            while (Count < MaxBatch && !State->Stop.load(std::memory_order_acquire))
             {
-                State->Rejected.fetch_add(1U, std::memory_order_relaxed);
+                boost::asio::ip::udp::endpoint ExtraFrom;
+                boost::system::error_code ExtraError;
+                const auto ExtraLen = Peers.ServerSocket->receive_from(Net::buffer(Slots[Count]), ExtraFrom, 0,
+                    ExtraError);
+                if (ExtraError)
+                    break;
+                Views[Count] = Prism::Contract::QuicIngressPacketView{
+                    std::span<const std::byte>(Slots[Count].data(), ExtraLen), ExtraFrom};
+                ++Count;
+            }
+            State->Packets.fetch_add(Count, std::memory_order_relaxed);
+            const auto Accepted = Peers.Server->ReceivePacketBatch(
+                std::span<const Prism::Contract::QuicIngressPacketView>(Views.data(), Count));
+            if (Accepted < Count)
+            {
+                State->Rejected.fetch_add(Count - Accepted, std::memory_order_relaxed);
             }
         }
-    }
-
-    [[nodiscard]] auto ProcessCpuSeconds()
-        -> double
-    {
-#if defined(_WIN32)
-        FILETIME Creation{};
-        FILETIME Exit{};
-        FILETIME Kernel{};
-        FILETIME User{};
-        if (::GetProcessTimes(::GetCurrentProcess(), &Creation, &Exit, &Kernel, &User) == 0)
-        {
-            return 0.0;
-        }
-        const auto ToTicks = [](const FILETIME Value) -> std::uint64_t
-        { return (static_cast<std::uint64_t>(Value.dwHighDateTime) << 32U) | Value.dwLowDateTime; };
-        return static_cast<double>(ToTicks(Kernel) + ToTicks(User)) / 10000000.0;
-#elif defined(__linux__)
-        timespec Value{};
-        if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &Value) != 0)
-        {
-            return 0.0;
-        }
-        return static_cast<double>(Value.tv_sec) + static_cast<double>(Value.tv_nsec) / 1000000000.0;
-#else
-        return static_cast<double>(std::clock()) / static_cast<double>(CLOCKS_PER_SEC);
-#endif
     }
 
     [[nodiscard]] auto MakeTarget()
@@ -708,18 +689,6 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto Percentile(std::vector<double> Values, const double Position)
-        -> double
-    {
-        if (Values.empty())
-        {
-            return 0.0;
-        }
-        std::ranges::sort(Values);
-        const auto Index = static_cast<std::size_t>(Position * static_cast<double>(Values.size() - 1U));
-        return Values[Index];
-    }
-
     auto PrintRound(const std::size_t Round, const RoundResult& Result)
         -> void
     {
@@ -747,7 +716,7 @@ namespace
         ASSERT_FALSE(Result.ReaderReleaseTimedOut) << "reader gate timed out before stream-credit wait";
         std::printf("T129_SUMMARY rounds=%zu streams=%zu total_bytes=%zu "
                     "throughput_mib_s_median=%.3f cpu_s_per_gib_median=%.6f\n",
-            1U, StreamCount, Result.Bytes, Result.ThroughputMiBPerSecond, Result.CpuSecondsPerGiB);
+            std::size_t{1U}, StreamCount, Result.Bytes, Result.ThroughputMiBPerSecond, Result.CpuSecondsPerGiB);
     }
 
     TEST(NativeHysteria2Perf, BulkMultiStreamUpload)

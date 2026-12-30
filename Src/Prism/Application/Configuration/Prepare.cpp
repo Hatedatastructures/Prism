@@ -1,4 +1,7 @@
-/** @file Prepare.cpp @brief 配置 secret 解析、清理和结果移交实现。 */
+/**
+ * @file Prepare.cpp
+ * @brief 配置 secret 解析、清理和结果移交实现。
+ */
 #include <Prism/Application/Configuration/Check/Secrets.hpp>
 #include <Prism/Application/Configuration/Prepare.hpp>
 

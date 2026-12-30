@@ -1,4 +1,7 @@
-/** @file StartTransaction.cpp @brief 启动事务回滚与提交实现。 */
+/**
+ * @file StartTransaction.cpp
+ * @brief 启动事务回滚与提交实现。
+ */
 
 #include <Prism/Application/Shutdown/Shutdown.hpp>
 #include <Prism/Application/Startup/StartTransaction.hpp>

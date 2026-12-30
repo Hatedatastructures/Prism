@@ -101,10 +101,12 @@ namespace Prism::Xhttp::Detail::Detail
         if (!Closed_)
         {
             Closed_ = true;
-            Pending_.clear();
+            std::vector<std::byte>{}.swap(Pending_);
             PendingFinish_ = false;
             FailQueued(NotConnected());
         }
+        if (!WriterRunning_)
+            DirectCompletion_.reset();
         RefreshRetired();
         NotifyIdle();
     }
@@ -210,25 +212,80 @@ namespace Prism::Xhttp::Detail::Detail
         (void)Completion->try_send(boost::system::error_code{}, Result.Bytes, Result.Failure);
     }
 
+    [[nodiscard]] auto WriteQueue::CompleteDirectWrite(const std::size_t Written,
+        const Prism::Fault::Failure PhysicalFailure)
+        -> Prism::IoResult
+    {
+        WriterRunning_ = false;
+        if (!PhysicalFailure.Failed())
+        {
+            try
+            {
+                StartWriter();
+            }
+            catch (...)
+            {
+                const auto Failure = ExceptionFailure();
+                Closed_ = true;
+                FailQueued(Failure);
+                NotifyFailure(Failure);
+                RefreshRetired();
+                NotifyIdle();
+                return Prism::IoResult{Written, Failure};
+            }
+        }
+        if (PhysicalFailure.Failed())
+        {
+            Closed_ = true;
+            FailQueued(PhysicalFailure);
+            NotifyFailure(PhysicalFailure);
+            RefreshRetired();
+            NotifyIdle();
+            return Prism::IoResult{Written, PhysicalFailure};
+        }
+        RefreshRetired();
+        NotifyIdle();
+        return Prism::IoResult{Written, {}};
+    }
+
     [[nodiscard]] auto WriteQueue::WriteDirect(WriteCommand Command)
         -> Net::awaitable<Prism::IoResult>
     {
+        const auto ParentCancellation = co_await Net::this_coro::cancellation_state;
         WriterRunning_ = true;
+        // 无父取消槽连接时直接内联调用写回调，消除每次写入的 co_spawn 协程帧与完成通道开销。
+        if (!ParentCancellation.slot().is_connected())
+        {
+            Prism::IoResult DirectResult{0, NotConnected()};
+            try
+            {
+                if (!Closed_ && Write_)
+                    DirectResult = co_await Write_(Command.StreamId, Command.Data);
+            }
+            catch (...)
+            {
+                DirectResult.Failure = ExceptionFailure();
+            }
+            co_return CompleteDirectWrite(DirectResult.Bytes, DirectResult.Failure);
+        }
+
         std::shared_ptr<CompletionChannel> Completion;
         try
         {
-            Completion = std::make_shared<CompletionChannel>(Ex_, 1);
+            if (DirectCompletion_ && DirectCompletion_.use_count() == 1 && DirectCompletion_->is_open())
+            {
+                DirectCompletion_->reset();
+                Completion = DirectCompletion_;
+            }
+            else
+            {
+                Completion = std::make_shared<CompletionChannel>(Ex_, 1);
+                DirectCompletion_ = Completion;
+            }
         }
         catch (...)
         {
-            WriterRunning_ = false;
-            const auto Failure = ExceptionFailure();
-            Closed_ = true;
-            FailQueued(Failure);
-            NotifyFailure(Failure);
-            RefreshRetired();
-            NotifyIdle();
-            co_return Prism::IoResult{0, Failure};
+            co_return CompleteDirectWrite(0U, ExceptionFailure());
         }
 
         auto Self = shared_from_this();
@@ -248,17 +305,9 @@ namespace Prism::Xhttp::Detail::Detail
         }
         catch (...)
         {
-            WriterRunning_ = false;
-            const auto Failure = ExceptionFailure();
-            Closed_ = true;
-            FailQueued(Failure);
-            NotifyFailure(Failure);
-            RefreshRetired();
-            NotifyIdle();
-            co_return Prism::IoResult{0, Failure};
+            co_return CompleteDirectWrite(0U, ExceptionFailure());
         }
 
-        const auto ParentCancellation = co_await Net::this_coro::cancellation_state;
         (void)co_await Net::this_coro::throw_if_cancelled(false);
         Net::cancellation_signal Shield;
         boost::system::error_code WaitError;
@@ -266,48 +315,12 @@ namespace Prism::Xhttp::Detail::Detail
             Net::bind_cancellation_slot(Shield.slot(), Net::redirect_error(Net::use_awaitable, WaitError)));
         if (WaitError)
         {
-            WriterRunning_ = false;
-            const auto Failure = Prism::Fault::FromNative(static_cast<std::error_code>(WaitError));
-            Closed_ = true;
-            FailQueued(Failure);
-            NotifyFailure(Failure);
-            RefreshRetired();
-            NotifyIdle();
-            co_return Prism::IoResult{0, Failure};
+            co_return CompleteDirectWrite(0U, Prism::Fault::FromNative(static_cast<std::error_code>(WaitError)));
         }
-
-        WriterRunning_ = false;
-        if (!PhysicalFailure.Failed())
-        {
-            try
-            {
-                StartWriter();
-            }
-            catch (...)
-            {
-                const auto Failure = ExceptionFailure();
-                Closed_ = true;
-                FailQueued(Failure);
-                NotifyFailure(Failure);
-                RefreshRetired();
-                NotifyIdle();
-                co_return Prism::IoResult{Written, Failure};
-            }
-        }
-        if (PhysicalFailure.Failed())
-        {
-            Closed_ = true;
-            FailQueued(PhysicalFailure);
-            NotifyFailure(PhysicalFailure);
-            RefreshRetired();
-            NotifyIdle();
-            co_return Prism::IoResult{Written, PhysicalFailure};
-        }
-        RefreshRetired();
-        NotifyIdle();
-        if (ParentCancellation.cancelled() != Net::cancellation_type::none)
-            co_return Prism::IoResult{Written, {Prism::Fault::Code::Canceled}};
-        co_return Prism::IoResult{Written, {}};
+        auto Result = CompleteDirectWrite(Written, PhysicalFailure);
+        if (!Result.Failure.Failed() && ParentCancellation.cancelled() != Net::cancellation_type::none)
+            Result.Failure = {Prism::Fault::Code::Canceled};
+        co_return Result;
     }
 
     void WriteQueue::QueueWrite(QueuedWrite Value)

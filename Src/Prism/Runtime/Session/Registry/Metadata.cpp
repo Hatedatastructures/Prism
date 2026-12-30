@@ -1,4 +1,7 @@
-/** @file Metadata.cpp @brief 查询真实会话 TaskRegistry 活动量。 */
+/**
+ * @file Metadata.cpp
+ * @brief 查询真实会话 TaskRegistry 活动量。
+ */
 #include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 
 #include <cstdint>

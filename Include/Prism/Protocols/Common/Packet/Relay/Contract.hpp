@@ -1,4 +1,7 @@
-/** @file Contract.hpp @brief 类型化包 relay 的 wire 输入与配置契约。 */
+/**
+ * @file Contract.hpp
+ * @brief 类型化包 relay 的 wire 输入与配置契约。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/TransportAction.hpp>

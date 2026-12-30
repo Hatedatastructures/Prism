@@ -1,4 +1,8 @@
-/** @file MemStream.cpp @brief 有界内存流的状态、通知与协程 I/O 实现。 */
+/**
+ * @file MemStream.cpp
+ * @brief 有界内存流的状态、通知与协程 I/O 实现。
+ */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Io/Callback.hpp>
 
 #include <boost/asio/as_tuple.hpp>
@@ -137,7 +141,7 @@ namespace Prism
     };
 
     MemStream::MemStream(ExecutorType Executor)
-        : MemStream(std::make_shared<State>(Net::make_strand(std::move(Executor))), {})
+        : MemStream(std::make_shared<State>(Prism::Executor::MakeNewStrand(std::move(Executor))), {})
     {
     }
 
@@ -215,7 +219,7 @@ namespace Prism
     auto MakeMemoryPair(Net::any_io_executor Executor)
         -> std::pair<MemStream, MemStream>
     {
-        const auto Domain = Net::make_strand(std::move(Executor));
+        const auto Domain = Prism::Executor::MakeNewStrand(std::move(Executor));
         auto First = std::make_shared<MemStream::State>(Domain);
         auto Second = std::make_shared<MemStream::State>(Domain);
         return {MemStream(First, Second), MemStream(Second, First)};

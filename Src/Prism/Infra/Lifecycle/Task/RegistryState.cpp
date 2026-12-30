@@ -1,4 +1,7 @@
-/** @file RegistryState.cpp @brief task registry 聚合状态与退休命令实现。 */
+/**
+ * @file RegistryState.cpp
+ * @brief task registry 聚合状态与退休命令实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Lifecycle/Task/RegistryState.hpp>
 #include <Prism/Infra/Lifecycle/Task/SubmitMethods.hpp>
@@ -264,12 +267,21 @@ namespace Prism::Lifecycle::Detail
             {
                 if (Slot.Scope.load(std::memory_order_acquire) != StateValue.get())
                     continue;
+                std::function<void()> Quarantine;
+                std::shared_ptr<TaskState> Task;
+                {
+                    std::lock_guard Lock(Segment->Mutex);
+                    if (Slot.Scope.load(std::memory_order_acquire) != StateValue.get())
+                        continue;
+                    Quarantine = Slot.Quarantine;
+                    Task = Slot.Task;
+                }
                 try
                 {
-                    if (Slot.Quarantine)
-                        Slot.Quarantine();
-                    else if (Slot.Task)
-                        (void)Slot.Task->RequestCancel();
+                    if (Quarantine)
+                        Quarantine();
+                    else if (Task)
+                        (void)Task->RequestCancel();
                 }
                 catch (...)
                 {
@@ -338,16 +350,28 @@ namespace Prism::Lifecycle
             return;
         if (Domain_)
             Domain_->Detach();
-        auto& Slot = Segment_->Slots[SlotIndex_];
-        if (Published_)
+        std::shared_ptr<TaskState> RetiredTask;
+        std::function<void()> RetiredQuarantine;
         {
-            if (auto Task = Slot.Task)
-                Task->Retire();
-            Slot.Task.reset();
+            std::lock_guard Lock(Segment_->Mutex);
+            auto& Slot = Segment_->Slots[SlotIndex_];
+            Slot.Scope.store(nullptr, std::memory_order_release);
+            if (Published_)
+            {
+                RetiredTask = std::move(Slot.Task);
+            }
+            else
+            {
+                Slot.Task.reset();
+            }
+            RetiredQuarantine = std::move(Slot.Quarantine);
+            Slot.Used.store(false, std::memory_order_release);
         }
-        Slot.Quarantine = {};
-        Slot.Scope.store(nullptr);
-        Slot.Used.store(false, std::memory_order_release);
+        if (RetiredTask)
+        {
+            RetiredTask->Retire();
+        }
+        RetiredQuarantine = {};
         Segment_->Available.fetch_or(std::uint64_t{1} << SlotIndex_, std::memory_order_release);
         Detail::LeaveTrackedTask(Owner_);
     }
@@ -377,7 +401,12 @@ namespace Prism::Lifecycle
                     return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
                 }
                 TaskReservation Result(std::move(Owner), Segment, SlotIndex);
-                Slot.Scope.store(Result.Owner_.get());
+                {
+                    std::lock_guard Lock(Segment->Mutex);
+                    Slot.Task.reset();
+                    Slot.Quarantine = {};
+                    Slot.Scope.store(Result.Owner_.get(), std::memory_order_release);
+                }
                 Detail::AddAggregate(Result.Owner_, Detail::AggregateMetric::Active, true);
                 return Result;
             }
@@ -395,12 +424,14 @@ namespace Prism::Lifecycle
         -> void
     {
         Published_ = true;
+        std::lock_guard Lock(Segment_->Mutex);
         Segment_->Slots[SlotIndex_].Task = std::move(Task);
     }
 
     auto TaskReservation::SetQuarantine(std::function<void()> Callback)
         -> void
     {
+        std::lock_guard Lock(Segment_->Mutex);
         Segment_->Slots[SlotIndex_].Quarantine = std::move(Callback);
     }
 

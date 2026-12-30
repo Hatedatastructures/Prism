@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief TrustTunnel wire proof 与账户认证的冷绑定材料。 */
+/**
+ * @file Binding.hpp
+ * @brief TrustTunnel wire proof 与账户认证的冷绑定材料。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/Credential.hpp>

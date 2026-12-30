@@ -1,4 +1,7 @@
-/** @file QuicConnection.cpp @brief QUIC owner lease 与代次预约实现。 */
+/**
+ * @file QuicConnection.cpp
+ * @brief QUIC owner lease 与代次预约实现。
+ */
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Text/Ascii.hpp>
 
@@ -8,6 +11,19 @@
 
 namespace Prism::Contract
 {
+    auto QuicConnectionOwner::ReceivePacketBatch(const std::span<const QuicIngressPacketView> Packets)
+        -> std::size_t
+    {
+        std::size_t Accepted = 0U;
+        for (const auto& Packet : Packets)
+        {
+            if (!ReceivePacket(Packet.Payload, Packet.Peer))
+                break;
+            ++Accepted;
+        }
+        return Accepted;
+    }
+
     QuicConnectionLease::QuicConnectionLease(std::shared_ptr<QuicConnectionOwner> Owner)
         : Owner_(std::move(Owner))
     {
@@ -47,6 +63,14 @@ namespace Prism::Contract
         -> bool
     {
         return Owner_ && Owner_->ReceivePacket(Payload, Peer);
+    }
+
+    auto QuicConnectionLease::ReceivePacketBatch(const std::span<const QuicIngressPacketView> Packets) const
+        -> std::size_t
+    {
+        if (!Owner_ || Packets.empty())
+            return 0U;
+        return Owner_->ReceivePacketBatch(Packets);
     }
 
     auto QuicConnectionLease::State() const noexcept

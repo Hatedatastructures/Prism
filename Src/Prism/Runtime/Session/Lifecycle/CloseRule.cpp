@@ -1,4 +1,7 @@
-/** @file CloseRule.cpp @brief 会话关闭动作安装和一次性提交实现。 */
+/**
+ * @file CloseRule.cpp
+ * @brief 会话关闭动作安装和一次性提交实现。
+ */
 #include <Prism/Runtime/Session/Lifecycle/CloseRule.hpp>
 
 #include <memory>

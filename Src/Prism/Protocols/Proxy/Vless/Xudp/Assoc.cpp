@@ -1,4 +1,7 @@
-/** @file Assoc.cpp @brief VLESS XUDP UDP 关联、收发循环与排空实现。 */
+/**
+ * @file Assoc.cpp
+ * @brief VLESS XUDP UDP 关联、收发循环与排空实现。
+ */
 #include <Prism/Protocols/Proxy/Vless/Packet/Xudp.hpp>
 #include <optional>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/Assoc.hpp>

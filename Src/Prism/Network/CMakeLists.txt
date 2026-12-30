@@ -34,6 +34,9 @@ PrismAddStaticTarget(PrismNet
         Packet/AssociationFactory.cpp
         Packet/Egress.cpp
         Relay.cpp
+        Relay/State.cpp
+        Relay/Pump.cpp
+        Relay/LaneWork.cpp
         SocketTransfer.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Packet/AssociationFactory.hpp
@@ -82,4 +85,5 @@ PrismAddStaticTarget(PrismNet
         ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Upstream/State.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Upstream/Resolve.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Message/Wire.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Relay/State.hpp
 )

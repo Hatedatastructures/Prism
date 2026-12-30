@@ -1,4 +1,7 @@
-/** @file Raw.hpp @brief 原始包所有权交接；不依赖 Boundary 分类。 */
+/**
+ * @file Raw.hpp
+ * @brief 原始包所有权交接；不依赖 Boundary 分类。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

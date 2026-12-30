@@ -1,4 +1,7 @@
-/** @file WriteState.hpp @brief Writer 的请求槽位、回执和共享状态。 */
+/**
+ * @file WriteState.hpp
+ * @brief Writer 的请求槽位、回执和共享状态。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/TransportAction.hpp>

@@ -1,6 +1,6 @@
 /**
  * @file ConnectionState.hpp
- * @brief QUIC Boundary 注册表的 CID、peer 与 close owner 私有状态。
+ * @brief QUIC 注册表的 CID、对端索引和关闭状态。
  */
 #pragma once
 
@@ -14,14 +14,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <expected>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace Prism::Boundary
 {
@@ -143,20 +145,8 @@ namespace Prism::Boundary
             Udp::endpoint Peer;
         };
 
-        /** @brief 保存对端迁移所需的执行器、弱引用和地址。 */
-        struct PeerChangeRequest final
-        {
-            /** @brief 用于投递迁移操作的执行器。 */
-            Net::any_io_executor Executor;
-            /** @brief 待更新注册表的弱引用。 */
-            std::weak_ptr<QuicRegistry> Registry;
-            /** @brief 待迁移连接租约的弱引用。 */
-            std::weak_ptr<Prism::Contract::QuicConnectionLease> Lease;
-            /** @brief 迁移前的对端地址。 */
-            Udp::endpoint OldPeer;
-            /** @brief 迁移后的对端地址。 */
-            Udp::endpoint NewPeer;
-        };
+        /** @brief 保存对端迁移所需的执行器、弱引用和地址，完整定义在实现侧。 */
+        struct PeerChangeRequest;
 
         /** @brief 按 CID 查找连接条目的容器类型。 */
         using EntryMap = std::unordered_map<Cid, Entry, QuicConnectionIdHash, QuicConnectionIdEqual>;
@@ -182,6 +172,16 @@ namespace Prism::Boundary
             const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>& Ingress,
             QuicRegistry& Registry)
             -> QuicAdmissionDisposition;
+
+        /**
+         * @brief 批量将连续同 CID/peer 已知 QUIC 短头包交给同一活动连接。
+         * @param Packets 同步借用的包视图切片。
+         * @param Registry 同步借用的所属注册表。
+         * @return 已接纳的前缀包数。
+         */
+        [[nodiscard]] auto TryHandleKnownBatch(std::span<const BoundaryPacketView> Packets,
+            QuicRegistry& Registry)
+            -> std::size_t;
 
         /**
          * @brief 处理未知 CID，并在允许时创建新连接。
@@ -242,6 +242,11 @@ namespace Prism::Boundary
 
         /** @brief 停止接纳新的连接。 */
         auto StopAdmission() noexcept
+            -> void;
+
+        /** @brief 在监听执行域按创建顺序清除过期暂存。
+         * @param Now 用于计算记录寿命的单调时钟时刻。 */
+        auto ReclaimIdle(std::chrono::steady_clock::time_point Now) noexcept
             -> void;
 
         /**
@@ -535,19 +540,14 @@ namespace Prism::Boundary
             -> void;
 
         /** @brief 在注册表关闭且条目和 owner 均已清空时标记物理退休。 */
-        auto UpdatePhysicalRetirement() noexcept
-            -> void;
-
+        auto UpdatePhysicalRetirement() noexcept -> void;
         /** @brief 清空多包 Initial 重组暂存及到期队列。 */
-        auto ClearPendingInitials() noexcept
-            -> void;
-
+        auto ClearPendingInitials() noexcept -> void;
         /** @brief 注册表配置及注入的资源。 */
         Options Options_;
         /** @brief 唯一连接 owner 及关闭状态的持有者。 */
         QuicConnectionRegistryCloseOwner CloseOwner_;
-        // 每个 owner 最多自动接力四次；入包与显式关闭仍可推进已耗尽的 owner。
-        /** @brief 每个 owner 最多自动重试关闭的次数。 */
+        /** @brief 每个 owner 的自动重试上限，入包和显式关闭仍可继续推进。 */
         static constexpr std::size_t MaxAutomaticCloseRetries{4U};
         /** @brief 自动重试关闭时使用的注册表弱引用。 */
         std::weak_ptr<QuicRegistry> RetryRegistry_;
@@ -555,11 +555,14 @@ namespace Prism::Boundary
         std::shared_ptr<QuicConnectionRegistryCloseOwner::Owner> PendingCloseRetry_;
         /** @brief 是否已有自动关闭重试被投递。 */
         bool CloseRetryScheduled_{false};
+        /** @brief 每个暂存条目对应一个节点，删除其他条目不使其迭代器失效。 */
+        using PendingInitialQueue = std::list<Cid>;
+
         /** @brief 多 QUIC 共享端口下的多包 Initial CRYPTO 重组暂存条目。 */
         struct PendingInitial final
         {
-            /** @brief 单调递增的暂存序号，避免同 CID 重用时误删新条目。 */
-            std::uint64_t Sequence{0};
+            /** @brief 本条目的到期节点，转交或丢弃暂存时一并移除。 */
+            PendingInitialQueue::iterator Order;
             /** @brief 首次收到该 DCID 的时间戳。 */
             std::chrono::steady_clock::time_point CreatedAt{};
             /** @brief 当前重组所属的远端端点。 */
@@ -575,19 +578,14 @@ namespace Prism::Boundary
         /** @brief 多包重组暂存表类型。 */
         using PendingInitialMap =
             std::unordered_map<Cid, PendingInitial, QuicConnectionIdHash, QuicConnectionIdEqual>;
-        /** @brief 多包 Initial 到期队列类型。 */
-        using PendingInitialQueue = std::deque<std::pair<std::uint64_t, Cid>>;
 
         /** @brief 按 CID 保存连接 owner 与对端地址的索引。 */
         EntryMap Entries_;
+        /** @brief 按创建顺序排列的 CID 队列，生命周期覆盖暂存表。 */
+        PendingInitialQueue PendingInitialOrder_;
         /** @brief 多 QUIC 共享端口等待多包重组分流的暂存表。 */
         PendingInitialMap PendingInitials_;
-        /** @brief 按入队顺序跟踪多包 Initial 暂存条目（序号、CID）的有界到期队列。 */
-        PendingInitialQueue PendingInitialOrder_;
-        /** @brief 下一个分配的多包 Initial 暂存序号。 */
-        std::uint64_t NextPendingInitialSequence_{0};
-        // 指向 Entries_ 中稳定的 key；同一 peer 可有多个 alias 和等待退休的旧 owner。
-        /** @brief 按对端地址查找 CID 条目的索引。 */
+        /** @brief 按对端索引 Entries_ 中的稳定键，同一对端可关联多个别名和待退休连接。 */
         std::multimap<Udp::endpoint, const Cid*> PeerIndex_;
         /** @brief 是否已停止接纳新连接。 */
         std::atomic<bool> Draining_{false};

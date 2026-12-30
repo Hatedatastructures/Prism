@@ -7,22 +7,25 @@
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/DomainName.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/steady_timer.hpp>
 
+#include <array>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <new>
-#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 #include "Config.hpp"
 
@@ -144,24 +147,6 @@ namespace Prism::Network::Dns
             }
         }
 
-        /**
-         * @brief 查询是否已标记待清理。
-         * @return 已标记时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto PendingCleanup() const
-            -> bool
-        {
-            return PendingCleanup_;
-        }
-
-        /**
-         * @brief 设置待清理标记。
-         */
-        void MarkPendingCleanup()
-        {
-            PendingCleanup_ = true;
-        }
-
     private:
         friend class Coalescer<Result>;
 
@@ -241,12 +226,6 @@ namespace Prism::Network::Dns
             return Result_;
         }
 
-        /** @brief 清空结果槽；已取得的结果 owner 继续保活。 */
-        void ClearResult()
-        {
-            Result_.reset();
-        }
-
         /** @brief 此次查询的拥有型 domain:qtype 键。 */
         std::string Key_;
         /** @brief 用于唤醒此查询等待者的定时器。 */
@@ -259,8 +238,6 @@ namespace Prism::Network::Dns
         bool Ready_{false};
         /** @brief 已登记且尚未归还的等待者数量。 */
         std::size_t Waiters_{0};
-        /** @brief 是否已标记为待从合并器清理。 */
-        bool PendingCleanup_{false};
         /** @brief 构造时冻结的等待者额度上限。 */
         std::size_t MaxWaiters_{0};
     };
@@ -307,32 +284,43 @@ namespace Prism::Network::Dns
 
         /**
          * @brief 查找或创建 flight。
-         * @param domain 已规范化域名。
-         * @param qtype 查询类型数值。
-         * @return 新建或已有 flight；新建数达到上限时返回 ResourceUnavailable。
-         *         IsNew=false 表示已有 flight，调用方应登记为等待者。
-         * @note 键或索引分配失败时会传播 std::bad_alloc。
+         * @param Domain 调用期间借用的规范化域名。
+         * @param QueryType 查询类型数值。
+         * @return 已有或新建的查询；名称过长返回 InvalidArgument，额度耗尽返回 ResourceUnavailable。
+         * @note 已有查询须登记等待者。仅新建查询时分配拥有型键和索引，失败可抛出 std::bad_alloc。
          */
-        auto FindCreate(std::string_view domain, const std::uint16_t qtype)
+        [[nodiscard]] auto FindCreate(const std::string_view Domain, const std::uint16_t QueryType)
             -> std::expected<FindResult, Fault::Failure>
         {
-            std::string key(domain);
-            key += ':';
-            key += std::to_string(qtype);
-
-            if (auto it = Flights_.find(std::string_view(key)); it != Flights_.end())
+            if (Domain.size() > DomainName::Capacity)
             {
-                return FindResult{it->second, false};
+                return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+            }
+            constexpr auto MaxDigits = std::numeric_limits<std::uint16_t>::digits10 + 1U;
+            std::array<char, DomainName::Capacity + 1U + MaxDigits> Buffer;
+            Domain.copy(Buffer.data(), Domain.size());
+            Buffer[Domain.size()] = ':';
+            const auto End = std::to_chars(Buffer.data() + Domain.size() + 1U,
+                Buffer.data() + Buffer.size(), QueryType);
+            if (End.ec != std::errc{})
+            {
+                return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+            }
+            const std::string_view Key{Buffer.data(), End.ptr};
+            const auto Found = Flights_.find(Key);
+            if (Found != Flights_.end())
+            {
+                return FindResult{Found->second, false};
             }
             if (Flights_.size() >= Options_.MaxFlights)
             {
                 return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable, {}});
             }
-            auto flight =
-                std::make_shared<FlightType>(Executor_, std::move(key), Options_.MaxWaitersPerFlight);
-            // 索引键 string_view 指向 flight 内部 Key_（flight 存活期间地址稳定）
-            Flights_.emplace(flight->Key(), flight);
-            return FindResult{std::move(flight), true};
+            auto Created =
+                std::make_shared<FlightType>(Executor_, std::string(Key), Options_.MaxWaitersPerFlight);
+            // 索引只借用堆上查询对象持有的键，不保留局部缓冲视图。
+            Flights_.emplace(Created->Key(), Created);
+            return FindResult{std::move(Created), true};
         }
 
         /**
@@ -367,38 +355,26 @@ namespace Prism::Network::Dns
         }
 
         /**
-         * @brief 标记可清理的 flight。
-         * @param flight 目标 flight；仅在 ready 且无等待者时标记。
+         * @brief 最后一位等待者退出后立即归还已完成查询的索引额度。
+         * @param Value 仍持有结果的查询；重复清理不影响同名的新查询。
+         * @note 仅在串行执行域调用。外部持有的查询和结果继续有效，清理不分配内存。
          */
-        void CleanupFlight(const FlightPtr& flight)
+        auto CleanupFlight(const FlightPtr& Value) noexcept
+            -> void
         {
-            if (flight->Ready() && flight->Waiters() == 0 && !flight->PendingCleanup())
+            if (!CanRetire(Value))
             {
-                flight->MarkPendingCleanup();
-                PendingCleanup_.push_back(flight);
+                return;
             }
-        }
-
-        /**
-         * @brief 清理所有已标记的 flight 索引和结果槽。
-         * @note 外部持有的 flight 或结果 shared owner 仍保持有效。
-         */
-        void FlushCleanup()
-        {
-            for (const auto& Pending : PendingCleanup_)
+            const auto Found = Flights_.find(std::string_view(Value->Key()));
+            if (Found == Flights_.end())
             {
-                if (!Pending || !Pending->PendingCleanup())
-                {
-                    continue;
-                }
-                if (const auto It = Flights_.find(std::string_view(Pending->Key()));
-                    It != Flights_.end() && It->second == Pending)
-                {
-                    It->second->ClearResult();
-                    Flights_.erase(It);
-                }
+                return;
             }
-            PendingCleanup_.clear();
+            if (Found->second == Value)
+            {
+                Flights_.erase(Found);
+            }
         }
 
         /**
@@ -412,14 +388,23 @@ namespace Prism::Network::Dns
         }
 
     private:
+        /**
+         * @brief 判断查询是否已发布且没有等待者。
+         * @param Value 当前串行执行域内的查询句柄。
+         * @return 查询存在、已发布且等待额度全部归还时为真。
+         */
+        [[nodiscard]] static auto CanRetire(const FlightPtr& Value) noexcept
+            -> bool
+        {
+            return Value && Value->Ready() && Value->Waiters() == 0U;
+        }
+
         /** @brief 创建查询等待定时器所使用的执行器。 */
         boost::asio::any_io_executor Executor_;
         /** @brief 在途查询及每个查询等待者的预算。 */
         CoalescerOptions Options_;
         /** @brief 查询索引；键视图分别指向各 flight 的 Key_。 */
         FlightMap Flights_;
-        /** @brief 待清理的 flight 列表，使 FlushCleanup 为 O(K)。 */
-        std::vector<FlightPtr> PendingCleanup_;
     };
 
 } // namespace Prism::Network::Dns

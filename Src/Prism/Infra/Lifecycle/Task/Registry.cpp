@@ -1,4 +1,7 @@
-/** @file Registry.cpp @brief 非模板 registry 查询、取消及生命周期实现。 */
+/**
+ * @file Registry.cpp
+ * @brief 非模板 registry 查询、取消及生命周期实现。
+ */
 #include <Prism/Infra/Lifecycle/TaskRegistry.hpp>
 
 #include <boost/asio/co_spawn.hpp>

@@ -1,4 +1,7 @@
-/** @file Affinity.hpp @brief TLS 中继基准的线程亲和掩码作用域。 */
+/**
+ * @file Affinity.hpp
+ * @brief TLS 中继基准的线程亲和掩码作用域。
+ */
 #pragma once
 
 #include <stdexcept>

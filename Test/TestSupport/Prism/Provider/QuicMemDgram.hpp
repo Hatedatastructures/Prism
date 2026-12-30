@@ -1,4 +1,7 @@
-/** @file QuicMemDgram.hpp @brief QUIC 数据报测试用内存 provider。 */
+/**
+ * @file QuicMemDgram.hpp
+ * @brief QUIC 数据报测试用内存 provider。
+ */
 #pragma once
 
 #include <Prism/Infra/Error.hpp>

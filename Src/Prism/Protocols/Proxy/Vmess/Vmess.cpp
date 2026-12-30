@@ -1,4 +1,7 @@
-/** @file Vmess.cpp @brief VMess 连接工厂握手实现。 */
+/**
+ * @file Vmess.cpp
+ * @brief VMess 连接工厂握手实现。
+ */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Protocols/Proxy/Vmess/PacketSession.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Vmess.hpp>

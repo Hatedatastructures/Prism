@@ -103,7 +103,7 @@ namespace
         Result.Kind = Prism::Boundary::DatagramKind::Quic;
         Result.Route = Route;
         Result.Version = Version;
-        Result.ConnectionIdBytes.assign(Cid.begin(), Cid.end());
+        (void)Result.ConnectionIdBytes.assign(Cid.begin(), Cid.end());
         Result.ConnectionId = 0U;
         if (!Cid.empty())
         {

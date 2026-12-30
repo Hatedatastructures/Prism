@@ -1,4 +1,7 @@
-/** @file AdmissionBatch.hpp @brief 批投递失败时恢复拥有型包。 */
+/**
+ * @file AdmissionBatch.hpp
+ * @brief 批投递失败时恢复拥有型包。
+ */
 #pragma once
 
 #include <Prism/Contracts/Packet/Raw.hpp>

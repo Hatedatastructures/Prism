@@ -1,4 +1,7 @@
-/** @file WorkerSession.cpp @brief 冻结每个 worker 独立的会话服务值。 */
+/**
+ * @file WorkerSession.cpp
+ * @brief 冻结每个 worker 独立的会话服务值。
+ */
 
 #include <Prism/Application/Assembly/WorkerSession.hpp>
 

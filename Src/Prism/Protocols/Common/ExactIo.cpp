@@ -1,4 +1,7 @@
-/** @file ExactIo.cpp @brief 协议握手使用的精确传输读写组合实现。 */
+/**
+ * @file ExactIo.cpp
+ * @brief 协议握手使用的精确传输读写组合实现。
+ */
 #include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
 

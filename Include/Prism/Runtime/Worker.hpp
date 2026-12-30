@@ -362,10 +362,12 @@ namespace Prism::Runtime
         auto RequestReclaimIdle() const
             -> void;
 
-        /** @brief 按 generation 预约 listener 传输；不匹配或 admission 已封止返回空。
+        /**
+         * @brief 按 generation 预约 listener 传输；不匹配或 admission 已封止返回空。
          * @param Generation 当前 worker group generation。
-         * @return 固定 WorkerId/Generation 的票据，由 Reservation 接管至真实 传输 退役。
-         * @note 票据分配异常向调用方传播。 */
+         * @return 固定 WorkerId/Generation 的票据，由 Reservation 接管至真实传输退役。
+         * @note 票据分配异常向调用方传播。
+         */
         [[nodiscard]] auto TryReserveAdmission(const Prism::GenerationId Generation)
             -> std::shared_ptr<AdmissionReceipt>;
 
@@ -380,7 +382,8 @@ namespace Prism::Runtime
             Prism::Foundation::GenerationPin Candidate)
             -> Net::awaitable<GenerationPrepareAck>;
 
-        /** @brief 将命令交给本 worker 的固定容量 executor 队列。
+        /**
+         * @brief 将命令交给本 worker 的固定容量 executor 队列。
          * @param Generation 此次 dispatch 所属的已发布代次。
          * @param CommandValue 由 worker 接管的命令及其 owning captures。
          * @return 入队或拒绝结果；Accepted 仅表示入队，不表示命令已执行。
@@ -402,8 +405,10 @@ namespace Prism::Runtime
         auto Run()
             -> void;
 
-        /** @brief 同步封闭准入/mailbox、封止并请求取消；无 driver 线程时仅尝试退休确认为空的 root scope，
-         *         不能代替完整 Drain。 */
+        /**
+         * @brief 同步封闭准入/mailbox、封止并请求取消；无 driver 线程时仅尝试退休确认为空的 root scope，
+         *        不能代替完整 Drain。
+         */
         auto Stop() noexcept
             -> void;
 
@@ -419,6 +424,16 @@ namespace Prism::Runtime
          */
         [[nodiscard]] auto Shutdown()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+
+        /**
+         * @brief 查询工作线程是否已发布异步排空成功的回执。
+         * @return 完成任务、准入和拨号服务排空后为真，仅请求停止时为假。
+         */
+        [[nodiscard]] auto IsShutdownDrained() const noexcept
+            -> bool
+        {
+            return ShutdownDrained_.load(std::memory_order_acquire);
+        }
 
         /**
          * @brief 读取工作线程的身份、队列和任务统计。
@@ -443,7 +458,8 @@ namespace Prism::Runtime
         [[nodiscard]] auto Resources() const noexcept
             -> const Prism::Resource::WorkerResource&;
 
-        /** @brief 返回初始会话快照使用的拨号 owner 句柄。
+        /**
+         * @brief 返回初始会话快照使用的拨号 owner 句柄。
          * @return 共享的拨号服务句柄，不保活 Worker executor。
          * @note Worker::Shutdown 负责排空会话后关闭服务。
          */
@@ -475,22 +491,52 @@ namespace Prism::Runtime
             std::atomic<bool> Failed{false};
         };
 
-        /** @brief 检查任务和回收资源是否满足停机条件。 @param Reclaimer 工作线程的执行器回收器。 @param Storage 执行上下文持有的关闭资源存储。 @return 条件全部满足时返回 true，否则返回 false。 */
+        /**
+         * @brief 检查任务和回收资源是否满足停机条件。
+         * @param Reclaimer 工作线程的执行器回收器。
+         * @param Storage 执行上下文持有的关闭资源存储。
+         * @return 条件全部满足时返回 true，否则返回 false。
+         */
         [[nodiscard]] auto IsShutdownFenceClear(const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
             const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept -> bool;
-        /** @brief 检查任务注册表退休前的执行域状态。 @param Reclaimer 工作线程的执行器回收器。 @param Storage 执行上下文持有的关闭资源存储。 @return 条件全部满足时返回 true，否则返回 false。 */
+
+        /**
+         * @brief 检查任务注册表退休前的执行域状态。
+         * @param Reclaimer 工作线程的执行器回收器。
+         * @param Storage 执行上下文持有的关闭资源存储。
+         * @return 条件全部满足时返回 true，否则返回 false。
+         */
         [[nodiscard]] auto IsRetirementFenceClear(const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
             const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept -> bool;
-        /** @brief 检查空任务域是否具备安全退休条件。 @return 满足条件时返回 true，否则返回 false。 */
+        /**
+         * @brief 检查空任务域是否具备安全退休条件。
+         * @return 满足条件时返回 true，否则返回 false。
+         */
         [[nodiscard]] auto CanRetireEmptyTasks() const noexcept -> bool;
-        /** @brief 排空任务注册表并关闭工作线程拨号服务。 @param Registry 按值接管的任务注册表。 @param DialService 按值持有的拨号服务。 @return 等待排空和关闭；确认退休时返回 true，否则返回 false。 */
+        /**
+         * @brief 排空任务注册表并关闭工作线程拨号服务。
+         * @param Registry 按值接管的任务注册表。
+         * @param DialService 按值持有的拨号服务。
+         * @return 等待排空和关闭；确认退休时返回 true，否则返回 false。
+         */
         [[nodiscard]] static auto RetireEmptyTasks(std::unique_ptr<Prism::Lifecycle::TaskRegistry> Registry,
             std::shared_ptr<Prism::Network::Services::WorkerDial> DialService) -> Net::awaitable<bool>;
-        /** @brief 同步驱动空任务域的排空和退休。 @return 确认退休且回收条件满足时返回 true，否则返回 false。 */
+        /**
+         * @brief 同步驱动空任务域的排空和退休。
+         * @return 确认退休且回收条件满足时返回 true，否则返回 false。
+         */
         [[nodiscard]] auto DrainAndRetireEmptyTasks() noexcept -> bool;
-        /** @brief 按投递结果更新统计。 @param Result 本次投递结果。 */
+        /**
+         * @brief 按投递结果更新统计。
+         * @param Result 本次投递结果。
+         */
         auto Record(WorkerDispatchResult Result) noexcept -> void;
-        /** @brief 记录投递结果，并在命令已发布时通知消费者。 @param Result 本次投递结果。 @param Published 命令是否已发布到邮箱。 @return 原投递结果。 */
+        /**
+         * @brief 记录投递结果，并在命令已发布时通知消费者。
+         * @param Result 本次投递结果。
+         * @param Published 命令是否已发布到邮箱。
+         * @return 原投递结果。
+         */
         [[nodiscard]] auto CompleteDispatch(WorkerDispatchResult Result, bool Published) noexcept -> WorkerDispatchResult;
         /** @brief 在尚无消费任务时向串行执行器投递邮箱通知。 */
         auto Notify() noexcept -> void;

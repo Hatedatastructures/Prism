@@ -1,4 +1,7 @@
-/** @file ReceiveWindow.hpp @brief UDP 接收槽拥有缓冲并按提交顺序退休。 */
+/**
+ * @file ReceiveWindow.hpp
+ * @brief UDP 接收槽拥有缓冲并按提交顺序退休。
+ */
 #pragma once
 
 #include <boost/asio/cancellation_signal.hpp>
@@ -7,6 +10,22 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#ifdef _WIN32
+// clang-format off
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mswsock.h>
+// clang-format on
+#ifndef UDP_RECV_MAX_COALESCED_SIZE
+#define UDP_RECV_MAX_COALESCED_SIZE 3
+#endif
+#ifndef UDP_COALESCED_INFO
+#define UDP_COALESCED_INFO 3
+#endif
+#endif
 
 namespace Prism::Boundary::Detail
 {
@@ -32,10 +51,70 @@ namespace Prism::Boundary::Detail
             boost::system::error_code Error;
             /** @brief 已完成接收的字节数。 */
             std::size_t Size{0U};
+            /** @brief URO/GRO 聚合接收的单段步长；零或大于等于 Size 时表示单包。 */
+            std::size_t SegmentSize{0U};
             /** @brief 该槽位是否已记录接收完成。 */
             bool Completed{false};
             /** @brief 该槽位是否有尚未返回的接收操作。 */
             bool InFlight{false};
+#ifdef _WIN32
+            /** @brief Windows WSARecvMsg 使用的原始来源地址存储。 */
+            sockaddr_storage RawAddress{};
+            /** @brief Windows UDP_COALESCED_INFO 控制消息缓冲。 */
+            std::array<std::uint8_t, WSA_CMSG_SPACE(sizeof(DWORD))> Control{};
+            /** @brief WSARecvMsg 缓冲描述符。 */
+            WSABUF WsaBuf{};
+            /** @brief WSARecvMsg 请求体。 */
+            WSAMSG Message{};
+
+            /** @brief 初始化本槽的 Windows URO 接收描述符。 */
+            auto PrepareWinUro() noexcept -> void
+            {
+                std::memset(&RawAddress, 0, sizeof(RawAddress));
+                std::memset(Control.data(), 0, Control.size());
+                WsaBuf.buf = reinterpret_cast<CHAR*>(Buffer.data());
+                WsaBuf.len = static_cast<ULONG>(Buffer.size());
+                Message = WSAMSG{};
+                Message.name = reinterpret_cast<LPSOCKADDR>(&RawAddress);
+                Message.namelen = sizeof(RawAddress);
+                Message.lpBuffers = &WsaBuf;
+                Message.dwBufferCount = 1;
+                Message.Control.buf = reinterpret_cast<CHAR*>(Control.data());
+                Message.Control.len = static_cast<ULONG>(Control.size());
+                SegmentSize = 0U;
+            }
+
+            /** @brief 从已完成 WSARecvMsg 中解析远端地址与聚合步长。 */
+            auto FinalizeWinUro(const std::size_t TotalBytes) noexcept -> void
+            {
+                if (RawAddress.ss_family == AF_INET)
+                {
+                    Peer.resize(sizeof(sockaddr_in));
+                    std::memcpy(Peer.data(), &RawAddress, sizeof(sockaddr_in));
+                }
+                else if (RawAddress.ss_family == AF_INET6)
+                {
+                    Peer.resize(sizeof(sockaddr_in6));
+                    std::memcpy(Peer.data(), &RawAddress, sizeof(sockaddr_in6));
+                }
+                SegmentSize = TotalBytes;
+                for (auto* Header = WSA_CMSG_FIRSTHDR(&Message); Header != nullptr;
+                     Header = WSA_CMSG_NXTHDR(&Message, Header))
+                {
+                    if (Header->cmsg_level == IPPROTO_UDP && Header->cmsg_type == UDP_COALESCED_INFO &&
+                        Header->cmsg_len >= WSA_CMSG_LEN(sizeof(DWORD)))
+                    {
+                        DWORD Segment = 0;
+                        std::memcpy(&Segment, WSA_CMSG_DATA(Header), sizeof(Segment));
+                        if (Segment > 0U && Segment < TotalBytes)
+                        {
+                            SegmentSize = static_cast<std::size_t>(Segment);
+                            break;
+                        }
+                    }
+                }
+            }
+#endif
         };
 
         /**

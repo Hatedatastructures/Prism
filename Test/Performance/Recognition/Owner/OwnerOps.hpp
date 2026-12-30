@@ -1,4 +1,7 @@
-/** @file OwnerOps.hpp @brief 识别 owner 对照中使用的操作枚举。 */
+/**
+ * @file OwnerOps.hpp
+ * @brief 识别 owner 对照中使用的操作枚举。
+ */
 #pragma once
 
 #include <cstdint>

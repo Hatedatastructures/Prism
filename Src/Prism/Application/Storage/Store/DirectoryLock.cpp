@@ -1,4 +1,7 @@
-/** @file DirectoryLock.cpp @brief Application 存储目录单写锁的 OS 句柄管理。 */
+/**
+ * @file DirectoryLock.cpp
+ * @brief Application 存储目录单写锁的 OS 句柄管理。
+ */
 #include <Prism/Application/Storage/Store/DirectoryLock.hpp>
 
 #include <cerrno>

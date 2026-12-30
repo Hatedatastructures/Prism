@@ -1,4 +1,7 @@
-/** @file DrainFence.hpp @brief 真实计数与显式失败的可等待屏障。 */
+/**
+ * @file DrainFence.hpp
+ * @brief 真实计数与显式失败的可等待屏障。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/Reaper.hpp>

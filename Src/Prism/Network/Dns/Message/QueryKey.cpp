@@ -1,4 +1,7 @@
-/** @file QueryKey.cpp @brief DNS query wire 构建实现。 */
+/**
+ * @file QueryKey.cpp
+ * @brief DNS query wire 构建实现。
+ */
 #include <Prism/Network/Dns/Message/QueryKey.hpp>
 
 #include <string_view>

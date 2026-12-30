@@ -334,7 +334,12 @@ namespace Prism::Quic::Detail
     auto QuicCore::TryQueueFinPacket(const std::shared_ptr<StreamState>& State)
         -> std::expected<FinPacketAttempt, Prism::Fault::Failure>
     {
-        OutboundReservation Reservation{Self(), false};
+        auto Reserved = OutboundReservation::TryReserve(Self(), false);
+        if (!Reserved)
+        {
+            return FinPacketAttempt::Retry;
+        }
+        auto& Reservation = *Reserved;
         auto& Packet = Reservation.Packet();
         ngtcp2_path_storage PathStorage{};
         auto Local = LocalEndpoint();
@@ -443,6 +448,10 @@ namespace Prism::Quic::Detail
                     co_return std::unexpected(Prism::Fault::FromNative(ToStdError(Prism::Error::Canceled)));
                 if (Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
                     co_return std::unexpected(ClosedFailure(ToStdError(Prism::Error::BrokenPipe)));
+                if (!HasOutboundSpace())
+                {
+                    continue;
+                }
                 const auto Queued = TryQueueFinPacket(State);
                 if (!Queued)
                     co_return std::unexpected(Queued.error());
@@ -606,7 +615,9 @@ namespace Prism::Quic::Detail
                     {
                         break;
                     }
+                    auto Completed = std::move(SentBuffers.front());
                     SentBuffers.pop_front();
+                    RecycleSentData(std::move(Completed));
                     ++Popped;
                 }
                 if (Popped >= CompletedCount)

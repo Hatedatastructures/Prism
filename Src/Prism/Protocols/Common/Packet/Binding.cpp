@@ -1,4 +1,7 @@
-/** @file Binding.cpp @brief Common 包目标解析实现。 */
+/**
+ * @file Binding.cpp
+ * @brief Common 包目标解析实现。
+ */
 
 #include <Prism/Network/HostText.hpp>
 #include <Prism/Protocols/Common/Packet/Binding.hpp>

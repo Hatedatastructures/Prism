@@ -20,7 +20,7 @@ namespace Prism::Gun::Grpc::Detail
 {
     namespace
     {
-        constexpr std::size_t MaxDataSubmissionBytes = 32U * 1024U;
+        constexpr std::size_t MaxDataSubmissionBytes = H2::WideDataFrameBytes;
         constexpr std::size_t MessagePrefixBytes = 5U;
 
         [[nodiscard]] auto MakeMessagePrefix(const std::size_t PayloadBytes)
@@ -61,7 +61,7 @@ namespace Prism::Gun::Grpc::Detail
     auto ClientSession::PrepareRequest()
         -> std::expected<void, Prism::Fault::Failure>
     {
-        Session_->SendSettings();
+        Session_->SendSettings(H2::WideDataSettings);
         const auto Opened = Session_->OpenStream(MakeRequestHeaders(Config_.Path, Config_.Authority), false);
         if (!Opened)
         {
@@ -110,6 +110,8 @@ namespace Prism::Gun::Grpc::Detail
             }
         }
 
+        std::vector<std::byte>{}.swap(ReadBuffer_);
+        std::vector<std::byte>{}.swap(WriteBuffer_);
         const auto Closed = Transport_->Close();
         if (!Closed)
         {
@@ -208,9 +210,13 @@ namespace Prism::Gun::Grpc::Detail
     auto ClientSession::PumpResponseFrame()
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
-        std::array<std::byte, 16384> Buffer{};
-        const auto Part = co_await Transport_->ReadSome(Buffer);
-        if (Part.Bytes > Buffer.size())
+        constexpr std::size_t ReadChunkBytes = 65536U;
+        if (ReadBuffer_.size() < ReadChunkBytes)
+        {
+            ReadBuffer_.resize(ReadChunkBytes);
+        }
+        const auto Part = co_await Transport_->ReadSome(ReadBuffer_);
+        if (Part.Bytes > ReadBuffer_.size())
         {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
         }
@@ -222,7 +228,7 @@ namespace Prism::Gun::Grpc::Detail
         if (Part.Bytes != 0U)
         {
             std::error_code Error;
-            const auto Fed = Session_->Feed(std::span<const std::byte>(Buffer).first(Part.Bytes), Error);
+            const auto Fed = Session_->Feed(std::span<const std::byte>(ReadBuffer_).first(Part.Bytes), Error);
             if (!Fed || Error)
             {
                 if (Error)
@@ -279,7 +285,7 @@ namespace Prism::Gun::Grpc::Detail
         {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
         }
-        if (!Done_)
+        if (!Done_ && Session_->PendingOutputBytes() != 0U)
         {
             const auto Flushed = co_await Flush();
             if (!Flushed)
@@ -297,12 +303,12 @@ namespace Prism::Gun::Grpc::Detail
     [[nodiscard]] auto ServerSession::Run()
         -> Net::awaitable<Prism::Fault::Failure>
     {
-        Session_->SendSettings();
+        Session_->SendSettings(H2::WideDataSettings);
         if (!co_await Flush())
         {
             co_return Prism::Fault::Failure{Prism::Fault::Code::IoError};
         }
-        std::array<std::byte, 16384> Buffer{};
+        std::vector<std::byte> Buffer(65536U);
         while (Transport_ && Transport_->IsOpen())
         {
             const auto Part = co_await Transport_->ReadSome(Buffer);
@@ -350,7 +356,7 @@ namespace Prism::Gun::Grpc::Detail
             {
                 co_return Prism::Fault::Failure{PendingStatus};
             }
-            if (!co_await Flush())
+            if (Session_->PendingOutputBytes() != 0U && !co_await Flush())
             {
                 co_return Prism::Fault::Failure{Prism::Fault::Code::IoError};
             }
@@ -442,24 +448,27 @@ namespace Prism::Gun::Grpc::Detail
     [[nodiscard]] auto ServerSession::Flush()
         -> Net::awaitable<bool>
     {
-        std::vector<std::byte> Output;
-        if (!Session_->Collect(Output) || Output.empty())
+        constexpr std::size_t MaxRetainedWireBytes = 256U * 1024U;
+        WriteBuffer_.clear();
+        if (!Session_->CollectReusable(WriteBuffer_, MaxRetainedWireBytes) || WriteBuffer_.empty())
         {
             co_return true;
         }
         std::size_t Offset = 0;
-        while (Offset < Output.size())
+        while (Offset < WriteBuffer_.size())
         {
             const auto Part =
-                co_await Transport_->WriteSome(std::span<const std::byte>(Output).subspan(Offset));
+                co_await Transport_->WriteSome(std::span<const std::byte>(WriteBuffer_).subspan(Offset));
             const auto Error = Prism::Fault::ToNative(Part.Failure);
             const auto Written = Part.Bytes;
-            if (Error || Written == 0U || Written > Output.size() - Offset)
+            if (Error || Written == 0U || Written > WriteBuffer_.size() - Offset)
             {
+                WriteBuffer_.clear();
                 co_return false;
             }
             Offset += Written;
         }
+        WriteBuffer_.clear();
         co_return true;
     }
 
@@ -511,7 +520,7 @@ namespace Prism::Gun::Grpc::Detail
                 RecordControlFailure(Reset.error());
             return;
         }
-        for (const auto& Message : Messages)
+        for (auto& Message : Messages)
         {
             std::vector<std::byte> Response;
             if (Handler_)
@@ -520,7 +529,7 @@ namespace Prism::Gun::Grpc::Detail
             }
             else
             {
-                Response.assign(Message.begin(), Message.end());
+                Response = std::move(Message);
             }
             if (Response.size() > static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()))
             {

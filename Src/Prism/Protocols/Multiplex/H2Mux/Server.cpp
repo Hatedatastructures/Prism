@@ -1,4 +1,7 @@
-/** @file Server.cpp @brief H2Mux 连接根会话所有者实现。 */
+/**
+ * @file Server.cpp
+ * @brief H2Mux 连接根会话所有者实现。
+ */
 #include <Prism/Protocols/Multiplex/H2Mux/Server.hpp>
 
 #include <boost/asio/dispatch.hpp>
@@ -15,12 +18,27 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace Prism::Mux::H2Mux
 {
+    namespace
+    {
+        /** @brief 组装 H2Mux 服务端广告的流并发、最大帧与流窗口设置项。 */
+        [[nodiscard]] auto BuildServerSettings(const std::size_t MaxStreams) noexcept
+            -> std::array<Prism::Http2::SettingsEntry, 3>
+        {
+            const auto MaxAdvertised =
+                (std::min)(MaxStreams, static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()));
+            return {{{Prism::Http2::SettingsMaxConcurrentStreams, static_cast<std::uint32_t>(MaxAdvertised)},
+                {Prism::Http2::SettingsMaxFrameSize, Prism::Http2::WideDataFrameBytes},
+                {Prism::Http2::SettingsInitialWindowSize, Prism::Http2::WideReceiveStreamWindow}}};
+        }
+    } // namespace
 
     Http2Server::Http2Server(Prism::SharedIoTransport Inbound, const std::size_t MaxStreams,
         const bool DeferAccept)
@@ -164,11 +182,7 @@ namespace Prism::Mux::H2Mux
             co_return std::unexpected(Selected.error());
         co_await Net::dispatch(State_->Strand, Net::use_awaitable);
         State_->Plane = std::move(*Selected);
-        const auto MaxAdvertised = (std::min)(State_->MaxStreams,
-            static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()));
-        const std::array<Prism::Http2::SettingsEntry, 1> Settings{
-            {{Prism::Http2::SettingsMaxConcurrentStreams, static_cast<std::uint32_t>(MaxAdvertised)}}};
-        State_->Session->SendSettings(Settings);
+        State_->Session->SendSettings(BuildServerSettings(State_->MaxStreams));
         const auto SettingsFlush = co_await State_->Flush();
         if (SettingsFlush.CloseCanceled)
         {
@@ -179,11 +193,25 @@ namespace Prism::Mux::H2Mux
         {
             co_return std::unexpected(SettingsFlush.Error);
         }
-        std::array<std::byte, 16 * 1024> Buffer{};
+        std::vector<std::byte> Buffer(65536U);
+        std::size_t SyncReads = 0U;
         while (!State_->Closed && State_->Raw && State_->Raw->IsOpen())
         {
-            const auto Part = co_await State_->Plane->ReadSome(Buffer);
-            co_await Net::dispatch(State_->Strand, Net::use_awaitable);
+            std::optional<Prism::IoResult> Sync;
+            if (SyncReads < 4U)
+                Sync = State_->Plane->TryReadSomeSync(Buffer);
+            Prism::IoResult Part;
+            if (Sync)
+            {
+                Part = *Sync;
+                ++SyncReads;
+            }
+            else
+            {
+                SyncReads = 0U;
+                Part = co_await State_->Plane->ReadSome(Buffer);
+                co_await Net::dispatch(State_->Strand, Net::use_awaitable);
+            }
             if (Part.Bytes > Buffer.size())
             {
                 co_return std::unexpected(

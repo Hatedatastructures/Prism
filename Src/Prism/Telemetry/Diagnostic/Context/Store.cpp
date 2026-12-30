@@ -1,4 +1,7 @@
-/** @file Store.cpp @brief 有界诊断上下文存储池实现。 */
+/**
+ * @file Store.cpp
+ * @brief 有界诊断上下文存储池实现。
+ */
 #include <Prism/Infra/Text/Redaction.hpp>
 #include <Prism/Infra/Text/View.hpp>
 #include <Prism/Telemetry/Diagnostic/Context/Storage.hpp>

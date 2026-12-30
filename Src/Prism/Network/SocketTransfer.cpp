@@ -1,4 +1,7 @@
-/** @file SocketTransfer.cpp @brief 已接纳 socket 的跨 executor native owner 移交。 */
+/**
+ * @file SocketTransfer.cpp
+ * @brief 已接纳 socket 的跨 executor native owner 移交。
+ */
 #include <Prism/Network/SocketTransfer.hpp>
 
 #if defined(_WIN32)

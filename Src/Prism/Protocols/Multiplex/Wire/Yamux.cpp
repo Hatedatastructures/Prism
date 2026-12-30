@@ -1,4 +1,7 @@
-/** @file Yamux.cpp @brief Yamux wire 帧构建与解析实现。 */
+/**
+ * @file Yamux.cpp
+ * @brief Yamux wire 帧构建与解析实现。
+ */
 #include <Prism/Protocols/Multiplex/Yamux/Wire.hpp>
 
 #include <cstring>
@@ -79,7 +82,7 @@ namespace Prism::Mux::Yamux::Detail
     }
 
     auto BuildData(const Flags FlagsValue, const std::uint32_t StreamId,
-        const std::span<const std::uint8_t> Payload) noexcept
+        const std::span<const std::uint8_t> Payload)
         -> std::vector<std::uint8_t>
     {
         const FrameHeader Header{
@@ -87,7 +90,33 @@ namespace Prism::Mux::Yamux::Detail
             .flag = FlagsValue,
             .StreamId = StreamId,
         };
-        return Build(Header, Payload);
+        std::vector<std::uint8_t> Output;
+        BuildInto(Header, Payload, Output);
+        return Output;
+    }
+
+    auto BuildInto(const FrameHeader& Header, const std::span<const std::uint8_t> Payload,
+        std::vector<std::uint8_t>& Output)
+        -> void
+    {
+        Output.clear();
+        constexpr auto MaxUint32 = (std::numeric_limits<std::uint32_t>::max)();
+        if (Payload.size() > MaxUint32)
+        {
+            return;
+        }
+        auto HeaderCopy = Header;
+        if (HeaderCopy.Type == MessageType::Data)
+        {
+            HeaderCopy.length = static_cast<std::uint32_t>(Payload.size());
+        }
+        const auto EncodedHeader = BuildHeader(HeaderCopy);
+        Output.resize(FrameHdrsize + Payload.size());
+        std::memcpy(Output.data(), EncodedHeader.data(), FrameHdrsize);
+        if (!Payload.empty())
+        {
+            std::memcpy(Output.data() + FrameHdrsize, Payload.data(), Payload.size());
+        }
     }
 
     auto BuildFin(const std::uint32_t StreamId) noexcept

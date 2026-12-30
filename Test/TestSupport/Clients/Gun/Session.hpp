@@ -144,6 +144,8 @@ namespace Prism::Gun::Grpc::Detail
         std::shared_ptr<H2::Session> Session_;
         /** @brief 按流标识保存接纳、解析和待发送响应状态。 */
         boost::unordered_flat_map<std::int32_t, StreamState> Streams_;
+        /** @brief 复用的 HTTP/2 出站线缆缓冲，消除每次冲刷的堆分配。 */
+        std::vector<std::byte> WriteBuffer_;
         /** @brief 首个 HTTP/2 控制命令失败。 */
         Prism::Fault::Failure ControlFailure_{};
         /** @brief 是否已为至少一个已排空流提交成功 trailers。 */
@@ -265,26 +267,53 @@ namespace Prism::Gun::Grpc::Detail
         [[nodiscard]] auto SubmitRequest(std::span<const std::byte> Payload)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            const auto Wire = EncodeMessage(Payload);
-            if (Wire.empty() && !Payload.empty())
+            constexpr auto MaxLength = static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)());
+            if (Payload.size() > MaxLength)
             {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::OversizedMsg});
             }
+            const auto Length = static_cast<std::uint32_t>(Payload.size());
+            const std::array<std::byte, 5> Prefix{std::byte{0},
+                static_cast<std::byte>((Length >> 24U) & 0xFFU),
+                static_cast<std::byte>((Length >> 16U) & 0xFFU),
+                static_cast<std::byte>((Length >> 8U) & 0xFFU), static_cast<std::byte>(Length & 0xFFU)};
+            constexpr std::size_t ChunkBytes = H2::WideDataFrameBytes;
+            constexpr std::size_t FlushThreshold = 96U * 1024U;
+            const auto TotalBytes = Prefix.size() + Payload.size();
             std::size_t Offset = 0;
-            while (Offset < Wire.size())
+            while (Offset < TotalBytes)
             {
-                const auto Count = (std::min)(std::size_t{32U * 1024U}, Wire.size() - Offset);
-                const auto Last = Offset + Count == Wire.size();
-                const auto Chunk = std::span<const std::byte>(Wire).subspan(Offset, Count);
-                auto Status = Session_->SubmitData(StreamId_, Chunk, Last);
+                const auto Count = (std::min)(ChunkBytes, TotalBytes - Offset);
+                const auto Last = Offset + Count == TotalBytes;
+                std::span<const std::byte> FirstPart;
+                std::span<const std::byte> SecondPart;
+                if (Offset < Prefix.size())
+                {
+                    const auto PrefixTake = (std::min)(Count, Prefix.size() - Offset);
+                    FirstPart = std::span<const std::byte>(Prefix).subspan(Offset, PrefixTake);
+                    SecondPart = Payload.first(Count - PrefixTake);
+                }
+                else
+                {
+                    FirstPart = Payload.subspan(Offset - Prefix.size(), Count);
+                }
+                auto Status = Session_->SubmitDataParts(StreamId_, {FirstPart, SecondPart}, Last);
                 while (Status == H2::SubmitDataStatus::Blocked)
                 {
+                    if (Session_->PendingOutputBytes() != 0U)
+                    {
+                        const auto Flushed = co_await Flush();
+                        if (!Flushed)
+                        {
+                            co_return std::unexpected(Flushed.error());
+                        }
+                    }
                     const auto Pumped = co_await PumpResponseFrame();
                     if (!Pumped)
                     {
                         co_return std::unexpected(Pumped.error());
                     }
-                    Status = Session_->SubmitData(StreamId_, Chunk, Last);
+                    Status = Session_->SubmitDataParts(StreamId_, {FirstPart, SecondPart}, Last);
                 }
                 if (Status == H2::SubmitDataStatus::Closed)
                 {
@@ -295,17 +324,20 @@ namespace Prism::Gun::Grpc::Detail
                     co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
                 }
                 Offset += Count;
-                const auto Flushed = co_await Flush();
-                if (!Flushed)
+                if (Last || Session_->PendingOutputBytes() >= FlushThreshold)
                 {
-                    co_return std::unexpected(Flushed.error());
+                    const auto Flushed = co_await Flush();
+                    if (!Flushed)
+                    {
+                        co_return std::unexpected(Flushed.error());
+                    }
                 }
             }
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
         /**
-         * @brief 读取并处理一段最多 16 KiB 的远端输入。
+         * @brief 读取并处理一段最多 64 KiB 的远端输入。
          * @return 等待一次有界读取、HTTP/2 处理和必要输出完成；读取或处理失败时返回错误。
          * @note 保留首个读取终态和首个处理失败供最终结果重建。
          */
@@ -333,34 +365,44 @@ namespace Prism::Gun::Grpc::Detail
         [[nodiscard]] auto Flush()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            std::vector<std::byte> Output;
-            if (!Session_->Collect(Output) || Output.empty())
+            constexpr std::size_t MaxRetainedWireBytes = 256U * 1024U;
+            WriteBuffer_.clear();
+            if (!Session_->CollectReusable(WriteBuffer_, MaxRetainedWireBytes) || WriteBuffer_.empty())
             {
                 co_return std::expected<void, Prism::Fault::Failure>{};
             }
             std::size_t Offset = 0;
-            while (Offset < Output.size())
+            while (Offset < WriteBuffer_.size())
             {
                 const auto Part =
-                    co_await Transport_->WriteSome(std::span<const std::byte>(Output).subspan(Offset));
+                    co_await Transport_->WriteSome(std::span<const std::byte>(WriteBuffer_).subspan(Offset));
                 if (Part.Failure.Failed())
                 {
+                    WriteBuffer_.clear();
                     co_return std::unexpected(Part.Failure);
                 }
                 const auto Written = Part.Bytes;
                 if (Written == 0U)
                 {
+                    WriteBuffer_.clear();
                     co_return std::unexpected(
                         Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe)));
                 }
-                if (Written > Output.size() - Offset)
+                if (Written > WriteBuffer_.size() - Offset)
                 {
+                    WriteBuffer_.clear();
                     co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
                 }
                 Offset += Written;
             }
+            WriteBuffer_.clear();
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
+
+        /** @brief 复用的入站读取缓冲。 */
+        std::vector<std::byte> ReadBuffer_;
+        /** @brief 复用的出站线缆缓冲。 */
+        std::vector<std::byte> WriteBuffer_;
 
         /** @brief 共享持有的底层载体，并为其 HTTP/2 会话提供执行域。 */
         Prism::SharedIoTransport Transport_;

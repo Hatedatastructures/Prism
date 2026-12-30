@@ -101,7 +101,7 @@ namespace Prism::Network::Dns::Detail
      * @brief 执行 Resolver 后台维护循环
      * @tparam State Resolver 共享状态类型
      * @param StateObject 由共享指针持有的维护状态。
-     * @return 等待维护循环结束；每轮清理缓存、flight 和上游空闲连接。
+     * @return 等待维护循环结束；每轮清理缓存和上游空闲连接。
      */
     template <typename State>
     [[nodiscard]] inline auto MaintenanceLoop(std::shared_ptr<State> StateObject)
@@ -122,7 +122,6 @@ namespace Prism::Network::Dns::Detail
                 std::unique_lock Lock(StateObject->CacheGate_);
                 (void)StateObject->Cache_.EvictExpired();
             }
-            StateObject->Coalescer_.FlushCleanup();
             StateObject->Upstream_->ClearIdleConns();
         }
     }

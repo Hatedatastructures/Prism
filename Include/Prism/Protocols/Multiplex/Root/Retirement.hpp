@@ -1,4 +1,7 @@
-/** @file Retirement.hpp @brief mux root 的 engine/传输 物理退休回执。 */
+/**
+ * @file Retirement.hpp
+ * @brief mux root 的 engine/传输 物理退休回执。
+ */
 #pragma once
 #include <Prism/Protocols/Multiplex/Root/State.hpp>
 

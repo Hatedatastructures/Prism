@@ -4,7 +4,6 @@ set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Deviant.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Error.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Expected.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Sqlite.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/Affinity.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/CloseStore.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/Reaper.hpp"
@@ -32,13 +31,6 @@ set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/IngressGuard.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/Lifetime.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/WorkCount.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/AeadContext.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Base64.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Hkdf.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Operation.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/PasswordHash.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Random.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/ReplayFilter.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Http/RequestFields.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Http/ResponseFields.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Http/ResponseFraming.hpp"
@@ -53,7 +45,6 @@ PrismAddStaticTarget(PrismFoundation
     SOURCES
         Deviant.cpp
         Error.cpp
-        Sqlite.cpp
         Executor/CloseStore.cpp
         Executor/Reaper.cpp
         Executor/FatalState.cpp
@@ -72,11 +63,6 @@ PrismAddStaticTarget(PrismFoundation
         Support/IngressGuard.cpp
         Support/Lifetime.cpp
         Support/EntityId.cpp
-        Crypto/AeadContext.cpp
-        Crypto/Base64.cpp
-        Crypto/Hkdf.cpp
-        Crypto/Operation.cpp
-        Crypto/PasswordHash.cpp
         Http/CodingList.cpp
         Http/RequestFields.cpp
         Http/ResponseFields.cpp
@@ -89,6 +75,32 @@ PrismAddStaticTarget(PrismFoundation
     PRIVATE_HEADERS
         Http/CodingList.hpp
         Http/FieldText.hpp
+)
+
+PrismAddStaticTarget(PrismCrypto
+    SOURCES
+        Crypto/AeadContext.cpp
+        Crypto/Base64.cpp
+        Crypto/Hkdf.cpp
+        Crypto/Operation.cpp
+        Crypto/PasswordHash.cpp
+    HEADERS
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/AeadContext.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Base64.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Hkdf.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Operation.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/PasswordHash.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Random.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/ReplayFilter.hpp"
+)
+
+PrismAddStaticTarget(PrismStorageExec
+    SOURCES
+        Sqlite.cpp
+        Resource/Executor.cpp
+    HEADERS
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Sqlite.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Resource/Executor.hpp"
 )
 
 add_subdirectory(Lifecycle)

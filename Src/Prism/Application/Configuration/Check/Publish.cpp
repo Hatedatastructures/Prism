@@ -1,4 +1,7 @@
-/** @file Publish.cpp @brief Prism 公共设置的配置值校验实现。 */
+/**
+ * @file Publish.cpp
+ * @brief Prism 公共设置的配置值校验实现。
+ */
 #include <Prism/Application/Configuration/Check/Publish.hpp>
 
 #include <charconv>

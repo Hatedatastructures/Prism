@@ -1,4 +1,7 @@
-/** @file HistogramCatalog.hpp @brief 发布代次的数值归属到持久配置身份映射。 */
+/**
+ * @file HistogramCatalog.hpp
+ * @brief 发布代次的数值归属到持久配置身份映射。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Statistics/Analysis/HistogramModels.hpp>

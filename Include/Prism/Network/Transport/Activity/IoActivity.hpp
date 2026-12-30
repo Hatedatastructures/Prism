@@ -1,4 +1,7 @@
-/** @file IoActivity.hpp @brief 按需创建操作通知，完成退栈后在原域释放真实 owner。 */
+/**
+ * @file IoActivity.hpp
+ * @brief 按需创建操作通知，完成退栈后在原域释放真实 owner。
+ */
 #pragma once
 #include <Prism/Contracts/Io/TransportAction.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>

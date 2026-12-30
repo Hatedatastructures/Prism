@@ -1,4 +1,7 @@
-/** @file SmuxMulti.cpp @brief 通过真实 TCP 诊断 Smux 混合流接收。 */
+/**
+ * @file SmuxMulti.cpp
+ * @brief 通过真实 TCP 诊断 Smux 混合流接收。
+ */
 
 #include <Prism/Network/Transport/Reliable.hpp>
 #include <Prism/Protocols/Multiplex/Smux/Smux.hpp>

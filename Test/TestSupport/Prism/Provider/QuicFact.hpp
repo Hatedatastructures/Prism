@@ -13,7 +13,22 @@
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
+#if defined(_WIN32)
+#include <Mswsock.h>
+#include <Windows.h>
+#ifndef UDP_SEND_MSG_SIZE
+#define UDP_SEND_MSG_SIZE 2
+#endif
+#elif defined(__linux__)
+#include <cerrno>
+#include <netinet/udp.h>
+#include <sys/socket.h>
+#endif
+
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstring>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -68,9 +83,209 @@ namespace Prism::Testing::Quic
             co_return Error;
         }
 
+        [[nodiscard]] auto TrySendBatchSync(
+            const std::span<const std::span<const std::byte>> Payloads, const Udp::endpoint& Peer,
+            boost::system::error_code& OutError) noexcept
+            -> std::optional<std::size_t> override
+        {
+            if (!Socket_ || !Socket_->is_open())
+            {
+                OutError = boost::system::errc::make_error_code(boost::system::errc::operation_canceled);
+                return std::size_t{1U};
+            }
+            if (!Socket_->non_blocking())
+                return std::nullopt;
+            std::size_t SentCount = 0U;
+            while (SentCount < Payloads.size())
+            {
+                const auto UsoSent = TrySendUsoRun(Payloads, SentCount, Peer);
+                if (UsoSent > 0U)
+                {
+                    SentCount += UsoSent;
+                    continue;
+                }
+                const auto& Payload = Payloads[SentCount];
+                boost::system::error_code DirectError;
+                const auto Written =
+                    Socket_->send_to(Net::buffer(Payload.data(), Payload.size()), Peer, 0, DirectError);
+                if (!DirectError)
+                {
+                    if (Written != Payload.size())
+                    {
+                        if (SentCount == 0U)
+                        {
+                            OutError =
+                                boost::system::errc::make_error_code(boost::system::errc::message_size);
+                            return std::size_t{1U};
+                        }
+                        break;
+                    }
+                    ++SentCount;
+                    continue;
+                }
+                if (DirectError == Net::error::would_block || DirectError == Net::error::try_again)
+                    break;
+                if (SentCount == 0U)
+                {
+                    OutError = DirectError;
+                    return std::size_t{1U};
+                }
+                break;
+            }
+            if (SentCount == 0U)
+                return std::nullopt;
+            return SentCount;
+        }
+
+        [[nodiscard]] auto SendBatch(const std::span<const std::span<const std::byte>> Payloads,
+            const Udp::endpoint& Peer)
+            -> Net::awaitable<std::vector<boost::system::error_code>> override
+        {
+            std::vector<boost::system::error_code> Results;
+            Results.reserve(Payloads.size());
+            std::size_t Index = 0U;
+            while (Index < Payloads.size())
+            {
+                boost::system::error_code SyncError;
+                if (const auto Sync = TrySendBatchSync(Payloads.subspan(Index), Peer, SyncError))
+                {
+                    for (std::size_t Done = 0U; Done < *Sync; ++Done)
+                    {
+                        if (Done + 1U == *Sync)
+                            Results.push_back(SyncError);
+                        else
+                            Results.push_back(boost::system::error_code{});
+                    }
+                    Index += *Sync;
+                    if (SyncError)
+                        break;
+                    continue;
+                }
+                const auto Error = co_await SendTo(Payloads[Index], Peer);
+                Results.push_back(Error);
+                ++Index;
+                if (Error)
+                    break;
+            }
+            co_return Results;
+        }
+
     private:
+        [[nodiscard]] auto TrySendUsoRun(const std::span<const std::span<const std::byte>> Payloads,
+            const std::size_t StartIndex, const Udp::endpoint& Peer) noexcept
+            -> std::size_t
+        {
+            if (UsoUnsupported_ || StartIndex >= Payloads.size())
+                return 0U;
+            const auto& First = Payloads[StartIndex];
+            if (First.size() < 256U || First.size() > 1472U)
+                return 0U;
+            constexpr std::size_t StagingBytes = 64U * 1024U;
+            std::size_t RunLength = 1U;
+            std::size_t TotalBytes = First.size();
+            while (StartIndex + RunLength < Payloads.size())
+            {
+                const auto& Next = Payloads[StartIndex + RunLength];
+                if (Next.empty() || Next.size() > First.size() || TotalBytes + Next.size() > StagingBytes)
+                    break;
+                TotalBytes += Next.size();
+                ++RunLength;
+                if (Next.size() < First.size())
+                    break;
+            }
+            if (RunLength < 2U)
+                return 0U;
+            try
+            {
+                if (UsoStaging_.size() < StagingBytes)
+                    UsoStaging_.resize(StagingBytes);
+            }
+            catch (...)
+            {
+                return 0U;
+            }
+            std::size_t Offset = 0U;
+            for (std::size_t Segment = 0U; Segment < RunLength; ++Segment)
+            {
+                const auto& Chunk = Payloads[StartIndex + Segment];
+                std::memcpy(UsoStaging_.data() + Offset, Chunk.data(), Chunk.size());
+                Offset += Chunk.size();
+            }
+#if defined(_WIN32)
+            auto SendMsg = reinterpret_cast<LPFN_WSASENDMSG>(UsoSendFn_);
+            if (SendMsg == nullptr)
+            {
+                GUID Guid = WSAID_WSASENDMSG;
+                DWORD Bytes = 0;
+                if (::WSAIoctl(Socket_->native_handle(), SIO_GET_EXTENSION_FUNCTION_POINTER, &Guid,
+                        sizeof(Guid), &SendMsg, sizeof(SendMsg), &Bytes, nullptr, nullptr) != 0 ||
+                    SendMsg == nullptr)
+                {
+                    UsoUnsupported_ = true;
+                    return 0U;
+                }
+                UsoSendFn_ = reinterpret_cast<void*>(SendMsg);
+            }
+            WSABUF Buffer{static_cast<ULONG>(Offset), reinterpret_cast<CHAR*>(UsoStaging_.data())};
+            std::array<std::uint8_t, WSA_CMSG_SPACE(sizeof(DWORD))> Control{};
+            WSAMSG Message{};
+            Message.name = const_cast<sockaddr*>(Peer.data());
+            Message.namelen = static_cast<int>(Peer.size());
+            Message.lpBuffers = &Buffer;
+            Message.dwBufferCount = 1;
+            Message.Control.buf = reinterpret_cast<char*>(Control.data());
+            Message.Control.len = static_cast<ULONG>(Control.size());
+            auto* Header = WSA_CMSG_FIRSTHDR(&Message);
+            Header->cmsg_level = IPPROTO_UDP;
+            Header->cmsg_type = UDP_SEND_MSG_SIZE;
+            Header->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
+            *reinterpret_cast<DWORD*>(WSA_CMSG_DATA(Header)) = static_cast<DWORD>(First.size());
+            DWORD Sent = 0;
+            const auto Result = SendMsg(Socket_->native_handle(), &Message, 0, &Sent, nullptr, nullptr);
+            if (Result == 0 && Sent == Offset)
+                return RunLength;
+            const auto Err = ::WSAGetLastError();
+            if (Result != 0 && (Err == WSAEINVAL || Err == WSAEPFNOSUPPORT || Err == WSAEOPNOTSUPP ||
+                                   Err == WSAEPROTONOSUPPORT))
+                UsoUnsupported_ = true;
+            return 0U;
+#elif defined(__linux__) && defined(UDP_SEGMENT)
+            iovec Buffer{UsoStaging_.data(), Offset};
+            std::array<std::uint8_t, CMSG_SPACE(sizeof(std::uint16_t))> Control{};
+            msghdr Message{};
+            Message.msg_name = const_cast<sockaddr*>(Peer.data());
+            Message.msg_namelen = static_cast<socklen_t>(Peer.size());
+            Message.msg_iov = &Buffer;
+            Message.msg_iovlen = 1;
+            Message.msg_control = Control.data();
+            Message.msg_controllen = Control.size();
+            auto* Header = CMSG_FIRSTHDR(&Message);
+            Header->cmsg_level = SOL_UDP;
+            Header->cmsg_type = UDP_SEGMENT;
+            Header->cmsg_len = CMSG_LEN(sizeof(std::uint16_t));
+            const auto SegmentSize = static_cast<std::uint16_t>(First.size());
+            std::memcpy(CMSG_DATA(Header), &SegmentSize, sizeof(SegmentSize));
+            const auto Sent = ::sendmsg(Socket_->native_handle(), &Message, MSG_DONTWAIT);
+            if (Sent >= 0 && static_cast<std::size_t>(Sent) == Offset)
+                return RunLength;
+            if (Sent < 0 && (errno == EINVAL || errno == EOPNOTSUPP || errno == ENOPROTOOPT))
+                UsoUnsupported_ = true;
+            return 0U;
+#else
+            (void)Peer;
+            UsoUnsupported_ = true;
+            return 0U;
+#endif
+        }
+
         /** @brief 测试发送端共享持有的 UDP socket。 */
         std::shared_ptr<Udp::socket> Socket_;
+        /** @brief 是否已确认平台不支持 USO 分段发送。 */
+        bool UsoUnsupported_{false};
+        /** @brief 缓存的 Windows WSASendMsg 指针。 */
+        void* UsoSendFn_{nullptr};
+        /** @brief 聚合分段发送暂存区。 */
+        std::vector<std::byte> UsoStaging_;
     };
 
     /**

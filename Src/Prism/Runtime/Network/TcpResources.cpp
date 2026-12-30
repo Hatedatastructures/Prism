@@ -1,4 +1,7 @@
-/** @file TcpResources.cpp @brief 多 listener 共享准入资源的创建与统一排空。 */
+/**
+ * @file TcpResources.cpp
+ * @brief 多 listener 共享准入资源的创建与统一排空。
+ */
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Runtime/Detail/TcpData.hpp>
 #include <Prism/Runtime/Network/TcpResources.hpp>

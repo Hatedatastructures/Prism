@@ -1,4 +1,7 @@
-/** @file CommandOutcome.cpp @brief 稳定映射配置错误结果。 */
+/**
+ * @file CommandOutcome.cpp
+ * @brief 稳定映射配置错误结果。
+ */
 
 #include <Prism/Application/Configuration/Check/CommandOutcome.hpp>
 

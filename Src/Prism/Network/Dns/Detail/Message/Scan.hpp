@@ -1,4 +1,7 @@
-/** @file Scan.hpp @brief DNS 记录扫描、TTL 观察与池地址提交的唯一实现。 */
+/**
+ * @file Scan.hpp
+ * @brief DNS 记录扫描、TTL 观察与池地址提交的唯一实现。
+ */
 #pragma once
 
 #include <Prism/Network/Dns/Detail/Message/Record.hpp>

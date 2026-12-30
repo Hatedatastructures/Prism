@@ -1,4 +1,7 @@
-/** @file Readings.cpp @brief 严格解析管理 API 历史、公开目录和当前额度参数。 */
+/**
+ * @file Readings.cpp
+ * @brief 严格解析管理 API 历史、公开目录和当前额度参数。
+ */
 #include <Prism/Application/Admin/Routes/Admin.hpp>
 #include <Prism/Application/Admin/Routes/RequestParser.hpp>
 #include <Prism/Telemetry/Statistics/Analysis/HistogramSeries.hpp>

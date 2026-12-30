@@ -1,4 +1,7 @@
-/** @file PathRotation.hpp @brief 诊断输出文件的归档与轮转辅助实现。 */
+/**
+ * @file PathRotation.hpp
+ * @brief 诊断输出文件的归档与轮转辅助实现。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Diagnostic/Sink/Path.hpp>

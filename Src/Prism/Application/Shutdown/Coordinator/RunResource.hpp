@@ -1,6 +1,6 @@
 /**
  * @file RunResource.hpp
- * @brief 应用停机后段的周期 timer 取消与已完成资源释放 owner。
+ * @brief 应用停机时撤销信号、取消定时器并释放已完成的资源。
  */
 #pragma once
 
@@ -8,11 +8,15 @@
 #include <Prism/Application/Startup/State.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 
+#include <boost/asio/signal_set.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/system/error_code.hpp>
 
+#include <atomic>
 #include <exception>
 #include <expected>
 #include <memory>
+#include <system_error>
 #include <utility>
 
 namespace Prism::Application::Shutdown::Detail
@@ -21,6 +25,35 @@ namespace Prism::Application::Shutdown::Detail
     namespace Net = boost::asio;
     /** @brief 资源释放或线程等待的成功状态与失败原因。 */
     using ReleaseOutcome = std::expected<void, Prism::Fault::Failure>;
+
+    /**
+     * @brief 取消进程信号等待并移除本应用登记的信号。
+     * @param Runtime 由控制线程独占操作信号集的应用状态。
+     * @return 两步均成功或未注册时成功，否则返回首个原生错误并保留待清理标志。
+     * @note 取消回调由控制事件循环交付；已经到达的信号仍经过同一停机门控。
+     */
+    [[nodiscard]] inline auto DisarmSignals(App::AppState& Runtime) noexcept
+        -> ReleaseOutcome
+    {
+        if (!Runtime.SignalsArmed.load(std::memory_order_acquire))
+        {
+            return {};
+        }
+        boost::system::error_code CancelError;
+        boost::system::error_code ClearError;
+        Runtime.Signals.cancel(CancelError);
+        Runtime.Signals.clear(ClearError);
+        if (CancelError)
+        {
+            return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(CancelError)));
+        }
+        if (ClearError)
+        {
+            return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(ClearError)));
+        }
+        Runtime.SignalsArmed.store(false, std::memory_order_release);
+        return {};
+    }
 
     /**
      * @brief 取消应用周期 timer 并保留原生取消失败。

@@ -1,4 +1,7 @@
-/** @file Admin.hpp @brief Operations 回复交付后的入口退休。 */
+/**
+ * @file Admin.hpp
+ * @brief Operations 回复交付后的入口退休。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Controller.hpp>

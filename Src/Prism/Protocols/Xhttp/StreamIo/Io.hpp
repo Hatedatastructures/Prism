@@ -16,7 +16,7 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
-#include <boost/asio/experimental/concurrent_channel.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
@@ -26,9 +26,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <tuple>
@@ -82,11 +84,11 @@ namespace Prism::Xhttp::Detail
         using CloseCb = std::function<Prism::Fault::Failure()>;
 
         /**
-         * @brief 请求归还已读取数据所占的接收信用。
+         * @brief 同步归还已读取数据所占的接收信用。
          * @param 1 本次实际交付的接收字节数。
-         * @return 等待信用处理结束；失败时返回原因。
+         * @return 信用归还与控制帧移交成功返回空值；失败时返回原因。
          */
-        using ConsumeCb = std::function<Net::awaitable<WriteResult>(std::size_t)>;
+        using ConsumeCb = std::function<WriteResult(std::size_t)>;
 
         /** @brief 保存 Stream-one 传输使用的执行器和数据面回调。 */
         struct Options final
@@ -319,6 +321,14 @@ namespace Prism::Xhttp::Detail
         [[nodiscard]] auto ShutdownPartial()
             -> Net::awaitable<Prism::Fault::Failure>;
 
+        /**
+         * @brief 尝试同步读取已缓冲的流数据并归还接收信用，无数据时返回空值。
+         * @param[out] Buffer 接收数据。
+         * @return 命中同步读取或终态时返回结果，否则返回 std::nullopt。
+         */
+        [[nodiscard]] auto TryReadPartialSync(std::span<std::byte> Buffer) noexcept
+            -> std::optional<Prism::IoResult>;
+
     private:
         /**
          * @brief 获取本传输的共享 owner。
@@ -454,9 +464,8 @@ namespace Prism::Xhttp::Detail
                 Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
         }
 
-        /** @brief 按序交付接收 DATA 或零长终止标记的通道。 */
-        using ChannelType =
-            Net::experimental::concurrent_channel<void(boost::system::error_code, std::vector<std::byte>)>;
+        /** @brief 单执行域唤醒读取等待者的轻量通知通道。 */
+        using ChannelType = Net::experimental::channel<void(boost::system::error_code)>;
 
         /** @brief 传输和通知通道使用的执行器。 */
         Net::any_io_executor Ex_;
@@ -467,16 +476,16 @@ namespace Prism::Xhttp::Detail
         /** @brief 请求外层 owner 关闭实际载体的回调。 */
         CloseCb CloseOwner_;
 
-        /** @brief 从读取装配侧接收 DATA 与终态标记的通道。 */
+        /** @brief 唤醒读取等待者的单槽信号通道。 */
         ChannelType Notify_;
 
-        /** @brief 当前部分消费的接收数据块。 */
-        std::vector<std::byte> RxCurrent_;
+        /** @brief 已接收、尚未消费的合并数据块队列。 */
+        std::deque<std::vector<std::byte>> Rx_;
 
-        /** @brief 通道不可立即接收时暂存的已接收数据。 */
-        std::vector<std::byte> RxOverflow_;
+        /** @brief 复用的接收块池（最多保留 4 块），关闭时释放。 */
+        std::vector<std::vector<std::byte>> SpareRxPool_;
 
-        /** @brief RxCurrent_ 中下一个待交付位置。 */
+        /** @brief 队首接收块中下一个待交付位置。 */
         std::size_t RxOffset_{0};
 
         /** @brief 当前、溢出及通道中尚未交付的字节总数。 */

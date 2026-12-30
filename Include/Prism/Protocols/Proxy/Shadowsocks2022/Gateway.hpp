@@ -1,4 +1,7 @@
-/** @file Gateway.hpp @brief SS2022 raw UDP peer、账户租约、在途 I/O 及真实 drain owner。 */
+/**
+ * @file Gateway.hpp
+ * @brief SS2022 raw UDP peer、账户租约、在途 I/O 及真实 drain owner。
+ */
 #pragma once
 #include <Prism/Contracts/Packet/Raw.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

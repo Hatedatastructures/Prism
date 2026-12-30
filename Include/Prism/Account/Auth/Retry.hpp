@@ -1,4 +1,7 @@
-/** @file Retry.hpp @brief 账户短暂竞争时的有界异步认证重试。 */
+/**
+ * @file Retry.hpp
+ * @brief 账户短暂竞争时的有界异步认证重试。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/Port.hpp>

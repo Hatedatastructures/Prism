@@ -1,4 +1,7 @@
-/** @file Upstream.cpp @brief 多上游 DNS 门面的非模板实现。 */
+/**
+ * @file Upstream.cpp
+ * @brief 多上游 DNS 门面的非模板实现。
+ */
 #include <Prism/Network/Dns/Detail/Message/Wire.hpp>
 #include <Prism/Network/Dns/Detail/Upstream/State.hpp>
 #include <Prism/Network/Dns/Upstream/Upstream.hpp>

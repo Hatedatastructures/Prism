@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief HTTP/1 typed factory 的 admission 与真实退休 owner。 */
+/**
+ * @file Binding.hpp
+ * @brief HTTP/1 typed factory 的 admission 与真实退休 owner。
+ */
 #pragma once
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>

@@ -1,4 +1,7 @@
-/** @file State.cpp @brief H2Mux 连接分发、排空与关闭实现。 */
+/**
+ * @file State.cpp
+ * @brief H2Mux 连接分发、排空与关闭实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/IoAdapter.hpp>
 #include <Prism/Protocols/Multiplex/H2Mux/State.hpp>
@@ -190,6 +193,12 @@ namespace Prism::Mux::H2Mux
                 Session->SubmitHeaders(StreamId, Prism::Http2::HeaderList{{":status", "400"}}, true);
             if (!Rejected)
                 RecordFailure(Rejected.error());
+            else if (!EndStream)
+            {
+                const auto Reset = Session->ResetStream(StreamId, Prism::Http2::ErrorCancel);
+                if (!Reset)
+                    RecordFailure(Reset.error());
+            }
             return;
         }
         if (!IsConnect)
@@ -198,6 +207,12 @@ namespace Prism::Mux::H2Mux
                 Prism::Http2::HeaderList{{":status", "405"}, {"allow", "CONNECT"}}, true);
             if (!Rejected)
                 RecordFailure(Rejected.error());
+            else if (!EndStream)
+            {
+                const auto Reset = Session->ResetStream(StreamId, Prism::Http2::ErrorCancel);
+                if (!Reset)
+                    RecordFailure(Reset.error());
+            }
             return;
         }
         const auto QuotaUsed = static_cast<std::size_t>(std::count_if(Streams.begin(), Streams.end(),
@@ -547,6 +562,7 @@ namespace Prism::Mux::H2Mux
             RawDrained = false;
             const auto TaskResult = co_await Tasks->Drain();
             co_await Net::dispatch(Strand, Net::use_awaitable);
+            std::vector<std::byte>{}.swap(WireBuffer_);
             TasksDrained = static_cast<bool>(TaskResult);
             if (!TaskResult)
                 RecordFailure(TaskResult.error());
@@ -720,7 +736,15 @@ namespace Prism::Mux::H2Mux
         while (Offset < Data.size())
         {
             const auto Remaining = Data.size() - Offset;
-            const auto Part = co_await Endpoint->WriteSome(Data.subspan(Offset));
+            Prism::IoResult Part;
+            if (const auto Sync = Endpoint->TryWriteSomeSync(Data.subspan(Offset)))
+            {
+                Part = *Sync;
+            }
+            else
+            {
+                Part = co_await Endpoint->WriteSome(Data.subspan(Offset));
+            }
             if (Part.Failure.Failed())
                 co_return std::unexpected(Part.Failure);
             if (Part.Bytes == 0)
@@ -817,20 +841,27 @@ namespace Prism::Mux::H2Mux
             {
                 // 多流并发时先让出一个 executor turn，让相邻流把帧加入同一批；
                 // 连续未命中后固定窗口退避，避免顺序稀疏写者每帧支付额外调度。
-                if (Immediate)
+                if (Immediate && Owner->Streams.size() >= CoalescingStreams && Owner->Session &&
+                    Owner->Session->PendingOutputBytes() < CoalescingMaximumPendingBytes)
+                {
                     co_await Owner->CoalesceImmediateFlush();
+                }
                 Owner->FlushInProgress.store(true, std::memory_order_release);
                 if (Owner->FlushFailure)
                     Result = *Owner->FlushFailure;
                 else
                 {
-                    std::vector<std::byte> Wire;
+                    constexpr std::size_t MaxRetainedWireBytes = 256U * 1024U;
+                    Owner->WireBuffer_.clear();
                     // 一次只交付取得写权时排队的帧；后续帧属于下一批。
-                    if (Owner->Session->Collect(Wire))
+                    if (Owner->Session->CollectReusable(Owner->WireBuffer_, MaxRetainedWireBytes))
                     {
-                        const auto Written = co_await Owner->WriteAll(Wire);
+                        const auto Written = co_await Owner->WriteAll(Owner->WireBuffer_);
                         if (!Written)
                             Result.Error = Written.error();
+                        Owner->WireBuffer_.clear();
+                        if (Owner->WireBuffer_.capacity() > MaxRetainedWireBytes)
+                            std::vector<std::byte>{}.swap(Owner->WireBuffer_);
                     }
                 }
             }

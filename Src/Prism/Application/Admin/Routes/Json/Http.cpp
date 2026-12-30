@@ -1,4 +1,7 @@
-/** @file Http.cpp @brief Operations stream JSON 的编译单元实现。 */
+/**
+ * @file Http.cpp
+ * @brief Operations stream JSON 的编译单元实现。
+ */
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>
 #include <Prism/Application/Admin/Routes/Json/Admin.hpp>
 #include <Prism/Application/Admin/Routes/Json/Event.hpp>

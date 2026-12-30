@@ -1,4 +1,7 @@
-/** @file Admin.cpp @brief 管理查询 JSON 编码实现。 */
+/**
+ * @file Admin.cpp
+ * @brief 管理查询 JSON 编码实现。
+ */
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>
 #include <Prism/Application/Admin/Routes/Json/Admin.hpp>
 #include <Prism/Application/Admin/Routes/Json/Flow.hpp>

@@ -133,7 +133,7 @@ namespace Prism::Xhttp::Detail
     [[nodiscard]] auto OpenSplitClientStreams(const std::shared_ptr<SplitCli>& State)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        State->Session->SendSettings();
+        State->Session->SendSettings(h2::WideDataSettings);
         const auto DownPath = MakeSplitPath(State->Cfg.Path, State->SessionId);
         if (State->Cfg.Mode == "StreamUp")
         {
@@ -249,6 +249,8 @@ namespace Prism::Xhttp::Detail
             if (Failure.Succeeded())
                 Failure = {Prism::Fault::Code::Eof};
         }
+        if (State->Session)
+            State->Session->CloseWrites();
         if (State->Transport->DrainTerminalPending())
         {
             CloseSplitClient(State);
@@ -439,6 +441,7 @@ namespace Prism::Xhttp::Detail
             co_return std::unexpected(Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe)));
         }
         std::size_t Offset = 0;
+        std::size_t PendingFlush = 0;
         bool EmptySubmitted = false;
         while (Offset < Data.size() || !EmptySubmitted)
         {
@@ -451,6 +454,7 @@ namespace Prism::Xhttp::Detail
                 const auto Flushed = co_await FlushSplitClient(Owner);
                 if (!Flushed)
                     co_return std::unexpected(Flushed.error());
+                PendingFlush = 0;
                 const auto Writable = co_await Owner->Session->AwaitWritable(StreamId, Count);
                 if (!Writable)
                     co_return std::unexpected(Writable.error());
@@ -465,10 +469,15 @@ namespace Prism::Xhttp::Detail
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             Offset += Count;
+            PendingFlush += Count;
             EmptySubmitted = true;
-            const auto Flushed = co_await FlushSplitClient(Owner);
-            if (!Flushed)
-                co_return std::unexpected(Flushed.error());
+            if (Last || PendingFlush >= 64U * 1024U)
+            {
+                const auto Flushed = co_await FlushSplitClient(Owner);
+                if (!Flushed)
+                    co_return std::unexpected(Flushed.error());
+                PendingFlush = 0;
+            }
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }

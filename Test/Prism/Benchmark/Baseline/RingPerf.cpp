@@ -1,4 +1,7 @@
-/** @file RingPerf.cpp @brief 测量不同终态前缀下事件环的稳态写入。 */
+/**
+ * @file RingPerf.cpp
+ * @brief 测量不同终态前缀下事件环的稳态写入。
+ */
 #include <Prism/Telemetry/Statistics/EventRing.hpp>
 
 #include <benchmark/benchmark.h>

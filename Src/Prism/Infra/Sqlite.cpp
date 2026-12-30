@@ -84,7 +84,12 @@ namespace Prism::Storage
     auto Statement::Text(const int Index, const std::string_view Value)
         -> void
     {
-        Check(sqlite3_bind_text64(Value_, Index, Value.data(), Value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
+        const char* Data = "";
+        if (!Value.empty())
+        {
+            Data = Value.data();
+        }
+        Check(sqlite3_bind_text64(Value_, Index, Data, Value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
     }
 
     auto Statement::Integer(const int Index, const std::int64_t Value)

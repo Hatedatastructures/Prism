@@ -199,6 +199,56 @@ namespace Prism::Executor
             CheckSerialIoExecutorBit<6>(Executor, Fn) || CheckSerialIoExecutorBit<7>(Executor, Fn);
     }
 
+    /** @brief 检查指定属性位组合的 io_context::basic_executor_type 并回调访问器。 */
+    template <std::uintptr_t Bit, typename Visitor>
+    [[nodiscard]] inline auto CheckIoExecutorBit(const boost::asio::any_io_executor& Executor,
+        Visitor&& Fn) noexcept -> bool
+    {
+        using Inner = boost::asio::io_context::basic_executor_type<std::allocator<void>, Bit>;
+        if (const auto* Io = Executor.target<Inner>())
+        {
+            Fn(*Io);
+            return true;
+        }
+        return false;
+    }
+
+    /** @brief 匹配所有属性位组合的 io_context::basic_executor_type。 */
+    template <typename Visitor>
+    [[nodiscard]] inline auto VisitIoExecutor(const boost::asio::any_io_executor& Executor,
+        Visitor&& Fn) noexcept -> bool
+    {
+        return CheckIoExecutorBit<0>(Executor, Fn) || CheckIoExecutorBit<1>(Executor, Fn) ||
+            CheckIoExecutorBit<2>(Executor, Fn) || CheckIoExecutorBit<3>(Executor, Fn) ||
+            CheckIoExecutorBit<4>(Executor, Fn) || CheckIoExecutorBit<5>(Executor, Fn) ||
+            CheckIoExecutorBit<6>(Executor, Fn) || CheckIoExecutorBit<7>(Executor, Fn);
+    }
+
+    /** @brief 检查指定属性位组合的 strand<io_context::basic_executor_type> 并回调访问器。 */
+    template <std::uintptr_t Bit, typename Visitor>
+    [[nodiscard]] inline auto CheckIoStrandBit(const boost::asio::any_io_executor& Executor,
+        Visitor&& Fn) noexcept -> bool
+    {
+        using Inner = boost::asio::io_context::basic_executor_type<std::allocator<void>, Bit>;
+        if (const auto* Strand = Executor.target<boost::asio::strand<Inner>>())
+        {
+            Fn(*Strand);
+            return true;
+        }
+        return false;
+    }
+
+    /** @brief 匹配所有属性位组合的轻量 strand<io_context::basic_executor_type>。 */
+    template <typename Visitor>
+    [[nodiscard]] inline auto VisitIoStrand(const boost::asio::any_io_executor& Executor,
+        Visitor&& Fn) noexcept -> bool
+    {
+        return CheckIoStrandBit<0>(Executor, Fn) || CheckIoStrandBit<1>(Executor, Fn) ||
+            CheckIoStrandBit<2>(Executor, Fn) || CheckIoStrandBit<3>(Executor, Fn) ||
+            CheckIoStrandBit<4>(Executor, Fn) || CheckIoStrandBit<5>(Executor, Fn) ||
+            CheckIoStrandBit<6>(Executor, Fn) || CheckIoStrandBit<7>(Executor, Fn);
+    }
+
     /**
      * @brief 复用已有串行执行器/strand，或优先拆包底层 io_context 执行器建立轻量 strand。
      * @param Executor 原执行器。
@@ -208,18 +258,16 @@ namespace Prism::Executor
         -> boost::asio::any_io_executor
     {
         if (VisitSerialIoExecutor(Executor, [](const auto&) noexcept {}) ||
-            Executor.target<boost::asio::strand<boost::asio::io_context::executor_type>>() ||
+            VisitIoStrand(Executor, [](const auto&) noexcept {}) ||
             Executor.target<boost::asio::strand<boost::asio::any_io_executor>>())
         {
             return Executor;
         }
-        if (const auto* Io = Executor.target<boost::asio::io_context::executor_type>())
+        boost::asio::any_io_executor Result;
+        if (VisitIoExecutor(Executor, [&Result](const auto& Io)
+                { Result = boost::asio::make_strand(Io.context().get_executor()); }))
         {
-            return boost::asio::make_strand(*Io);
-        }
-        if (const auto* Io = Executor.target<TrackedIoExecutor>())
-        {
-            return boost::asio::make_strand(Io->context().get_executor());
+            return Result;
         }
         return boost::asio::make_strand(std::move(Executor));
     }
@@ -236,18 +284,16 @@ namespace Prism::Executor
         {
             return Executor;
         }
-        if (const auto* Io = Executor.target<boost::asio::io_context::executor_type>())
+        boost::asio::any_io_executor Result;
+        if (VisitIoExecutor(Executor, [&Result](const auto& Io)
+                { Result = boost::asio::make_strand(Io.context().get_executor()); }))
         {
-            return boost::asio::make_strand(*Io);
+            return Result;
         }
-        if (const auto* Strand =
-                Executor.target<boost::asio::strand<boost::asio::io_context::executor_type>>())
+        if (VisitIoStrand(Executor, [&Result](const auto& Strand)
+                { Result = boost::asio::make_strand(Strand.get_inner_executor().context().get_executor()); }))
         {
-            return boost::asio::make_strand(Strand->get_inner_executor());
-        }
-        if (const auto* Io = Executor.target<TrackedIoExecutor>())
-        {
-            return boost::asio::make_strand(Io->context().get_executor());
+            return Result;
         }
         if (const auto* Strand = Executor.target<boost::asio::strand<boost::asio::any_io_executor>>())
         {
@@ -265,7 +311,7 @@ namespace Prism::Executor
         -> bool
     {
         return VisitSerialIoExecutor(Executor, [](const auto&) noexcept {}) ||
-            Executor.target<boost::asio::strand<boost::asio::io_context::executor_type>>() != nullptr ||
+            VisitIoStrand(Executor, [](const auto&) noexcept {}) ||
             Executor.target<boost::asio::strand<boost::asio::any_io_executor>>() != nullptr;
     }
 
@@ -283,10 +329,10 @@ namespace Prism::Executor
         {
             return Running;
         }
-        if (const auto* Strand =
-                Executor.target<boost::asio::strand<boost::asio::io_context::executor_type>>())
+        if (VisitIoStrand(Executor,
+                [&Running](const auto& Strand) noexcept { Running = Strand.running_in_this_thread(); }))
         {
-            return Strand->running_in_this_thread();
+            return Running;
         }
         if (const auto* Strand = Executor.target<boost::asio::strand<boost::asio::any_io_executor>>())
         {
@@ -307,13 +353,11 @@ namespace Prism::Executor
         {
             return true;
         }
-        if (const auto* Io = Executor.target<boost::asio::io_context::executor_type>())
+        bool Running = false;
+        if (VisitIoExecutor(Executor,
+                [&Running](const auto& Io) noexcept { Running = Io.running_in_this_thread(); }))
         {
-            return Io->running_in_this_thread();
-        }
-        if (const auto* Io = Executor.target<TrackedIoExecutor>())
-        {
-            return Io->running_in_this_thread();
+            return Running;
         }
         return false;
     }
@@ -332,18 +376,15 @@ namespace Prism::Executor
         {
             return Extracted;
         }
-        if (const auto* Io = Executor.target<boost::asio::io_context::executor_type>())
+        if (VisitIoExecutor(Executor,
+                [&Extracted](const auto& Io) noexcept { Extracted = Io.context().get_executor(); }))
         {
-            return *Io;
+            return Extracted;
         }
-        if (const auto* Io = Executor.target<TrackedIoExecutor>())
+        if (VisitIoStrand(Executor, [&Extracted](const auto& Strand) noexcept
+                { Extracted = Strand.get_inner_executor().context().get_executor(); }))
         {
-            return Io->context().get_executor();
-        }
-        if (const auto* Strand =
-                Executor.target<boost::asio::strand<boost::asio::io_context::executor_type>>())
-        {
-            return Strand->get_inner_executor();
+            return Extracted;
         }
         if (const auto* Strand = Executor.target<boost::asio::strand<boost::asio::any_io_executor>>())
         {

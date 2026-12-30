@@ -75,6 +75,8 @@ namespace Prism::Boundary
             BoundaryDispatchEventHandler OnEvent;
             /** @brief 只查询既有 QUIC owner；未命中才允许 raw 与 unknown admission。 */
             std::function<QuicAdmissionDisposition(const BoundaryPacketView&)> QuicKnown;
+            /** @brief 可选的既有 QUIC 批量投递回调；返回接纳的连续前缀包数。 */
+            std::function<std::size_t(std::span<const BoundaryPacketView>)> QuicKnownBatch;
         };
 
         /**

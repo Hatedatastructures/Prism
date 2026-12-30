@@ -1,4 +1,7 @@
-/** @file NetDialTypes.hpp @brief 拨号性能方案、参数和测量结果。 */
+/**
+ * @file NetDialTypes.hpp
+ * @brief 拨号性能方案、参数和测量结果。
+ */
 #pragma once
 
 #include <Prism/Network/Dialer/Dialer.hpp>

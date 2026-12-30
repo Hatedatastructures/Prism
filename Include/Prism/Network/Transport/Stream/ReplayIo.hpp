@@ -1,4 +1,7 @@
-/** @file ReplayIo.hpp @brief 有界候选捕获和回放载体。 */
+/**
+ * @file ReplayIo.hpp
+ * @brief 有界候选捕获和回放载体。
+ */
 #pragma once
 
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>

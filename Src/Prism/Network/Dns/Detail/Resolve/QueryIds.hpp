@@ -1,4 +1,7 @@
-/** @file QueryIds.hpp @brief DNS 在途 query ID 的有界预约接口。 */
+/**
+ * @file QueryIds.hpp
+ * @brief DNS 在途 query ID 的有界预约接口。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

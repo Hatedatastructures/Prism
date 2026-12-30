@@ -1,4 +1,7 @@
-/** @file WritePort.hpp @brief 字节writer唯一底层能力，不包含协议、认证或stream标识。 */
+/**
+ * @file WritePort.hpp
+ * @brief 字节writer唯一底层能力，不包含协议、认证或stream标识。
+ */
 #pragma once
 #include <Prism/Contracts/Io/TransportAction.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>

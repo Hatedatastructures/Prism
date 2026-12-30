@@ -1,4 +1,7 @@
-/** @file IoTransport.cpp @brief typed传输前门的非模板生命周期与操作实现。 */
+/**
+ * @file IoTransport.cpp
+ * @brief typed传输前门的非模板生命周期与操作实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Detail/IoControl.hpp>
 #include <Prism/Network/Transport/Io/Callback.hpp>

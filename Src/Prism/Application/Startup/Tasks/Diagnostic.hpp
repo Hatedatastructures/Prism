@@ -57,10 +57,17 @@ namespace Prism::Application
         /** @brief 创建尚未安装后台的诊断运行时。 */
         DiagRun();
 
-        /** @brief 禁止复制诊断运行时。 @param 1 被禁止复制的运行时。 */
+        /**
+         * @brief 禁止复制诊断运行时。
+         * @param 1 被禁止复制的运行时。
+         */
         DiagRun(const DiagRun&) = delete;
 
-        /** @brief 禁止复制赋值。 @param 1 被禁止复制的运行时。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 被禁止复制的运行时。
+         * @return 此操作已禁用。
+         */
         auto operator=(const DiagRun&) -> DiagRun& = delete;
 
         /** @brief 同步尝试关闭后台并忽略关闭回执。 */
@@ -173,7 +180,10 @@ namespace Prism::Application
         [[nodiscard]] auto QueueHighWatermark() const noexcept
             -> std::size_t;
 
-        /** @brief 读取 sink 报告写入成功的记录数。 @return 记录数；无后台时为零，不保证 fsync。 */
+        /**
+         * @brief 读取 sink 报告写入成功的记录数。
+         * @return 记录数；无后台时为零，不保证 fsync。
+         */
         [[nodiscard]] auto Written() const noexcept
             -> std::uint64_t;
 
@@ -186,7 +196,10 @@ namespace Prism::Application
         class DirectCallGuard final
         {
         public:
-            /** @brief 登记一次直接调用。 @param Owner 借用的运行时，须在 guard 存活期间有效。 */
+            /**
+             * @brief 登记一次直接调用。
+             * @param Owner 借用的运行时，须在 guard 存活期间有效。
+             */
             explicit DirectCallGuard(DiagRun& Owner) noexcept;
 
             /** @brief 释放直接调用计数并在最后一次退出时通知等待者。 */

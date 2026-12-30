@@ -1,4 +1,7 @@
-/** @file TopoData.hpp @brief Mux 拓扑通道与场景的测量结果。 */
+/**
+ * @file TopoData.hpp
+ * @brief Mux 拓扑通道与场景的测量结果。
+ */
 #pragma once
 
 #include <Prism/Protocols/Multiplex/Session/TopoEgress.hpp>

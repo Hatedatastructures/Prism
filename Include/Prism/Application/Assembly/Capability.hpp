@@ -1,4 +1,7 @@
-/** @file Capability.hpp @brief Prism 应用能力声明与配置要求装配接口。 */
+/**
+ * @file Capability.hpp
+ * @brief Prism 应用能力声明与配置要求装配接口。
+ */
 #pragma once
 
 #include <Prism/Application/App.hpp>

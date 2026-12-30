@@ -1,4 +1,7 @@
-/** @file Target.cpp @brief 管理 HTTP target 路由解析实现。 */
+/**
+ * @file Target.cpp
+ * @brief 管理 HTTP target 路由解析实现。
+ */
 #include <Prism/Application/Admin/Routes/Target.hpp>
 
 #include <cstddef>

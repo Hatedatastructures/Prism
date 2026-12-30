@@ -27,7 +27,10 @@ namespace Prism::Executor
     public:
         /** @brief Asio 服务类型标识。 */
         inline static Net::execution_context::id id;
-        /** @brief 创建上下文关联服务。 @param Context 所属执行上下文。 */
+        /**
+         * @brief 创建上下文关联服务。
+         * @param Context 所属执行上下文。
+         */
         explicit ContextOwnership(Net::execution_context& Context);
         /** @brief 关联 owner 的弱引用。 */
         std::weak_ptr<IoContextOwner> Owner;

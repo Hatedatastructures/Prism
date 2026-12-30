@@ -1,4 +1,7 @@
-/** @file Protocols.cpp @brief 固定顺序的 builtin 注册实现。 */
+/**
+ * @file Protocols.cpp
+ * @brief 固定顺序的 builtin 注册实现。
+ */
 
 #include <Prism/Application/Composition/Builtin/Protocols.hpp>
 

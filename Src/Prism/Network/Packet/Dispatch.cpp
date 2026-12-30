@@ -1,4 +1,7 @@
-/** @file Dispatch.cpp @brief QUIC 与普通 datagram 的入口分发实现。 */
+/**
+ * @file Dispatch.cpp
+ * @brief QUIC 与普通 datagram 的入口分发实现。
+ */
 #include <Prism/Network/Boundary/PacketDispatch.hpp>
 
 #include <algorithm>
@@ -218,7 +221,24 @@ namespace Prism::Boundary
         -> std::size_t
     {
         if (Packets.size() < 2U || !Selection ||
-            !Selection->Matches(Selection->GenerationOwner(), Selection->UseState()) || !Selection->Raw())
+            !Selection->Matches(Selection->GenerationOwner(), Selection->UseState()))
+            return 0U;
+        if (Packets.front().Classification.Kind == DatagramKind::Quic)
+        {
+            if (!Options_.QuicKnownBatch)
+                return 0U;
+            const auto Accepted = (std::min)(Options_.QuicKnownBatch(Packets), Packets.size());
+            if (Options_.OnEvent)
+            {
+                for (const auto& Packet : Packets.first(Accepted))
+                {
+                    Notify(BoundaryDispatchStage::PacketReceived, Packet);
+                    Notify(BoundaryDispatchStage::QuicAdmissionAccepted, Packet);
+                }
+            }
+            return Accepted;
+        }
+        if (!Selection->Raw())
             return 0U;
         const auto Raw = Selection->Raw();
         const auto Owner = FindExistingRawOwner(*Raw, Packets.front());

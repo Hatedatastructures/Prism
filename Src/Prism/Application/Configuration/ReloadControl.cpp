@@ -1,4 +1,7 @@
-/** @file ReloadControl.cpp @brief Prism 配置热重载候选 generation 准备实现。 */
+/**
+ * @file ReloadControl.cpp
+ * @brief Prism 配置热重载候选 generation 准备实现。
+ */
 #include <Prism/Application/Configuration/ReloadControl.hpp>
 
 #include <limits>

@@ -1,4 +1,7 @@
-/** @file SessionBridge.hpp @brief 虚拟流访问多路复用会话的窄契约。 */
+/**
+ * @file SessionBridge.hpp
+ * @brief 虚拟流访问多路复用会话的窄契约。
+ */
 #pragma once
 
 #include <Prism/Infra/Error.hpp>
@@ -11,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace Prism::Mux
 {
@@ -91,6 +95,16 @@ namespace Prism::Mux
          */
         virtual auto OnStreamRxConsumed(std::uint32_t StreamId, std::size_t Bytes) noexcept
             -> void = 0;
+
+        /**
+         * @brief 将流消费完毕的接收缓冲交还所属会话复用。
+         * @param Buffer 已消费完毕的载荷缓冲。
+         */
+        virtual auto RecycleRxBuffer(std::vector<std::uint8_t>&& Buffer) noexcept
+            -> void
+        {
+            static_cast<void>(Buffer);
+        }
     };
 
 } // namespace Prism::Mux

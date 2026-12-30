@@ -1,4 +1,7 @@
-/** @file BufferPool.hpp @brief worker 独占的有界 16 KiB / 64 KiB 数据块租约。 */
+/**
+ * @file BufferPool.hpp
+ * @brief worker 独占的有界 16 KiB / 64 KiB 数据块租约。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -100,7 +103,7 @@ namespace Prism::Transport
      * @brief worker 独占的有界缓冲池，支持整块或分片租约。
      * @details 池和租约须在所属执行域串行访问。
      * @note 存储计入共享字节池预算；归还租约前须先排空使用它的 I/O。
-     *       绑定执行器时可保留空闲块并在空闲 5 秒后回收。
+     *       绑定执行器时，最后一份租约归还后安排 125 毫秒的空闲回收定时器。
      */
     class BufferPool final
     {

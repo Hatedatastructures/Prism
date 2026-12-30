@@ -1,4 +1,7 @@
-/** @file App.cpp @brief Prism 应用控制线程的启动、运行与停机实现。 */
+/**
+ * @file App.cpp
+ * @brief Prism 应用控制线程的启动、运行与停机实现。
+ */
 
 #include <Prism/Application/App.hpp>
 #include <Prism/Application/Shutdown/Shutdown.hpp>
@@ -201,6 +204,10 @@ namespace Prism::Application
             State_->ControlContext->Fatal->HasFailure();
         if (HasControlFailure || (State_ && State_->WorkerFatal.load(std::memory_order_acquire)))
         {
+            if (State_)
+            {
+                State_->FinalizeFailedShutdown();
+            }
             return;
         }
         try
@@ -265,7 +272,7 @@ namespace Prism::Application
         {
             if (State_)
             {
-                return State_->ExitCode;
+                return State_->ExitCode.load(std::memory_order_acquire);
             }
             return 0;
         }
@@ -332,7 +339,7 @@ namespace Prism::Application
             (void)State_->RecordShutdownFailure(ShutdownOutcome.error());
         }
         Shutdown::FinalizeRuntimeResources(State_);
-        return State_->ExitCode;
+        return State_->ExitCode.load(std::memory_order_acquire);
     }
 
     auto App::Stop() noexcept

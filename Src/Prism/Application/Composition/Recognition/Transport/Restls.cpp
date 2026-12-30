@@ -1,4 +1,7 @@
-/** @file Restls.cpp @brief Restls 传输 配置与接入适配实现。 */
+/**
+ * @file Restls.cpp
+ * @brief Restls 传输 配置与接入适配实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Transport/Restls.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

@@ -1,4 +1,7 @@
-/** @file Answer.cpp @brief DNS 应答扫描与查询关联实现。 */
+/**
+ * @file Answer.cpp
+ * @brief DNS 应答扫描与查询关联实现。
+ */
 #include <Prism/Network/Dns/Detail/Message/CheckAnswer.hpp>
 #include <Prism/Network/Dns/Message/Answer.hpp>
 

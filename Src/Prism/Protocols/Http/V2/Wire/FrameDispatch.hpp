@@ -9,6 +9,7 @@
 #include <Prism/Protocols/Http/V2/Detail/StreamControl.hpp>
 #include <Prism/Protocols/Http/V2/Session.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -180,6 +181,25 @@ namespace Prism::Http2::Detail
             std::error_code& ErrorCode)
             -> bool;
 
+        /**
+         * @brief 校验并处理对端 RST_STREAM 帧与快速重置限速。
+         * @param Header 已解析的帧头。
+         * @param Payload 4 字节错误码，仅在调用期间借用。
+         * @param[out] ErrorCode 校验或限速失败时写入错误。
+         * @return 处理成功或已关闭流可忽略时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto OnRstStreamFrame(const FrameHeader& Header, std::span<const std::byte> Payload,
+            std::error_code& ErrorCode)
+            -> bool;
+
+        /**
+         * @brief 记录一次对端 RST_STREAM 并检查单秒速率上限。
+         * @param[out] ErrorCode 超过速率上限时写入协议错误。
+         * @return 未超限时返回 true，超过上限返回 false。
+         */
+        [[nodiscard]] auto RecordPeerReset(std::error_code& ErrorCode)
+            -> bool;
+
         /** @brief 提供帧输入、输出和流控状态的连接。 */
         ConnState& Connection_;
         /** @brief 维护 HPACK 状态的构建与解析器。 */
@@ -192,6 +212,10 @@ namespace Prism::Http2::Detail
         ControlCallbacks& Controls_;
         /** @brief 等待 CONTINUATION 补全的头块。 */
         std::optional<HeaderContinuation> PendingHeaders_;
+        /** @brief 当前对端 RST_STREAM 速率统计窗口的起点。 */
+        std::chrono::steady_clock::time_point ResetWindowStart_{};
+        /** @brief 当前 1 秒窗口内收到的对端 RST_STREAM 帧计数。 */
+        std::size_t ResetWindowCount_{0U};
     };
 
 } // namespace Prism::Http2::Detail

@@ -1,4 +1,7 @@
-/** @file Exchange.hpp @brief Trojan 协议拥有的包帧与 UDP 交换。 */
+/**
+ * @file Exchange.hpp
+ * @brief Trojan 协议拥有的包帧与 UDP 交换。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

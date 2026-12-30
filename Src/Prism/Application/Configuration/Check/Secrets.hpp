@@ -1,4 +1,7 @@
-/** @file Secrets.hpp @brief 配置 secrets 解析事务与明文擦除器私有实现声明。 */
+/**
+ * @file Secrets.hpp
+ * @brief 配置 secrets 解析事务与明文擦除器私有实现声明。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/SecretBuffer.hpp>

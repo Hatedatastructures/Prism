@@ -1,4 +1,7 @@
-/** @file HistoryGather.cpp @brief 资源索引、增量采样与分级有界历史。 */
+/**
+ * @file HistoryGather.cpp
+ * @brief 资源索引、增量采样与分级有界历史。
+ */
 #include <Prism/Runtime/Session/HistoryGather.hpp>
 
 #include <algorithm>
@@ -575,7 +578,11 @@ namespace Prism::Runtime::Detail
         }
         const auto QueryStart = Request.From - Request.From % Level->Width;
         const auto Found = Level->Series.find(*Identity);
-        const auto* Values = Found == Level->Series.end() ? nullptr : &Found->second;
+        const std::deque<Bucket>* Values = nullptr;
+        if (Found != Level->Series.end())
+        {
+            Values = &Found->second;
+        }
         if (std::ranges::binary_search(Monitored_, *Identity))
         {
             // 常驻计数器共享真实采样时段，按时间归并稀疏增量。未采样时段不补零。

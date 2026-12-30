@@ -1,4 +1,7 @@
-/** @file GunCountIo.hpp @brief Gun 测量所用的计数传输。 */
+/**
+ * @file GunCountIo.hpp
+ * @brief Gun 测量所用的计数传输。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Activity/Owner.hpp>

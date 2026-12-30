@@ -1,4 +1,7 @@
-/** @file Vless.cpp @brief VLESS 连接工厂握手实现。 */
+/**
+ * @file Vless.cpp
+ * @brief VLESS 连接工厂握手实现。
+ */
 #include <Prism/Protocols/Common/ClientConnect.hpp>
 #include <Prism/Protocols/Proxy/Vless/Vless.hpp>
 

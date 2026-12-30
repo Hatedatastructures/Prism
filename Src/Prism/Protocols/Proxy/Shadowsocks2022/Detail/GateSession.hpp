@@ -3,9 +3,15 @@
  * @brief 认证后的 SS2022 UDP 会话与出站任务。
  */
 #pragma once
+#include <Prism/Account/Auth/Lease.hpp>
 #include <Prism/Contracts/Services/PayloadBudget.hpp>
-
+#include <Prism/Infra/Crypto/AeadContext.hpp>
+#include <Prism/Protocols/Common/Provider/CredentialPin.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/GateState.hpp>
+#include <Prism/Protocols/Proxy/Shadowsocks2022/Wire/Response.hpp>
+
+#include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/ip/udp.hpp>
 
 #include <deque>
 

@@ -1,4 +1,7 @@
-/** @file TrustT414Util.hpp @brief T414 benchmark 进程身份与采样支持。 */
+/**
+ * @file TrustT414Util.hpp
+ * @brief T414 benchmark 进程身份与采样支持。
+ */
 #pragma once
 
 #include <chrono>

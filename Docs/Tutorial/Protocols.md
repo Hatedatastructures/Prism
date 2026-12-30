@@ -43,7 +43,7 @@ Listener（开门接收连接）
 根目录[README 的协议支持表](../../README.md)列出当前实现的 TCP、QUIC、UDP 关联、承载和 mux 类型。本页补充这些功能如何通过配置启用，不把源码中有实现等同于默认配置可用或已验证所有客户端组合。
 
 - TCP 协议需要 TCP listener、协议实例和 `TcpEnabled: true` 的 binding。客户端用户名对应账户 `Id`；凭据可使用通用 `Credential`/`SecretRef`，或按协议设置 `Credentials` 覆盖项。
-- UDP 关联需要 UDP listener、协议实例选项和 `UdpEnabled: true` 的 binding。只启动 UDP listener 不会自动为每个协议启用 UDP。
+- UDP 关联需要 UDP listener、协议实例选项和 `UdpEnabled: true` 的 binding。只启动 UDP listener 不会自动为每个协议启用 UDP；当前 `TrustTunnel` 仅提供 HTTP/2 流数据面，不提供 UDP/Datagram 能力。
 - Hysteria2/TUIC 需要 QUIC listener、`Protocols[].Quic` 配置和 `UdpEnabled: true` 的 binding；当前使用 HTTP/3 ALPN `h3`，支持在同一 QUIC 端口下通过不同 `ServerName` 共存多个 QUIC 协议。
 - TLS/HTTP 承载需要承载实例、匹配的协议 binding 和对应证书/密钥、识别配置。不是每个代理协议都支持每种承载。
 - mux 只能配置在实际支持该模式的协议 binding 上，不能作为全局开关。

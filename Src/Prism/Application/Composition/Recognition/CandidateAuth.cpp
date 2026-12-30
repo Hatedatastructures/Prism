@@ -1,4 +1,7 @@
-/** @file CandidateAuth.cpp @brief protocol recognition 与认证准备辅助实现。 */
+/**
+ * @file CandidateAuth.cpp
+ * @brief protocol recognition 与认证准备辅助实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/CandidatePrepare.hpp>
 #include <Prism/Infra/Error.hpp>

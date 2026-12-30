@@ -488,9 +488,21 @@ namespace Prism::Quic::Detail
                     co_return ToStdError(Prism::Error::IoError);
                 RetryEpoch = DatagramRetryEpoch_;
                 std::expected<bool, std::error_code> Submitted{false};
+                bool RetryForSpace = false;
                 {
-                    OutboundReservation Reservation{Self(), false};
-                    Submitted = SubmitDatagramPacket(Data, Reservation, Registration.Receipt());
+                    auto Reserved = OutboundReservation::TryReserve(Self(), false);
+                    if (!Reserved)
+                    {
+                        RetryForSpace = true;
+                    }
+                    else
+                    {
+                        Submitted = SubmitDatagramPacket(Data, *Reserved, Registration.Receipt());
+                    }
+                }
+                if (RetryForSpace)
+                {
+                    continue;
                 }
                 if (!Submitted)
                 {
@@ -574,8 +586,12 @@ namespace Prism::Quic::Detail
         }
         try
         {
-            OutboundReservation Reservation{Self(), false};
-            auto Submitted = SubmitDatagramPacket(Data, Reservation, {});
+            auto Reserved = OutboundReservation::TryReserve(Self(), false);
+            if (!Reserved)
+            {
+                return FastDatagramWrite::Unavailable;
+            }
+            auto Submitted = SubmitDatagramPacket(Data, *Reserved, {});
             if (!Submitted)
             {
                 ErrorCode = Submitted.error();

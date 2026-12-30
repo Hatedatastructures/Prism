@@ -1,4 +1,7 @@
-/** @file Admin.hpp @brief 新增管理查询的 typed HTTP target 解析。 */
+/**
+ * @file Admin.hpp
+ * @brief 新增管理查询的 typed HTTP target 解析。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Model/Admin.hpp>

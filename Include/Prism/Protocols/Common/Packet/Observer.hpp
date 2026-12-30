@@ -1,4 +1,7 @@
-/** @file Observer.hpp @brief 包请求与结束的非阻塞观察。 */
+/**
+ * @file Observer.hpp
+ * @brief 包请求与结束的非阻塞观察。
+ */
 #pragma once
 #include <Prism/Contracts/Services/PayloadBudget.hpp>
 #include <Prism/Contracts/Packet/Service.hpp>

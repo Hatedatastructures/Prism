@@ -1,4 +1,7 @@
-/** @file Redaction.cpp @brief Operations 值快照脱敏实现。 */
+/**
+ * @file Redaction.cpp
+ * @brief Operations 值快照脱敏实现。
+ */
 #include <Prism/Application/Admin/Redaction.hpp>
 #include <Prism/Infra/Text/Redaction.hpp>
 

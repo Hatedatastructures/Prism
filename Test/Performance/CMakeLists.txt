@@ -227,7 +227,7 @@ add_executable(CompactPathBenchmark Misc/PathBench.cpp)
 target_compile_definitions(CompactPathBenchmark PRIVATE PRISM_DIAGNOSE_COMPACT_BENCHMARK=1)
 target_compile_options(CompactPathBenchmark PRIVATE ${_perf_compile_options})
 target_link_libraries(CompactPathBenchmark PRIVATE
-        PrismFoundation PrismApplication PrismTestSupport spdlog::spdlog)
+        PrismFoundation PrismApplication PrismTestSupport)
 target_include_directories(CompactPathBenchmark PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 add_test(NAME Perf_CompactPathBenchmark
         COMMAND CompactPathBenchmark "${CMAKE_BINARY_DIR}/preview-diagnose-compact.json")
@@ -237,7 +237,7 @@ add_executable(ExtendedPathBenchmark Misc/PathBench.cpp)
 target_compile_definitions(ExtendedPathBenchmark PRIVATE PRISM_DIAGNOSE_EXTENDED_BENCHMARK=1)
 target_compile_options(ExtendedPathBenchmark PRIVATE ${_perf_compile_options})
 target_link_libraries(ExtendedPathBenchmark PRIVATE
-        PrismFoundation PrismApplication PrismTestSupport spdlog::spdlog)
+        PrismFoundation PrismApplication PrismTestSupport)
 target_include_directories(ExtendedPathBenchmark PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 add_test(NAME Perf_ExtendedPathBenchmark_HumanWithFields
         COMMAND ExtendedPathBenchmark HumanWithFields

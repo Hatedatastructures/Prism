@@ -408,7 +408,7 @@ namespace Prism::Shadowsocks2022::detail
             auto Output = RequestParser.Get();
             const auto Salt = std::span<const std::uint8_t>(FixedWire).first<16>();
             if (!ServerSaltReplayFilter().CheckAndInsert(Salt, static_cast<std::int64_t>(Now),
-                    static_cast<std::int64_t>(ss::MaxTimestampSkewSeconds)))
+                    static_cast<std::int64_t>(ss::MaxTimestampSkewSeconds) * 2))
             {
                 co_return std::unexpected(ProtocolFailure(Error::BadAuth));
             }

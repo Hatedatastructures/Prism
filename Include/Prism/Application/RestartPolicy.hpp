@@ -1,4 +1,7 @@
-/** @file RestartPolicy.hpp @brief 根据真实配置字段差异决定必须重启的字段。 */
+/**
+ * @file RestartPolicy.hpp
+ * @brief 根据真实配置字段差异决定必须重启的字段。
+ */
 #pragma once
 
 #include <Prism/Application/Configuration/Model/Document.hpp>

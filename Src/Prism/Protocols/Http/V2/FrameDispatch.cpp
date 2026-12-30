@@ -84,28 +84,8 @@ namespace Prism::Http2::Detail
                 return false;
             }
             return OnWindowUpdate(Header, Payload, ErrorCode);
-        case FrameType::RstStream: {
-            if (Header.StreamId == ConnectionStreamId)
-            {
-                ErrorCode = make_error_code(Error::ProtocolError);
-                return false;
-            }
-            if (Payload.size() != 4)
-            {
-                ErrorCode = make_error_code(Error::BadLength);
-                return false;
-            }
-            const auto StreamId = static_cast<std::int32_t>(Header.StreamId);
-            if (!Streams_.Find(StreamId))
-            {
-                if (Streams_.IsClosedStream(StreamId))
-                    return true;
-                ErrorCode = make_error_code(Error::ProtocolError);
-                return false;
-            }
-            Streams_.OnStreamCloseIf(static_cast<std::int32_t>(Header.StreamId), DecodeU32(Payload));
-            return true;
-        }
+        case FrameType::RstStream:
+            return OnRstStreamFrame(Header, Payload, ErrorCode);
         case FrameType::Priority:
             if (Header.StreamId == ConnectionStreamId)
             {
@@ -418,6 +398,59 @@ namespace Prism::Http2::Detail
             const std::vector<std::byte> Ack(Payload.begin(), Payload.end());
             Connection_.QueueFrame({FrameType::Ping, FlagAck, ConnectionStreamId, Ack});
         }
+        return true;
+    }
+
+    auto FrameProc::OnRstStreamFrame(const FrameHeader& Header, std::span<const std::byte> Payload,
+        std::error_code& ErrorCode)
+        -> bool
+    {
+        if (Header.StreamId == ConnectionStreamId)
+        {
+            ErrorCode = make_error_code(Error::ProtocolError);
+            return false;
+        }
+        if (Payload.size() != 4)
+        {
+            ErrorCode = make_error_code(Error::BadLength);
+            return false;
+        }
+        if (!RecordPeerReset(ErrorCode))
+        {
+            return false;
+        }
+        const auto StreamId = static_cast<std::int32_t>(Header.StreamId);
+        if (!Streams_.Find(StreamId))
+        {
+            if (Streams_.IsClosedStream(StreamId))
+            {
+                return true;
+            }
+            ErrorCode = make_error_code(Error::ProtocolError);
+            return false;
+        }
+        Streams_.OnStreamCloseIf(StreamId, DecodeU32(Payload));
+        return true;
+    }
+
+    auto FrameProc::RecordPeerReset(std::error_code& ErrorCode)
+        -> bool
+    {
+        constexpr std::size_t MaxPeerResetsPerSecond = 1000U;
+        constexpr auto ResetWindowDuration = std::chrono::seconds{1};
+        const auto Now = std::chrono::steady_clock::now();
+        if (ResetWindowStart_ == std::chrono::steady_clock::time_point{} ||
+            Now - ResetWindowStart_ >= ResetWindowDuration)
+        {
+            ResetWindowStart_ = Now;
+            ResetWindowCount_ = 0U;
+        }
+        if (ResetWindowCount_ >= MaxPeerResetsPerSecond)
+        {
+            ErrorCode = make_error_code(Error::ProtocolError);
+            return false;
+        }
+        ++ResetWindowCount_;
         return true;
     }
 } // namespace Prism::Http2::Detail

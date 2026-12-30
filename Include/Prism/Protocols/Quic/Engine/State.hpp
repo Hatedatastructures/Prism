@@ -213,7 +213,9 @@ namespace Prism::Quic::Detail
         bool HandshakeSignaled_{false};
         /** @brief 已发布的握手成功状态。 */
         bool HandshakeResult_{false};
-        /** @brief 发送循环是否处于运行状态。 */
+        /** @brief 持久化发送循环是否已经启动并追踪中。 */
+        bool SendLoopSpawned_{false};
+        /** @brief 发送循环是否处于活跃排空出站队列状态。 */
         bool Sending_{false};
         /** @brief 底层发送操作是否仍在途。 */
         bool SendInFlight_{false};
@@ -259,6 +261,8 @@ namespace Prism::Quic::Detail
         NotifyChannel ReceiptPermit_;
         /** @brief 在已接纳流数据获得进展时唤醒等待写入的操作。 */
         NotifyChannel WriteProgressNotify_;
+        /** @brief 在出站队列产生新包时唤醒持久化发送循环。 */
+        NotifyChannel SendWake_{Executor_, 1};
         /** @brief 在发送队列排空或关闭时唤醒发送排空等待者。 */
         NotifyChannel SendNotify_;
         /** @brief 在连接级发送额度变化时唤醒流控等待者。 */
@@ -313,6 +317,25 @@ namespace Prism::Quic::Detail
         std::size_t PendingReceiptWaiters_{0};
         /** @brief 是否已有待构建的出站工作及需推进发送冲刷。 */
         bool FlushPending_{false};
+        /** @brief 是否已在当前执行域投递合并后的流控窗口冲刷。 */
+        bool ReadFlushPosted_{false};
+        /** @brief 客户端 UDP 发送段卸载支持状态。 */
+        enum class ClientUsoSupport : std::uint8_t
+        {
+            /** @brief 尚未探测当前 socket 是否支持分段卸载。 */
+            Unknown,
+            /** @brief 当前 socket 已确认支持分段卸载。 */
+            Supported,
+            /** @brief 当前 socket 或平台不支持分段卸载。 */
+            Unsupported,
+        };
+
+        /** @brief 客户端 UDP 分段卸载探测状态。 */
+        ClientUsoSupport ClientUsoState_{ClientUsoSupport::Unknown};
+        /** @brief 缓存的平台扩展发送函数指针，仅在客户端发包循环内使用。 */
+        void* ClientUsoSendFn_{nullptr};
+        /** @brief 客户端多包聚合发送暂存缓冲，按需延迟分配并在关闭时释放。 */
+        std::vector<std::byte> ClientUsoStaging_;
         /** @brief 连接已创建且尚未关闭的流状态索引。 */
         boost::unordered_flat_map<std::int64_t, std::shared_ptr<StreamState>> Streams_;
         /** @brief 追踪连接活动，并在关闭路径中协助封止与排空。 */

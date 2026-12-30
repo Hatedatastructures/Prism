@@ -1,4 +1,7 @@
-/** @file CredentialPrepare.cpp @brief 冷路径协议凭据分派实现。 */
+/**
+ * @file CredentialPrepare.cpp
+ * @brief 冷路径协议凭据分派实现。
+ */
 
 #include <Prism/Application/Composition/CredentialPrepare.hpp>
 #include <Prism/Protocols/Http/V1/Binding.hpp>

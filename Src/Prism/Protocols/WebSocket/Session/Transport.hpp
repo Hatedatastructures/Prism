@@ -63,6 +63,7 @@ namespace Prism::Ws::Detail
         auto Reset()
             -> void
         {
+            std::vector<std::byte>{}.swap(PendingWire_);
             PendingOffset_ = 0;
             PendingEnd_ = 0;
             PendingFailure_.reset();
@@ -109,9 +110,15 @@ namespace Prism::Ws::Detail
             if (!Plane)
                 co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
             Prism::IoResult Result;
+            std::size_t SyncWrites = 0U;
             while (Result.Bytes < Data.size())
             {
-                const auto Part = co_await Plane->WriteSome(AsBytes(Data.subspan(Result.Bytes)));
+                const auto Slice = AsBytes(Data.subspan(Result.Bytes));
+                Prism::IoResult Part;
+                if (const auto Sync = TryWritePlaneSync(Plane, Slice, SyncWrites))
+                    Part = *Sync;
+                else
+                    Part = co_await Plane->WriteSome(Slice);
                 if (Part.Bytes > Data.size() - Result.Bytes)
                 {
                     Result.Failure = Part.Failure;
@@ -232,6 +239,7 @@ namespace Prism::Ws::Detail
             }
 
             std::size_t Done = 0;
+            std::size_t SyncReads = 0U;
             while (Done < Buffer.size())
             {
                 if (PendingOffset_ < PendingEnd_)
@@ -270,8 +278,12 @@ namespace Prism::Ws::Detail
                     }
                     PendingOffset_ = 0;
                     PendingEnd_ = 0;
-                    const auto Part = co_await Plane->ReadSome(
-                        std::span<std::byte>(PendingWire_.data(), ReadAheadCapacity));
+                    const auto Target = std::span<std::byte>(PendingWire_.data(), ReadAheadCapacity);
+                    Prism::IoResult Part;
+                    if (const auto Sync = TryReadPlaneSync(Plane, Target, SyncReads))
+                        Part = *Sync;
+                    else
+                        Part = co_await Plane->ReadSome(Target);
                     const auto Count = Part.Bytes;
                     if (Count > ReadAheadCapacity)
                     {
@@ -298,7 +310,12 @@ namespace Prism::Ws::Detail
                     }
                     continue;
                 }
-                const auto Part = co_await Plane->ReadSome(Buffer.subspan(Done));
+                const auto Target = Buffer.subspan(Done);
+                Prism::IoResult Part;
+                if (const auto Sync = TryReadPlaneSync(Plane, Target, SyncReads))
+                    Part = *Sync;
+                else
+                    Part = co_await Plane->ReadSome(Target);
                 const auto Count = Part.Bytes;
                 if (Count > Buffer.size() - Done)
                 {
@@ -331,6 +348,40 @@ namespace Prism::Ws::Detail
         }
 
     private:
+        /** @brief 尝试有界同步读取底层数据面，免去就绪路径协程分配。 */
+        [[nodiscard]] static auto TryReadPlaneSync(Prism::Transport::ByteStream* Plane,
+            std::span<std::byte> Target, std::size_t& SyncReads) noexcept
+            -> std::optional<Prism::IoResult>
+        {
+            if (SyncReads < 4U)
+            {
+                if (const auto Sync = Plane->TryReadSomeSync(Target))
+                {
+                    ++SyncReads;
+                    return Sync;
+                }
+            }
+            SyncReads = 0U;
+            return std::nullopt;
+        }
+
+        /** @brief 尝试有界同步写入底层数据面，免去就绪路径协程分配。 */
+        [[nodiscard]] static auto TryWritePlaneSync(Prism::Transport::ByteStream* Plane,
+            std::span<const std::byte> Slice, std::size_t& SyncWrites) noexcept
+            -> std::optional<Prism::IoResult>
+        {
+            if (SyncWrites < 4U)
+            {
+                if (const auto Sync = Plane->TryWriteSomeSync(Slice))
+                {
+                    ++SyncWrites;
+                    return Sync;
+                }
+            }
+            SyncWrites = 0U;
+            return std::nullopt;
+        }
+
         /** @brief 借用且不拥有的 WebSocket 会话状态。 */
         Session<Memory>& Session_;
         /** @brief 握手读取时超读并留待帧读取消费的字节。 */

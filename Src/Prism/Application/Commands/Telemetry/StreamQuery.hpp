@@ -1,4 +1,7 @@
-/** @file StreamQuery.hpp @brief 管理面 Mux stream 快照的精确身份查询。 */
+/**
+ * @file StreamQuery.hpp
+ * @brief 管理面 Mux stream 快照的精确身份查询。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Models.hpp>

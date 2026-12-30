@@ -45,8 +45,8 @@ namespace Prism::Vmess
          * @brief 加密一块数据
          * @param Plain 明文，长度不得超过 MaxChunkLen。
          * @param Out 输出（容量至少为 Plain.size() + Overhead）
-         * @return 写入字节数（含块头）；失败或 Finish 后返回零。
-         * @details 成功推进本模式所需 nonce，失败不推进。
+         * @return 写入字节数（含块头）；失败、nonce 耗尽或 Finish 后返回零。
+         * @details 成功推进本模式所需 nonce，耗尽即终态。
          */
         auto Seal(std::span<const std::uint8_t> Plain, std::span<std::uint8_t> Out)
             -> std::size_t;
@@ -96,8 +96,8 @@ namespace Prism::Vmess
         Prism::Crypto::AeadContext Aead_;
         /** @brief 控制长度认证和掩码的协议选项位。 */
         std::uint8_t Options_{static_cast<std::uint8_t>(Option::AuthenticatedLength)};
-        /** @brief 非认证长度模式下的数据块 nonce 计数。 */
-        std::uint16_t NonceCount_{0};
+        /** @brief 非认证长度模式下的数据块 nonce 计数，超过 65535 时停用。 */
+        std::uint32_t NonceCount_{0};
         /** @brief 启用分块掩码时使用的 SHAKE 输出流。 */
         std::optional<ShakeXof> MaskStream_;
         /** @brief 是否已写出或读到流结束标记。 */
@@ -185,8 +185,8 @@ namespace Prism::Vmess
         Prism::Crypto::AeadContext Aead_;
         /** @brief 控制长度认证和掩码的协议选项位。 */
         std::uint8_t Options_{static_cast<std::uint8_t>(Option::AuthenticatedLength)};
-        /** @brief 非认证长度模式下的数据块 nonce 计数。 */
-        std::uint16_t NonceCount_{0};
+        /** @brief 非认证长度模式下的数据块 nonce 计数，超过 65535 时停用。 */
+        std::uint32_t NonceCount_{0};
         /** @brief 启用分块掩码时使用的 SHAKE 输出流。 */
         std::optional<ShakeXof> MaskStream_;
         /** @brief 是否已写出或读到流结束标记。 */

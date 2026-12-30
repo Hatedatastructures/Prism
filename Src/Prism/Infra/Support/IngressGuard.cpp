@@ -1,4 +1,7 @@
-/** @file IngressGuard.cpp @brief 按源 IP 前缀分片的限流、并发与封禁守卫实现。 */
+/**
+ * @file IngressGuard.cpp
+ * @brief 按源 IP 前缀分片的限流、并发与封禁守卫实现。
+ */
 #include <Prism/Infra/Support/IngressGuard.hpp>
 
 #include <algorithm>
@@ -335,14 +338,21 @@ namespace Prism::Foundation
         -> IngressAddressKey
     {
         IngressAddressKey Result;
+        const auto StoreIpv4 = [&Result](const boost::asio::ip::address_v4& V4) noexcept -> void
+        {
+            auto Bytes = V4.to_bytes();
+            if (Bytes[0] == 127U)
+            {
+                Bytes = {127U, 0U, 0U, 1U};
+            }
+            std::memcpy(Result.Bytes.data(), Bytes.data(), Bytes.size());
+        };
         if (Address.is_v6())
         {
             const auto V6 = Address.to_v6();
             if (V6.is_v4_mapped())
             {
-                const auto V4 = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, V6);
-                const auto Bytes = V4.to_bytes();
-                std::memcpy(Result.Bytes.data(), Bytes.data(), Bytes.size());
+                StoreIpv4(boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, V6));
                 return Result;
             }
             const auto Bytes = V6.to_bytes();
@@ -352,8 +362,7 @@ namespace Prism::Foundation
         }
         if (Address.is_v4())
         {
-            const auto Bytes = Address.to_v4().to_bytes();
-            std::memcpy(Result.Bytes.data(), Bytes.data(), Bytes.size());
+            StoreIpv4(Address.to_v4());
         }
         return Result;
     }

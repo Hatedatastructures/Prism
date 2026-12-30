@@ -1,4 +1,7 @@
-/** @file AllocWin.hpp @brief 传输轮次的全局分配观察作用域。 */
+/**
+ * @file AllocWin.hpp
+ * @brief 传输轮次的全局分配观察作用域。
+ */
 #pragma once
 
 #include "../Tls/XferPerf.hpp"

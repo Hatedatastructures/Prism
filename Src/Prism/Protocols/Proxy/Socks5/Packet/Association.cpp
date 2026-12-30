@@ -1,4 +1,7 @@
-/** @file Association.cpp @brief SOCKS5 UDP 目标解析实现。 */
+/**
+ * @file Association.cpp
+ * @brief SOCKS5 UDP 目标解析实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <optional>
 #include <Prism/Protocols/Common/Address.hpp>

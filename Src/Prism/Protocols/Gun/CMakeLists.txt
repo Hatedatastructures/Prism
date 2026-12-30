@@ -15,6 +15,8 @@ PrismAddStaticTarget(PrismProtocolGun
     SOURCES
         Wire.cpp
         GrpcApi.cpp
+        GrpcPipe.cpp
+        GrpcLoop.cpp
         GrpcFrame.cpp
         MessageParser.cpp
     HEADERS ${PrismProtocolGunHeaders}

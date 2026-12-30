@@ -1,4 +1,7 @@
-/** @file OperationDeadline.hpp @brief Common UDP 队列、resolver 与 传输 操作期限。 */
+/**
+ * @file OperationDeadline.hpp
+ * @brief Common UDP 队列、resolver 与 传输 操作期限。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Code.hpp>

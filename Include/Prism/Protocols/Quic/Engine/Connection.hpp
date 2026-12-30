@@ -1,4 +1,7 @@
-/** @file Connection.hpp @brief Prism 原生 ngtcp2 QUIC 连接状态、提供者和传输契约。 */
+/**
+ * @file Connection.hpp
+ * @brief Prism 原生 ngtcp2 QUIC 连接状态、提供者和传输契约。
+ */
 #pragma once
 #include <Prism/Infra/Executor/FatalState.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -127,6 +130,15 @@ namespace Prism::Quic::Detail
         [[nodiscard]] auto ReceivePacket(const Udp::endpoint& From, std::span<const std::byte> Data)
             -> bool;
 
+        /**
+         * @brief 批量将外部接收的同连接包复制到有界接收队列并单次唤醒。
+         * @param Packets 调用期间借用的包视图切片。
+         * @return 成功接纳的前缀包数。
+         */
+        [[nodiscard]] auto ReceivePacketBatch(
+            std::span<const Prism::Contract::QuicIngressPacketView> Packets)
+            -> std::size_t;
+
         /** @brief 等待原生握手结果；成功结果先于建立回调发布。
          * @return 收到握手结果返回其值；预约失败或等待通道出错返回 false。
          */
@@ -209,6 +221,15 @@ namespace Prism::Quic::Detail
         [[nodiscard]] auto WriteStream(std::int64_t StreamId, std::vector<std::byte> Data,
             std::error_code& ErrorCode)
             -> Net::awaitable<std::size_t>;
+
+        /** @brief 在连接执行域直接提交已准备好的流发送缓冲，跳过额外协程包装与流表查找。
+         * @param State 按值保活的流状态。
+         * @param Data 按值移交的拥有型发送缓冲。
+         * @return 等待提交结果，包含已接纳字节数与可选错误码。
+         */
+        [[nodiscard]] auto WriteStreamOnExecutor(std::shared_ptr<StreamState> State,
+            std::shared_ptr<SentStreamData> Data)
+            -> Net::awaitable<StreamWriteResult>;
 
         /** @brief 提交一个包到连接发送路径。
          * @param Data 借用的数据，须保持有效且不变至操作完成。

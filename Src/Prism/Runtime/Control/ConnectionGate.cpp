@@ -1,4 +1,7 @@
-/** @file ConnectionGate.cpp @brief TCP 监听器配额与排空预留实现。 */
+/**
+ * @file ConnectionGate.cpp
+ * @brief TCP 监听器配额与排空预留实现。
+ */
 #include <Prism/Runtime/Control/ConnectionGate.hpp>
 
 #include <boost/asio/co_spawn.hpp>

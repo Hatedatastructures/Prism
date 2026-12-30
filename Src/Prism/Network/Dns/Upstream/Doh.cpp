@@ -1,4 +1,7 @@
-/** @file Doh.cpp @brief DNS over HTTPS 传输实现。 */
+/**
+ * @file Doh.cpp
+ * @brief DNS over HTTPS 传输实现。
+ */
 #include <Prism/Network/Dns/Detail/Message/DohReply.hpp>
 #include <Prism/Network/Dns/Detail/Upstream/TlsLink.hpp>
 #include <Prism/Network/Dns/Upstream/Doh.hpp>

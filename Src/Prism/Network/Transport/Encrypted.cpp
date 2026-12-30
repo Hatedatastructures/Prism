@@ -1,4 +1,7 @@
-/** @file Encrypted.cpp @brief TLS stream 装饰层、writer driver 与握手实现。 */
+/**
+ * @file Encrypted.cpp
+ * @brief TLS stream 装饰层、writer driver 与握手实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Activity/Owner.hpp>
 #include <Prism/Network/Transport/Activity/WritePort.hpp>

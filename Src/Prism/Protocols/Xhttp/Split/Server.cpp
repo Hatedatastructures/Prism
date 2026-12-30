@@ -318,8 +318,8 @@ namespace Prism::Xhttp::Detail
         const auto Packet = State->PacketBodies.find(StreamId);
         if (Packet != State->PacketBodies.end())
         {
-            constexpr std::size_t MaxSinglePacketBodyBytes = 64U * 1024U * 1024U;
-            constexpr std::size_t MaxTotalPacketBodiesBytes = 128U * 1024U * 1024U;
+            constexpr std::size_t MaxSinglePacketBodyBytes = 4U * 1024U * 1024U;
+            constexpr std::size_t MaxTotalPacketBodiesBytes = 8U * 1024U * 1024U;
             if (Data.size() > MaxSinglePacketBodyBytes ||
                 Packet->second.size() > MaxSinglePacketBodyBytes - Data.size() ||
                 State->PacketBodiesBytes > MaxTotalPacketBodiesBytes - Data.size())
@@ -457,7 +457,7 @@ namespace Prism::Xhttp::Detail
     [[nodiscard]] auto RunSplitServerDriver(std::shared_ptr<SplitSrv> State)
         -> Net::awaitable<void>
     {
-        std::array<std::byte, 16384> Buffer{};
+        std::vector<std::byte> Buffer(65536U);
         bool CleanEof = false;
         Prism::Fault::Failure Failure;
         while (true)
@@ -564,17 +564,20 @@ namespace Prism::Xhttp::Detail
             co_return std::unexpected(Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe)));
         }
         std::size_t Offset = 0;
+        std::size_t PendingFlush = 0;
         bool EmptySubmitted = false;
         while (Offset < Data.size() || !EmptySubmitted)
         {
             const auto Count = (std::min)(std::size_t{16U * 1024U}, Data.size() - Offset);
             const auto Chunk = Data.subspan(Offset, Count);
+            const auto Last = Offset + Count == Data.size();
             auto Status = Owner->Session->SubmitData(Owner->DownloadStream, Chunk, false);
             while (Status == h2::SubmitDataStatus::Blocked)
             {
                 const auto Flushed = co_await FlushSplitSession(Owner);
                 if (!Flushed)
                     co_return std::unexpected(Flushed.error());
+                PendingFlush = 0;
                 const auto Writable = co_await Owner->Session->AwaitWritable(Owner->DownloadStream, Count);
                 if (!Writable)
                     co_return std::unexpected(Writable.error());
@@ -590,10 +593,15 @@ namespace Prism::Xhttp::Detail
                 co_return std::unexpected(Prism::Fault::Failure{Code});
             }
             Offset += Count;
+            PendingFlush += Count;
             EmptySubmitted = true;
-            const auto Flushed = co_await FlushSplitSession(Owner);
-            if (!Flushed)
-                co_return std::unexpected(Flushed.error());
+            if (Last || PendingFlush >= 64U * 1024U)
+            {
+                const auto Flushed = co_await FlushSplitSession(Owner);
+                if (!Flushed)
+                    co_return std::unexpected(Flushed.error());
+                PendingFlush = 0;
+            }
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }

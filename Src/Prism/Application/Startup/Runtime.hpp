@@ -1,4 +1,7 @@
-/** @file Runtime.hpp @brief Application 内部 runtime startup 事务接口。 */
+/**
+ * @file Runtime.hpp
+ * @brief Application 内部 runtime startup 事务接口。
+ */
 #pragma once
 
 #include <Prism/Application/Startup/Plan/Generation.hpp>

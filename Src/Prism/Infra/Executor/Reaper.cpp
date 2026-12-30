@@ -1,4 +1,7 @@
-/** @file Reaper.cpp @brief executor 回收交付 owner 实现。 */
+/**
+ * @file Reaper.cpp
+ * @brief executor 回收交付 owner 实现。
+ */
 #include <Prism/Infra/Executor/Reaper.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>
 

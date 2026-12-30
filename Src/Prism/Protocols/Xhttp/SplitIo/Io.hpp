@@ -153,6 +153,20 @@ namespace Prism::Xhttp::Detail
         [[nodiscard]] auto DrainTerminalPending() const noexcept
             -> bool;
 
+        /**
+         * @brief 等待串行写协程退栈并交付首个写失败。
+         * @return 写循环空闲时返回空结果；通道等待失败返回原生错误。
+         */
+        [[nodiscard]] auto DrainWriter()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+
+        /**
+         * @brief 查询串行写队列是否已完全退休。
+         * @return 已关闭、无活动写协程且写队列为空时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto WriterIsRetired() const noexcept
+            -> bool;
+
     private:
         /**
          * @brief 获取本传输的共享 owner。
@@ -350,6 +364,9 @@ namespace Prism::Xhttp::Detail
 
         /** @brief 是否有串行写协程正在运行。 */
         bool WriterRunning_{false};
+
+        /** @brief 写循环退栈时通知排空等待方的单槽通道。 */
+        Net::experimental::channel<void(boost::system::error_code)> WriterDone_;
 
         /** @brief 已从队列取出且尚未退栈的活动写请求。 */
         std::shared_ptr<WriteRequest> ActiveWriteRequest_;

@@ -1,4 +1,7 @@
-/** @file CredentialPrepare.hpp @brief 协议凭据材料的唯一冷分派入口。 */
+/**
+ * @file CredentialPrepare.hpp
+ * @brief 协议凭据材料的唯一冷分派入口。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/Credential.hpp>

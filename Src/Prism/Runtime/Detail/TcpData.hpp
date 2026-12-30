@@ -1,4 +1,7 @@
-/** @file TcpData.hpp @brief TCP listener 共享资源的私有状态。 */
+/**
+ * @file TcpData.hpp
+ * @brief TCP listener 共享资源的私有状态。
+ */
 #pragma once
 
 #include <Prism/Infra/Lifecycle/TaskRegistry.hpp>

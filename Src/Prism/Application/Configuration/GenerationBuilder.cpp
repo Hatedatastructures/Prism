@@ -1,4 +1,7 @@
-/** @file GenerationBuilder.cpp @brief Prism 配置 generation 构造实现。 */
+/**
+ * @file GenerationBuilder.cpp
+ * @brief Prism 配置 generation 构造实现。
+ */
 #include <Prism/Application/Configuration/Check/Secrets.hpp>
 #include <Prism/Application/Configuration/Model/GenerationBuilder.hpp>
 #include <Prism/Infra/Support/WorkCount.hpp>

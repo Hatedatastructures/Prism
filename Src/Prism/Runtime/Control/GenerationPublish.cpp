@@ -1,4 +1,7 @@
-/** @file GenerationPublish.cpp @brief 原子化代次与账户发布实现。 */
+/**
+ * @file GenerationPublish.cpp
+ * @brief 原子化代次与账户发布实现。
+ */
 #include <Prism/Runtime/Control/GenerationPublish.hpp>
 
 #include <algorithm>
@@ -188,7 +191,11 @@ namespace Prism::Runtime
         }
         auto Expected = Token.Expected_;
         const auto* NextRaw = Token.Next_.get();
-        const auto NextGenId = (NextRaw && NextRaw->Active) ? NextRaw->Active->Id().Value() : 0U;
+        std::uint64_t NextGenId = 0U;
+        if (NextRaw && NextRaw->Active)
+        {
+            NextGenId = NextRaw->Active->Id().Value();
+        }
         const auto Published = State_.compare_exchange_strong(Expected, Token.Next_,
             std::memory_order_acq_rel, std::memory_order_acquire);
         if (Published)

@@ -1,4 +1,7 @@
-/** @file State.hpp @brief XUDP 根与每 id 私有 socket、目标、期限和真实 StreamLease。 */
+/**
+ * @file State.hpp
+ * @brief XUDP 根与每 id 私有 socket、目标、期限和真实 StreamLease。
+ */
 #pragma once
 #include <Prism/Contracts/Transport/MuxSession.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>

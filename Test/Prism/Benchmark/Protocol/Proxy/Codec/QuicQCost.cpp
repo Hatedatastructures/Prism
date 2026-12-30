@@ -1,4 +1,7 @@
-/** @file QuicQCost.cpp @brief QUIC 队列与唤醒策略的组件成本测量。 */
+/**
+ * @file QuicQCost.cpp
+ * @brief QUIC 队列与唤醒策略的组件成本测量。
+ */
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/system/error_code.hpp>

@@ -1,4 +1,7 @@
-/** @file TlsAct.hpp @brief 低层 TLS 测试的单向封止入口。 */
+/**
+ * @file TlsAct.hpp
+ * @brief 低层 TLS 测试的单向封止入口。
+ */
 #pragma once
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Network/Transport/TlsStream.hpp>

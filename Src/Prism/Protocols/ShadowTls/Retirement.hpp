@@ -1,4 +1,7 @@
-/** @file Retirement.hpp @brief ShadowTLS 传输链关闭与排空适配。 */
+/**
+ * @file Retirement.hpp
+ * @brief ShadowTLS 传输链关闭与排空适配。
+ */
 #pragma once
 
 #include <Prism/Protocols/Common/ChainRetirement.hpp>

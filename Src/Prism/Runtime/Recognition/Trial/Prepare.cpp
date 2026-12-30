@@ -1,4 +1,7 @@
-/** @file Prepare.cpp @brief 有序候选准备与控制竞争实现。 */
+/**
+ * @file Prepare.cpp
+ * @brief 有序候选准备与控制竞争实现。
+ */
 #include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Prism/Runtime/Recognition/Trial/Prepare.hpp>
 #include <Prism/Runtime/Recognition/Trial/Types.hpp>

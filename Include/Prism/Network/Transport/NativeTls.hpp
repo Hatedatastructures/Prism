@@ -1,4 +1,7 @@
-/** @file NativeTls.hpp @brief 原生 TLS 升级请求与结果契约。 */
+/**
+ * @file NativeTls.hpp
+ * @brief 原生 TLS 升级请求与结果契约。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

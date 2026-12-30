@@ -9,6 +9,7 @@
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Protocols/Quic/Session/IngressQueue.hpp>
 #include <Prism/Protocols/Quic/Session/PathState.hpp>
 #include <Prism/Protocols/Quic/Session/Types.hpp>
 
@@ -116,143 +117,6 @@ namespace Prism::Quic::Detail
         std::uint64_t Generation{0};
         /** @brief 数据事件拥有的载荷。 */
         DatagramWireBuffer Payload;
-    };
-
-    /** @brief listener producer 移交给 native executor 的完整 UDP 包所有权。 */
-    struct OwnedIngressPacket final
-    {
-        /** @brief 接收包时记录的对端地址。 */
-        boost::asio::ip::udp::endpoint Peer;
-        /** @brief 移交给消费者的 UDP 包字节。 */
-        std::vector<std::byte> Payload;
-    };
-
-    /** @brief 单生产者/单消费者 UDP ingress 队列，同时限制包数与字节数。 */
-    class PacketIngressQueue final
-    {
-    public:
-        /** @brief 最多保留的包数。 */
-        static constexpr std::size_t Capacity{512U};
-        /** @brief 最多保留的载荷字节数。 */
-        static constexpr std::size_t ByteLimit{2048U * 1024U};
-
-        /**
-         * @brief 从唯一生产者复制并提交一个 UDP 包。
-         * @param Peer 包的对端地址。
-         * @param Payload 同步借用的包内容。
-         * @return 入队返回 true；封止、空包或超出容量限制时返回 false。
-         */
-        [[nodiscard]] auto Push(const boost::asio::ip::udp::endpoint& Peer,
-            std::span<const std::byte> Payload)
-            -> bool
-        {
-            if (!Accepting_.load(std::memory_order_acquire) || Payload.empty() || Payload.size() > ByteLimit)
-            {
-                return false;
-            }
-            const auto Head = Head_.load(std::memory_order_relaxed);
-            const auto Tail = Tail_.load(std::memory_order_acquire);
-            if (Head - Tail >= Capacity)
-            {
-                return false;
-            }
-            const auto Queued = Bytes_.load(std::memory_order_acquire);
-            if (Queued > ByteLimit || Payload.size() > ByteLimit - Queued)
-            {
-                return false;
-            }
-
-            auto& Slot = Slots_[static_cast<std::size_t>(Head % Capacity)];
-            Slot.Peer = Peer;
-            if (Slot.Payload.capacity() > 4096U && Payload.size() <= 2048U)
-            {
-                std::vector<std::byte> Compact;
-                Compact.reserve(2048U);
-                Slot.Payload.swap(Compact);
-            }
-            Slot.Payload.assign(Payload.begin(), Payload.end());
-            Bytes_.fetch_add(Slot.Payload.size(), std::memory_order_release);
-            Head_.store(Head + 1U, std::memory_order_release);
-            return true;
-        }
-
-        /**
-         * @brief 从唯一消费者取出一个包并交换复用的载荷缓冲。
-         * @param[in,out] Value 接收移出的包并归还旧缓冲容量供后续槽位复用；队列为空时不改变。
-         * @return 取到包返回 true，队列为空时返回 false。
-         */
-        [[nodiscard]] auto Pop(OwnedIngressPacket& Value) noexcept
-            -> bool
-        {
-            const auto Tail = Tail_.load(std::memory_order_relaxed);
-            if (Tail == Head_.load(std::memory_order_acquire))
-            {
-                return false;
-            }
-            auto& Slot = Slots_[static_cast<std::size_t>(Tail % Capacity)];
-            const auto Size = Slot.Payload.size();
-            Value.Peer = Slot.Peer;
-            Value.Payload.swap(Slot.Payload);
-            Slot.Payload.clear();
-            Tail_.store(Tail + 1U, std::memory_order_release);
-            Bytes_.fetch_sub(Size, std::memory_order_acq_rel);
-            return true;
-        }
-
-        /** @brief 停止接纳新包；已进入 Push 的生产者仍可能完成提交。 */
-        auto Seal() noexcept
-            -> void
-        {
-            Accepting_.store(false, std::memory_order_release);
-        }
-
-        /** @brief 由消费者移除当前队列中的包并释放槽位缓冲。 */
-        auto Clear() noexcept
-            -> void
-        {
-            OwnedIngressPacket Value;
-            while (Pop(Value))
-            {
-            }
-            for (auto& Slot : Slots_)
-            {
-                std::vector<std::byte>{}.swap(Slot.Payload);
-            }
-        }
-
-        /**
-         * @brief 查询队列包数快照。
-         * @return 观察到的包数。
-         */
-        [[nodiscard]] auto Size() const noexcept
-            -> std::size_t
-        {
-            const auto Tail = Tail_.load(std::memory_order_acquire);
-            const auto Head = Head_.load(std::memory_order_acquire);
-            return static_cast<std::size_t>(Head - Tail);
-        }
-
-        /**
-         * @brief 查询队列载荷大小快照。
-         * @return 观察到的字节数。
-         */
-        [[nodiscard]] auto Bytes() const noexcept
-            -> std::size_t
-        {
-            return Bytes_.load(std::memory_order_acquire);
-        }
-
-    private:
-        /** @brief 生产者和消费者共享的固定容量槽位。 */
-        std::array<OwnedIngressPacket, Capacity> Slots_{};
-        /** @brief 生产者已发布的下一个写入序号（独立缓存行消除 SPSC 伪共享）。 */
-        alignas(64) std::atomic<std::uint64_t> Head_{0};
-        /** @brief 消费者已释放的下一个读取序号（独立缓存行消除 SPSC 伪共享）。 */
-        alignas(64) std::atomic<std::uint64_t> Tail_{0};
-        /** @brief 已入队载荷的字节数快照（独立缓存行消除 SPSC 伪共享）。 */
-        alignas(64) std::atomic<std::size_t> Bytes_{0};
-        /** @brief 是否继续接纳新的生产者提交。 */
-        alignas(64) std::atomic<bool> Accepting_{true};
     };
 
     /** @brief 保留到 ACK 或 stream close 的传输字节。 */
@@ -367,6 +231,60 @@ namespace Prism::Quic::Detail
         auto AcknowledgeSentData(std::uint64_t Offset, std::uint64_t DataLength)
             -> void;
 
+        /**
+         * @brief 从流本地池复用或分配发送缓冲并拷贝待发送字节。
+         * @param Buffer 调用期间借用的待发送数据。
+         * @return 准备就绪的拥有型发送缓冲。
+         */
+        [[nodiscard]] auto AcquireSentData(const std::span<const std::byte> Buffer)
+            -> std::shared_ptr<SentStreamData>
+        {
+            std::shared_ptr<SentStreamData> Entry;
+            if (!SpareSent.empty())
+            {
+                Entry = std::move(SpareSent.back());
+                SpareSent.pop_back();
+            }
+            if (!Entry)
+            {
+                Entry = std::make_shared<SentStreamData>();
+            }
+            Entry->Bytes.assign(Buffer.begin(), Buffer.end());
+            Entry->BeginOffset = 0U;
+            Entry->EndOffset = 0U;
+            Entry->AcknowledgedBytes = 0U;
+            Entry->SubmissionComplete = false;
+            return Entry;
+        }
+
+        /**
+         * @brief 将已确认且无外部引用的发送缓冲归还流本地池。
+         * @param Entry 待回收的发送缓冲。
+         */
+        auto RecycleSentData(std::shared_ptr<SentStreamData> Entry) noexcept
+            -> void
+        {
+            constexpr std::size_t MaxSpareSent = 2U;
+            constexpr std::size_t MaxRetainedSentBytes = 64U * 1024U;
+            if (!Entry || Entry.use_count() != 1 || SpareSent.size() >= MaxSpareSent ||
+                Entry->Bytes.capacity() > MaxRetainedSentBytes)
+            {
+                return;
+            }
+            Entry->Bytes.clear();
+            Entry->BeginOffset = 0U;
+            Entry->EndOffset = 0U;
+            Entry->AcknowledgedBytes = 0U;
+            Entry->SubmissionComplete = false;
+            try
+            {
+                SpareSent.push_back(std::move(Entry));
+            }
+            catch (...)
+            {
+            }
+        }
+
         /** @brief 流状态及通知通道使用的执行器。 */
         boost::asio::any_io_executor Executor;
         /** @brief 此流的 QUIC 标识。 */
@@ -377,6 +295,8 @@ namespace Prism::Quic::Detail
         bool Unidirectional{false};
         /** @brief 对端发起流的额度是否已归还。 */
         bool StreamCreditReturned{false};
+        /** @brief 此对端发起流是否仍在待接受队列中等待本地取走。 */
+        bool PendingAccept{false};
         /** @brief 接收数据或流状态变化的通知。 */
         boost::asio::experimental::channel<void(boost::system::error_code)> Notify;
         /** @brief 等待流控额度的写入通知。 */
@@ -385,10 +305,14 @@ namespace Prism::Quic::Detail
         boost::asio::experimental::channel<void(boost::system::error_code)> FinAcknowledgedNotify;
         /** @brief 尚未交付读取方的接收字节块。 */
         std::deque<std::vector<std::byte>> Received;
+        /** @brief 回收复用的接收字节块池，消除稳态 64 KiB 反复堆分配。 */
+        std::vector<std::vector<std::byte>> SpareReceived;
         /** @brief 接收队首字节块的已读取偏移。 */
         std::size_t ReceivedOffset{0};
         /** @brief 等待确认或流关闭的发送缓冲。 */
         std::deque<std::shared_ptr<SentStreamData>> SentBuffers;
+        /** @brief 回收复用的发送缓冲池，消除稳态 64 KiB 反复堆分配。 */
+        std::vector<std::shared_ptr<SentStreamData>> SpareSent;
         /** @brief 指向原生连接 owner 的弱引用。 */
         std::weak_ptr<QuicSession> Owner;
         /** @brief 指向流生命周期对象的弱引用。 */

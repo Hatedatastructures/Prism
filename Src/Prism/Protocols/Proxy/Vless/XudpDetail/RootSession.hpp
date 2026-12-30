@@ -1,4 +1,7 @@
-/** @file RootSession.hpp @brief XUDP 根会话的 typed Run、关联与 writer 退休边界。 */
+/**
+ * @file RootSession.hpp
+ * @brief XUDP 根会话的 typed Run、关联与 writer 退休边界。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

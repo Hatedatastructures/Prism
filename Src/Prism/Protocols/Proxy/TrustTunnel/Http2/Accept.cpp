@@ -54,6 +54,33 @@ namespace Prism::Trusttunnel::Detail
                 }
             }
         }
+
+        /**
+         * @brief 尝试在预算内同步读取 TrustTunnel 数据面，避免就绪路径协程分配。
+         * @param Plane 借用的数据面指针；为空时返回 IoError。
+         * @param Buffer 借用的读取缓冲。
+         * @param[in,out] SyncReads 连续同步读取计数。
+         * @return 同步取得结果或数据面缺失时返回值，否则返回空。
+         */
+        [[nodiscard]] auto TryReadTrusttunnelWireSync(Prism::Transport::ByteStream* Plane,
+            std::span<std::byte> Buffer, std::size_t& SyncReads) noexcept
+            -> std::optional<Prism::IoResult>
+        {
+            if (!Plane)
+            {
+                return Prism::IoResult{0U, {Prism::Fault::Code::IoError}};
+            }
+            if (SyncReads < 4U)
+            {
+                if (const auto Sync = Plane->TryReadSomeSync(Buffer))
+                {
+                    ++SyncReads;
+                    return Sync;
+                }
+            }
+            SyncReads = 0U;
+            return std::nullopt;
+        }
     } // namespace
 
     auto ForwardOwner::RetryCommand::operator()() noexcept
@@ -515,7 +542,7 @@ namespace Prism::Trusttunnel::Detail
         }
         // 写泵负责帧装配、流控和物理写；成功回执表示数据已移交，
         // 不表示底层物理写已完成。
-        const auto Written = co_await Wire->WriteData(Value.StreamId, Value.Data);
+        const auto Written = co_await Wire->WriteDataParts(Value.StreamId, {}, Value.Data);
         if (Written.Failure.Failed())
         {
             co_return std::unexpected(Written.Failure);
@@ -939,31 +966,29 @@ namespace Prism::Trusttunnel::Detail
     auto Http2Accept::RunDriver(std::shared_ptr<Http2DriverParameters> Driver)
         -> Net::awaitable<void>
     {
-        std::array<std::byte, 16384> Buffer{};
+        std::vector<std::byte> Buffer(65536U);
         Prism::Fault::Failure Failure;
+        std::size_t SyncReads = 0U;
         while (true)
         {
-            Prism::IoResult Part;
             Prism::Transport::ByteStream* Plane = nullptr;
             if (Driver->Wire)
             {
                 Plane = Driver->Wire->Plane();
             }
-            if (Plane)
-            {
-                Part = co_await Plane->ReadSome(Buffer);
-            }
+            auto SyncPart = TryReadTrusttunnelWireSync(Plane, Buffer, SyncReads);
+            Prism::IoResult Part;
+            if (SyncPart)
+                Part = *SyncPart;
             else
-            {
-                Part.Failure = {Prism::Fault::Code::IoError};
-            }
+                Part = co_await Plane->ReadSome(Buffer);
             const auto Step = ProcessHttp2ReadCompletion(
                 Http2ReadCompletion{std::span<const std::byte>(Buffer), Part}, Driver->Session);
             // Feed 生成的控制帧（SETTINGS ACK/WINDOW_UPDATE）由泵同步冲刷进批次；
             // 泵内唯一写协程承担 wire 背压，读 driver 不被 DATA 等待结构死锁。
             if (!Step.Terminal && Driver->Session->PendingOutputBytes() != 0)
             {
-                const auto Flushed = co_await Driver->Wire->FlushControl();
+                const auto Flushed = Driver->Wire->PostControl();
                 if (!Flushed)
                 {
                     Failure = Flushed.error();

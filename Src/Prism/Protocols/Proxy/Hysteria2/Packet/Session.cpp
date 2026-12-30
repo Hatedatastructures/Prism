@@ -1,4 +1,7 @@
-/** @file Session.cpp @brief Hysteria2 根会话、关闭与真实排空。 */
+/**
+ * @file Session.cpp
+ * @brief Hysteria2 根会话、关闭与真实排空。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Common/QuicInput.hpp>

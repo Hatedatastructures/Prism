@@ -1,4 +1,7 @@
-/** @file Provider.cpp @brief 接管 owning 值并编译 typed provider 绑定。 */
+/**
+ * @file Provider.cpp
+ * @brief 接管 owning 值并编译 typed provider 绑定。
+ */
 
 #include <Prism/Application/Assembly/Provider.hpp>
 #include <Prism/Application/Startup/Tasks/Errors.hpp>

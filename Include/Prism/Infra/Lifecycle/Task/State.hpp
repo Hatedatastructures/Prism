@@ -1,4 +1,7 @@
-/** @file State.hpp @brief 任务身份、值结果与稳定观察句柄。 */
+/**
+ * @file State.hpp
+ * @brief 任务身份、值结果与稳定观察句柄。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

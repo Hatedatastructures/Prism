@@ -1,4 +1,7 @@
-/** @file Binding.cpp @brief AnyTLS provider credential、投影 lease 与关闭实现。 */
+/**
+ * @file Binding.cpp
+ * @brief AnyTLS provider credential、投影 lease 与关闭实现。
+ */
 #include <Prism/Account/Auth/Port.hpp>
 #include <Prism/Protocols/Proxy/AnyTls/Binding.hpp>
 

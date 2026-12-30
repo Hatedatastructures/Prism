@@ -177,6 +177,29 @@ namespace Prism::Application::Shutdown
     }
 
     /**
+     * @brief 在数据报监听所属执行域关闭 QUIC 连接注册表。
+     * @param State 应用运行状态，调用期间须保持有效。
+     * @return 等待关闭结束；成功返回空值，失败返回错误。
+     */
+    [[nodiscard]] inline auto CloseQuicRegistryOnOwnerExecutor(const std::shared_ptr<App::AppState>& State)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        if (State->DatagramListener && State->DatagramListener->SharedSocket())
+        {
+            const auto Registry = State->QuicConnectionRegistry;
+            const auto ListenerExecutor = State->DatagramListener->SharedSocket()->get_executor();
+            co_return co_await Net::co_spawn(
+                ListenerExecutor,
+                [Registry]() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+                {
+                    co_return Registry->Close();
+                },
+                Net::use_awaitable);
+        }
+        co_return State->QuicConnectionRegistry->Close();
+    }
+
+    /**
      * @brief 按 owner 顺序排空 listener、provider、datagram 与 task。
      * @param State 持有阶段 owner 和 control IoContextOwner 的运行时。
      * @param Deadline 本次 shutdown 全阶段共享的绝对截止时间。
@@ -283,8 +306,7 @@ namespace Prism::Application::Shutdown
         }
         if (State->QuicConnectionRegistry && DatagramDrainSucceeded)
         {
-            const auto CloseResult = State->QuicConnectionRegistry->Close();
-            if (!CloseResult)
+            if (const auto CloseResult = co_await CloseQuicRegistryOnOwnerExecutor(State); !CloseResult)
             {
                 if (!FirstFailure)
                     FirstFailure = CloseResult.error();

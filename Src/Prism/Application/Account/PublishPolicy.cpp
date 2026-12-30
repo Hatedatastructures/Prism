@@ -1,4 +1,7 @@
-/** @file PublishPolicy.cpp @brief 按原子发布快照读取账户策略。 */
+/**
+ * @file PublishPolicy.cpp
+ * @brief 按原子发布快照读取账户策略。
+ */
 
 #include <Prism/Application/Account/PublishPolicy.hpp>
 #include <Prism/Application/RunSnapshot.hpp>

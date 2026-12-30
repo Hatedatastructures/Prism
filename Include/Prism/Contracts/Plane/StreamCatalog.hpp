@@ -1,4 +1,7 @@
-/** @file StreamCatalog.hpp @brief 跨执行器查询的真实多路复用子流值目录。 */
+/**
+ * @file StreamCatalog.hpp
+ * @brief 跨执行器查询的真实多路复用子流值目录。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

@@ -1,4 +1,7 @@
-/** @file RestartPolicy.cpp @brief Prism 重启字段差异策略实现。 */
+/**
+ * @file RestartPolicy.cpp
+ * @brief Prism 重启字段差异策略实现。
+ */
 #include <Prism/Application/RestartPolicy.hpp>
 
 #include <algorithm>
@@ -197,6 +200,14 @@ namespace Prism::Application::Reload::RestartPolicy
             Fields.emplace_back("Listeners.Quic");
         }
         AppendOperationsRestartFields(Current.Operations, Candidate.Operations, Fields);
+        if (Current.Logging.Directory != Candidate.Logging.Directory)
+        {
+            Fields.emplace_back("Logging.Directory");
+        }
+        if (Current.Logging.FileName != Candidate.Logging.FileName)
+        {
+            Fields.emplace_back("Logging.FileName");
+        }
         if (Current.Storage.Directory != Candidate.Storage.Directory)
         {
             Fields.emplace_back("Storage.Directory");

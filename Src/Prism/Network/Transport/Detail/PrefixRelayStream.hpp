@@ -261,6 +261,23 @@ namespace Prism::Transport::Detail
             return std::make_shared<OperationActivity<SequenceType>>(std::move(*Own), std::move(Child));
         }
 
+        /** @brief 在已固定的双向租约上零分配转发叶直通操作登记。 */
+        [[nodiscard]] auto TryBeginDuplexOperation() noexcept
+            -> bool override
+        {
+            if (!IsDuplexValid() || !InnerDirect_)
+                return false;
+            return InnerDirect_->TryBeginDuplexOperation();
+        }
+
+        /** @brief 转发归还叶直通操作计数。 */
+        auto EndDuplexOperation() noexcept
+            -> void override
+        {
+            if (InnerDirect_)
+                InnerDirect_->EndDuplexOperation();
+        }
+
     private:
         /** @brief 共同持有本层与下层操作的活动预约。 */
         template <class Sequence>

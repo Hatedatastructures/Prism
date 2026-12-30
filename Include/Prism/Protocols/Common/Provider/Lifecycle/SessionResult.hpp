@@ -1,4 +1,7 @@
-/** @file SessionResult.hpp @brief 管理 provider ticket 拥有的 carriers 与协议 root。 */
+/**
+ * @file SessionResult.hpp
+ * @brief 管理 provider ticket 拥有的 carriers 与协议 root。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

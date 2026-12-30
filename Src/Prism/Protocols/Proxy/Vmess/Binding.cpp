@@ -1,4 +1,7 @@
-/** @file Binding.cpp @brief VMess account credential 与 provider binding 实现。 */
+/**
+ * @file Binding.cpp
+ * @brief VMess account credential 与 provider binding 实现。
+ */
 #include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Binding.hpp>
 

@@ -1,4 +1,7 @@
-/** @file Parser.cpp @brief HTTP/1.1 请求解析与 CONNECT 序列化实现。 */
+/**
+ * @file Parser.cpp
+ * @brief HTTP/1.1 请求解析与 CONNECT 序列化实现。
+ */
 #include <Prism/Infra/Text/Ascii.hpp>
 #include <Prism/Protocols/Http/V1/HeaderParse.hpp>
 #include <Prism/Protocols/Http/V1/Parser.hpp>
@@ -259,6 +262,14 @@ namespace Prism::Http11
                 return false;
             }
         }
+        for (const auto Character : Target)
+        {
+            const auto Byte = static_cast<unsigned char>(Character);
+            if (Byte <= 0x20U || Byte >= 0x7FU)
+            {
+                return false;
+            }
+        }
 
         const auto HeadersEnd = Raw.find("\r\n\r\n", LineEnd + 2U);
         if (HeadersEnd == std::string_view::npos)
@@ -345,6 +356,14 @@ namespace Prism::Http11
         for (const auto Character : Request.Method)
         {
             if (!detail::IsTokenChar(Character))
+            {
+                return Fault::Code::ParseError;
+            }
+        }
+        for (const auto Character : Request.Target)
+        {
+            const auto Byte = static_cast<unsigned char>(Character);
+            if (Byte <= 0x20U || Byte >= 0x7FU)
             {
                 return Fault::Code::ParseError;
             }

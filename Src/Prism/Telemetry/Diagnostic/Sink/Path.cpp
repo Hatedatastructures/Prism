@@ -1,4 +1,7 @@
-/** @file Path.cpp @brief 实现诊断输出文件的轮转。 */
+/**
+ * @file Path.cpp
+ * @brief 实现诊断输出文件的轮转。
+ */
 #include <Prism/Telemetry/Diagnostic/Sink/Path.hpp>
 
 namespace Prism::Diagnose::Detail

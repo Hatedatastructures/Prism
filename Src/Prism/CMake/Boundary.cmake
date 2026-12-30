@@ -171,19 +171,24 @@ function(_GetPrismAllowedInternalLinks Consumer OutputVariable)
     set(_allowed)
     if("${Consumer}" STREQUAL "PrismFoundation")
         # Foundation 位于生产 target 图底层；外部依赖不计入内部边。
-    elseif("${Consumer}" STREQUAL "PrismAccount" OR
+    elseif("${Consumer}" STREQUAL "PrismCrypto" OR
+           "${Consumer}" STREQUAL "PrismStorageExec" OR
            "${Consumer}" STREQUAL "PrismLifecycle" OR
            "${Consumer}" STREQUAL "PrismStatistics" OR
            "${Consumer}" STREQUAL "PrismNetworkModel")
         set(_allowed PrismFoundation)
+    elseif("${Consumer}" STREQUAL "PrismAccount")
+        set(_allowed PrismFoundation PrismCrypto)
     elseif("${Consumer}" STREQUAL "PrismResource")
         set(_allowed PrismFoundation PrismLifecycle)
     elseif("${Consumer}" STREQUAL "PrismOperations")
-        set(_allowed PrismFoundation PrismStatistics)
+        set(_allowed PrismFoundation PrismStatistics PrismCrypto)
     elseif("${Consumer}" STREQUAL "PrismDiagnostic")
-        set(_allowed PrismFoundation)
+        set(_allowed PrismFoundation PrismCrypto)
     elseif("${Consumer}" STREQUAL "PrismDiagnoseBackend")
         set(_allowed PrismFoundation PrismDiagnostic)
+    elseif("${Consumer}" STREQUAL "PrismBuiltinCatalog")
+        set(_allowed PrismFoundation PrismIngressModel)
     elseif("${Consumer}" STREQUAL "PrismIoContracts")
         set(_allowed PrismFoundation)
     elseif("${Consumer}" STREQUAL "PrismIngressModel")
@@ -200,9 +205,10 @@ function(_GetPrismAllowedInternalLinks Consumer OutputVariable)
     elseif("${Consumer}" STREQUAL "PrismTransport")
         set(_allowed PrismFoundation PrismLifecycle PrismIoContracts PrismByteStream)
     elseif("${Consumer}" STREQUAL "PrismNet")
-        set(_allowed PrismTransport PrismFoundation PrismDatagramContract PrismNetworkModel PrismStreamContract PrismByteStream)
+        set(_allowed PrismTransport PrismFoundation PrismCrypto PrismDatagramContract PrismNetworkModel
+            PrismStreamContract PrismByteStream)
     elseif("${Consumer}" STREQUAL "PrismBoundary")
-        set(_allowed PrismDatagramContract PrismIngressContract PrismFoundation)
+        set(_allowed PrismDatagramContract PrismIngressContract PrismFoundation PrismCrypto)
     elseif("${Consumer}" STREQUAL "PrismRuntime")
         set(_allowed PrismIngressModel PrismIngressContract PrismStatistics PrismNet PrismTransport PrismFoundation
             PrismDiagnostic PrismLifecycle PrismAccount PrismResource PrismNetworkModel PrismIoContracts
@@ -222,10 +228,10 @@ function(_GetPrismAllowedInternalLinks Consumer OutputVariable)
         set(_allowed PrismProtocolQuic PrismIngressContract PrismProtocolsCommon PrismLifecycle PrismFoundation)
     elseif("${Consumer}" STREQUAL "PrismProtocolHttp")
         set(_allowed PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismAccount PrismFoundation
-            PrismLifecycle PrismTransport)
+            PrismCrypto PrismLifecycle PrismTransport)
     elseif("${Consumer}" STREQUAL "PrismProtocolHttp3")
         set(_allowed PrismProtocolHttp3Core PrismProtocolQuic PrismProtocolQuicNative
-            PrismFoundation PrismTransport PrismIngressContract PrismLifecycle)
+            PrismFoundation PrismCrypto PrismTransport PrismIngressContract PrismLifecycle)
     elseif("${Consumer}" STREQUAL "PrismProtocolHysteria2")
         set(_allowed PrismProtocolsCommon PrismProtocolHttp3Core PrismProtocolHttp3 PrismProtocolQuic
             PrismProtocolQuicNative PrismTransport PrismFoundation PrismDiagnostic PrismAccount PrismIngressContract
@@ -242,17 +248,20 @@ function(_GetPrismAllowedInternalLinks Consumer OutputVariable)
             PrismProtocolMux PrismFoundation PrismTransport)
     elseif("${Consumer}" STREQUAL "PrismProtocolShadowsocks2022")
         set(_allowed PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismLifecycle
-            PrismAccount PrismProtocolMux PrismFoundation PrismTransport PrismNetworkModel)
+            PrismAccount PrismProtocolMux PrismFoundation PrismCrypto PrismTransport PrismNetworkModel)
     elseif("${Consumer}" STREQUAL "PrismProtocolSocks5")
         set(_allowed PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismLifecycle
             PrismAccount PrismProtocolMux PrismIoContracts PrismFoundation PrismDiagnostic PrismTransport
             PrismNetworkModel)
     elseif("${Consumer}" STREQUAL "PrismProtocolTrojan" OR
-           "${Consumer}" STREQUAL "PrismProtocolVless" OR
-           "${Consumer}" STREQUAL "PrismProtocolVmess")
+           "${Consumer}" STREQUAL "PrismProtocolVless")
         set(_allowed PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismLifecycle
             PrismAccount PrismNetworkModel PrismProtocolMux PrismProtocolProviderLifecycle PrismIoContracts
             PrismFoundation PrismTransport)
+    elseif("${Consumer}" STREQUAL "PrismProtocolVmess")
+        set(_allowed PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismLifecycle
+            PrismAccount PrismNetworkModel PrismProtocolMux PrismProtocolProviderLifecycle PrismIoContracts
+            PrismFoundation PrismCrypto PrismTransport)
     elseif("${Consumer}" STREQUAL "PrismProtocolEch")
         set(_allowed PrismFoundation)
     elseif("${Consumer}" STREQUAL "PrismProtocolNative")
@@ -261,21 +270,23 @@ function(_GetPrismAllowedInternalLinks Consumer OutputVariable)
         set(_allowed PrismFoundation PrismTransport PrismIoContracts PrismIngressContract)
     elseif("${Consumer}" STREQUAL "PrismProtocolGun")
         set(_allowed PrismFoundation PrismTransport PrismProtocolHttp2 PrismIoContracts PrismIngressContract PrismLifecycle)
-    elseif("${Consumer}" STREQUAL "PrismProtocolReality" OR
-           "${Consumer}" STREQUAL "PrismProtocolRestls" OR
-           "${Consumer}" STREQUAL "PrismProtocolShadowtls")
-        set(_allowed PrismProtocolsCommon PrismIngressContract PrismFoundation PrismTransport)
+    elseif("${Consumer}" STREQUAL "PrismProtocolReality")
+        set(_allowed PrismProtocolsCommon PrismIngressContract PrismFoundation PrismCrypto PrismTransport)
+    elseif("${Consumer}" STREQUAL "PrismProtocolShadowtls")
+        set(_allowed PrismProtocolsCommon PrismFoundation PrismCrypto PrismTransport)
+    elseif("${Consumer}" STREQUAL "PrismProtocolRestls")
+        set(_allowed PrismProtocolsCommon PrismFoundation PrismTransport)
     elseif("${Consumer}" STREQUAL "PrismProtocolTrusttunnel")
         set(_allowed PrismProtocolHttp2 PrismIngressModel PrismIngressContract PrismAccount PrismFoundation
-            PrismTransport PrismIoContracts)
+            PrismCrypto PrismTransport PrismIoContracts)
     elseif("${Consumer}" STREQUAL "PrismProtocolXhttp")
         set(_allowed PrismProtocolHttp2 PrismTransport PrismIoContracts PrismFoundation PrismDiagnostic PrismIngressContract)
     elseif("${Consumer}" STREQUAL "PrismProtocolHttpCompression")
         # HTTP compression is a neutral wire codec.
     elseif("${Consumer}" STREQUAL "PrismConfiguration")
-        set(_allowed PrismFoundation PrismAccount PrismIngressModel PrismComposition)
+        set(_allowed PrismFoundation PrismCrypto PrismAccount PrismIngressModel PrismBuiltinCatalog)
     elseif("${Consumer}" STREQUAL "PrismComposition")
-        set(_allowed PrismAccount PrismFoundation PrismNetworkModel PrismIngressModel PrismIngressContract
+        set(_allowed PrismAccount PrismFoundation PrismBuiltinCatalog PrismNetworkModel PrismIngressModel PrismIngressContract
             PrismDatagramContract PrismStreamContract PrismTransport PrismRuntime
             PrismProtocolsCommon PrismProtocolHttp PrismProtocolSocks5 PrismProtocolVmess PrismProtocolVless
             PrismProtocolTrojan PrismProtocolShadowsocks2022 PrismProtocolAnytls PrismProtocolRestls
@@ -283,9 +294,9 @@ function(_GetPrismAllowedInternalLinks Consumer OutputVariable)
             PrismProtocolHysteria2 PrismProtocolTuic
             PrismProtocolMux PrismProtocolXhttp PrismProtocolGun PrismProtocolReality PrismProtocolHttp3)
     elseif("${Consumer}" STREQUAL "PrismApplication")
-        set(_allowed PrismFoundation PrismDiagnostic PrismLifecycle PrismRuntime PrismNet PrismNetworkModel
+        set(_allowed PrismFoundation PrismCrypto PrismStorageExec PrismDiagnostic PrismLifecycle PrismRuntime PrismNet PrismNetworkModel
             PrismIngressContract PrismDatagramContract PrismIngressModel PrismAccount PrismResource
-            PrismStatistics PrismConfiguration
+            PrismStatistics PrismBuiltinCatalog PrismConfiguration
             PrismOperations PrismComposition PrismBoundary PrismDiagnoseBackend PrismProtocolEch
             PrismProtocolHttp3)
     elseif("${Consumer}" STREQUAL "Prism")

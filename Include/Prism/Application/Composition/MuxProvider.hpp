@@ -1,4 +1,7 @@
-/** @file MuxProvider.hpp @brief 按 binding ID 准备并绑定真实 mux root provider。 */
+/**
+ * @file MuxProvider.hpp
+ * @brief 按 binding ID 准备并绑定真实 mux root provider。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/ProtocolCatalog.hpp>

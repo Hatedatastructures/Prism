@@ -1,4 +1,7 @@
-/** @file Values.cpp @brief 网络目标值模型的解析、地址转换与显示格式实现。 */
+/**
+ * @file Values.cpp
+ * @brief 网络目标值模型的解析、地址转换与显示格式实现。
+ */
 #include <Prism/Network/DomainName.hpp>
 #include <Prism/Network/Host.hpp>
 #include <Prism/Network/HostText.hpp>

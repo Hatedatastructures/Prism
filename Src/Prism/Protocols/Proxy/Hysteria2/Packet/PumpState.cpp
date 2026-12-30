@@ -1,4 +1,7 @@
-/** @file PumpState.cpp @brief Hysteria2 包会聚状态机与关联收发排空。 */
+/**
+ * @file PumpState.cpp
+ * @brief Hysteria2 包会聚状态机与关联收发排空。
+ */
 #include <Prism/Protocols/Common/QuicInput.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Packet/Session.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Pump/State.hpp>

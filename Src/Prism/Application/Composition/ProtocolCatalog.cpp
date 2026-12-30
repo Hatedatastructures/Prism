@@ -1,4 +1,7 @@
-/** @file ProtocolCatalog.cpp @brief 协议与载体静态目录查询实现。 */
+/**
+ * @file ProtocolCatalog.cpp
+ * @brief 协议与载体静态目录查询实现。
+ */
 
 #include <Prism/Application/Composition/ProtocolCatalog.hpp>
 

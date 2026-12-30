@@ -1,4 +1,7 @@
-/** @file TrackedIo.hpp @brief 实际完成持有槽，最后回调退出后才允许原域退休。 */
+/**
+ * @file TrackedIo.hpp
+ * @brief 实际完成持有槽，最后回调退出后才允许原域退休。
+ */
 #pragma once
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>
 #include <Prism/Network/Transport/Io/Callback.hpp>

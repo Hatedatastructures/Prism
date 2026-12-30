@@ -1,4 +1,7 @@
-/** @file Admin.cpp @brief Operations 管理查询路由解析实现。 */
+/**
+ * @file Admin.cpp
+ * @brief Operations 管理查询路由解析实现。
+ */
 #include <Prism/Application/Admin/Routes/Admin.hpp>
 #include <Prism/Application/Admin/Routes/RequestParser.hpp>
 #include <Prism/Application/Admin/Routes/Target.hpp>

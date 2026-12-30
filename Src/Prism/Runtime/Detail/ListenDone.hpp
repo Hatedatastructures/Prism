@@ -7,7 +7,7 @@
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
-#include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <atomic>
@@ -58,8 +58,8 @@ namespace Prism::Runtime::Detail
             -> Net::awaitable<void>;
 
     private:
-        /** @brief 接收完成通知的通道类型。 */
-        using Channel = Net::experimental::channel<void(boost::system::error_code)>;
+        /** @brief 接收完成通知的线程安全通道类型。 */
+        using Channel = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
 
         /** @brief 保存至多一条完成通知。 */
         Channel Signal;

@@ -1,4 +1,7 @@
-/** @file Input.hpp @brief 交付 TLS 密文；纯字节链可直写叶 socket，读始终经 Connector。 */
+/**
+ * @file Input.hpp
+ * @brief 交付 TLS 密文；纯字节链可直写叶 socket，读始终经 Connector。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/Strand.hpp>

@@ -1,4 +1,7 @@
-/** @file Framing.hpp @brief AnyTLS 唯一完整帧 writer，拥有 encoded buffer 和每个 producer completion。 */
+/**
+ * @file Framing.hpp
+ * @brief AnyTLS 唯一完整帧 writer，拥有 encoded buffer 和每个 producer completion。
+ */
 #pragma once
 #include <Prism/Infra/Lifecycle/TaskRegistry.hpp>
 #include <Prism/Network/Transport/Encrypted.hpp>

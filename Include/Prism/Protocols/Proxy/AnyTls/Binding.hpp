@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief AnyTLS 的冷密码 wire 配置与 ingress 服务绑定。 */
+/**
+ * @file Binding.hpp
+ * @brief AnyTLS 的冷密码 wire 配置与 ingress 服务绑定。
+ */
 #pragma once
 #include <Prism/Account/Auth/Credential.hpp>
 #include <Prism/Contracts/Ingress/ProviderFailure.hpp>

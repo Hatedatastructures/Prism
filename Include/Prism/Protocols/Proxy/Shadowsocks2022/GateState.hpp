@@ -1,21 +1,19 @@
-/** @file GateState.hpp @brief raw UDP 实物、实际 I/O 屏障及原 executor 关闭所有者。 */
+/**
+ * @file GateState.hpp
+ * @brief raw UDP 实物、实际 I/O 屏障及原 executor 关闭所有者。
+ */
 #pragma once
 #include <Prism/Account/Auth/Credential.hpp>
 #include <Prism/Contracts/Packet/Association.hpp>
 #include <Prism/Contracts/Packet/Raw.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
-#include <Prism/Infra/Support/Lifetime.hpp>
 #include <Prism/Protocols/Common/Provider/CredentialPin.hpp>
-#include <Prism/Protocols/Proxy/Shadowsocks2022/Shadowsocks2022.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Types.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
-#include <boost/asio/cancellation_signal.hpp>
-#include <boost/asio/ip/udp.hpp>
 #include <boost/asio/steady_timer.hpp>
-#include <boost/asio/strand.hpp>
 
 #include <array>
 #include <atomic>
@@ -31,18 +29,16 @@
 
 namespace Prism::Shadowsocks2022
 {
+    namespace Net = boost::asio;
+
     struct Prepared;
 
     /** @brief 接入前构造的关闭槽位；不引用 binding/gateway，L1 只保存本实物。 */
     class GateState final : public Prism::Executor::ClosingResource,
                             public std::enable_shared_from_this<GateState>
     {
-        /** @brief 持有关停期间的排空预约。 */
-        struct CloseTicket final
-        {
-            /** @brief 关闭 finalizer 持有的屏障预约；在释放材料前归还。 */
-            std::optional<Prism::Lifecycle::DrainReservation> Reservation;
-        };
+        /** @brief 持有关停期间的排空预约，完整定义在实现侧。 */
+        struct CloseTicket;
 
     public:
         /** @brief 准入及后续处理中允许的最大在途包数。 */
@@ -57,16 +53,30 @@ namespace Prism::Shadowsocks2022
             /** @brief 创建不持有预算的空对象。 */
             PacketBudget() = default;
 
-            /** @brief 禁止复制预算。 @param 1 不可复制的预算。 */
+            /**
+             * @brief 禁止复制预算。
+             * @param 1 不可复制的预算。
+             */
             PacketBudget(const PacketBudget&) = delete;
 
-            /** @brief 禁止复制赋值。 @param 1 不可复制的预算。 @return 此操作已禁用。 */
+            /**
+             * @brief 禁止复制赋值。
+             * @param 1 不可复制的预算。
+             * @return 此操作已禁用。
+             */
             auto operator=(const PacketBudget&) -> PacketBudget& = delete;
 
-            /** @brief 移交预算并清空来源。 @param Other 待移交的预算。 */
+            /**
+             * @brief 移交预算并清空来源。
+             * @param Other 待移交的预算。
+             */
             PacketBudget(PacketBudget&& Other) noexcept;
 
-            /** @brief 禁止移动赋值。 @param Other 不可赋值的预算。 @return 此操作已禁用。 */
+            /**
+             * @brief 禁止移动赋值。
+             * @param Other 不可赋值的预算。
+             * @return 此操作已禁用。
+             */
             auto operator=(PacketBudget&& Other) noexcept -> PacketBudget& = delete;
 
             /** @brief 析构时归还仍持有的包数和字节预算。 */
@@ -113,16 +123,26 @@ namespace Prism::Shadowsocks2022
             ActivityReservation(Key, std::shared_ptr<GateState> Owner,
                 Prism::Lifecycle::DrainReservation Activity);
 
-            /** @brief 移交活动预约及 owner。 @param Other 待移交的预约。 */
+            /**
+             * @brief 移交活动预约及 owner。
+             * @param Other 待移交的预约。
+             */
             ActivityReservation(ActivityReservation&& Other) noexcept;
 
             /** @brief 归还屏障预约并请求评估材料释放；移出后无操作。 */
             ~ActivityReservation() noexcept;
 
-            /** @brief 禁止复制活动预约。 @param 1 不可复制的预约。 */
+            /**
+             * @brief 禁止复制活动预约。
+             * @param 1 不可复制的预约。
+             */
             ActivityReservation(const ActivityReservation&) = delete;
 
-            /** @brief 禁止复制赋值。 @param 1 不可复制的预约。 @return 此操作已禁用。 */
+            /**
+             * @brief 禁止复制赋值。
+             * @param 1 不可复制的预约。
+             * @return 此操作已禁用。
+             */
             auto operator=(const ActivityReservation&) -> ActivityReservation& = delete;
 
         private:
@@ -137,16 +157,30 @@ namespace Prism::Shadowsocks2022
         class PacketReservation final
         {
         public:
-            /** @brief 禁止复制逐包预约。 @param 1 不可复制的预约。 */
+            /**
+             * @brief 禁止复制逐包预约。
+             * @param 1 不可复制的预约。
+             */
             PacketReservation(const PacketReservation&) = delete;
 
-            /** @brief 禁止复制赋值。 @param 1 不可复制的预约。 @return 此操作已禁用。 */
+            /**
+             * @brief 禁止复制赋值。
+             * @param 1 不可复制的预约。
+             * @return 此操作已禁用。
+             */
             auto operator=(const PacketReservation&) -> PacketReservation& = delete;
 
-            /** @brief 移交批预约和逐包预算。 @param Other 待移交的预约。 */
+            /**
+             * @brief 移交批预约和逐包预算。
+             * @param Other 待移交的预约。
+             */
             PacketReservation(PacketReservation&& Other) noexcept;
 
-            /** @brief 禁止移动赋值。 @param Other 不可赋值的预约。 @return 此操作已禁用。 */
+            /**
+             * @brief 禁止移动赋值。
+             * @param Other 不可赋值的预约。
+             * @return 此操作已禁用。
+             */
             auto operator=(PacketReservation&& Other) noexcept -> PacketReservation& = delete;
 
             /** @brief 完成逐包预约并归还预算。 */
@@ -177,16 +211,30 @@ namespace Prism::Shadowsocks2022
         class PacketAdmission final
         {
         public:
-            /** @brief 禁止复制准入票据。 @param 1 不可复制的票据。 */
+            /**
+             * @brief 禁止复制准入票据。
+             * @param 1 不可复制的票据。
+             */
             PacketAdmission(const PacketAdmission&) = delete;
 
-            /** @brief 禁止复制赋值。 @param 1 不可复制的票据。 @return 此操作已禁用。 */
+            /**
+             * @brief 禁止复制赋值。
+             * @param 1 不可复制的票据。
+             * @return 此操作已禁用。
+             */
             auto operator=(const PacketAdmission&) -> PacketAdmission& = delete;
 
-            /** @brief 移交数据包和预约。 @param Other 待移交的票据。 */
+            /**
+             * @brief 移交数据包和预约。
+             * @param Other 待移交的票据。
+             */
             PacketAdmission(PacketAdmission&& Other) noexcept;
 
-            /** @brief 禁止移动赋值。 @param Other 不可赋值的票据。 @return 此操作已禁用。 */
+            /**
+             * @brief 禁止移动赋值。
+             * @param Other 不可赋值的票据。
+             * @return 此操作已禁用。
+             */
             auto operator=(PacketAdmission&& Other) noexcept -> PacketAdmission& = delete;
 
             /**
@@ -194,20 +242,14 @@ namespace Prism::Shadowsocks2022
              * @return 数据包引用；票据移动或销毁后不可继续使用，取走数据包后内容已移出。
              */
             [[nodiscard]] auto Packet() const noexcept
-                -> const Prism::Contract::DatagramPacket&
-            {
-                return Packet_;
-            }
+                -> const Prism::Contract::DatagramPacket&;
 
             /**
              * @brief 投递失败时取回未消费的数据包。
              * @return 移出的数据包；预约仍由本票据持有并在析构时归还。
              */
             [[nodiscard]] auto TakePacket() && noexcept
-                -> Prism::Contract::DatagramPacket
-            {
-                return std::move(Packet_);
-            }
+                -> Prism::Contract::DatagramPacket;
 
         private:
             friend class GateState;
@@ -218,10 +260,7 @@ namespace Prism::Shadowsocks2022
              * @return 移出的租约；原包没有租约时返回空租约。
              */
             [[nodiscard]] auto TakeGenerationUseLease() noexcept
-                -> Prism::Foundation::GenerationUseLease
-            {
-                return std::move(Packet_.GenerationUse);
-            }
+                -> Prism::Foundation::GenerationUseLease;
 
             /**
              * @brief 接管入站数据包及其准入预约。
@@ -244,17 +283,29 @@ namespace Prism::Shadowsocks2022
             /** @brief 客户端会话标识。 */
             std::array<std::uint8_t, SessionIdLen> Client;
 
-            /** @brief 比较材料地址与客户端标识。 @param 1 待比较的键。 @return 两者均相同为 true，否则为 false。 */
+            /**
+             * @brief 比较材料地址与客户端标识。
+             * @param 1 待比较的键。
+             * @return 两者均相同为 true，否则为 false。
+             */
             [[nodiscard]] auto operator==(const SessionKey&) const noexcept -> bool = default;
 
-            /** @brief 先比较材料地址，再比较客户端标识。 @param Other 待比较的键。 @return 键的顺序。 */
+            /**
+             * @brief 先比较材料地址，再比较客户端标识。
+             * @param Other 待比较的键。
+             * @return 键的顺序。
+             */
             [[nodiscard]] auto operator<=>(const SessionKey& Other) const noexcept -> std::strong_ordering;
         };
 
         /** @brief 计算包会话键的哈希。 */
         struct SessionHash final
         {
-            /** @brief 对材料地址和客户端标识散列。 @param Key 待计算的键。 @return 哈希值。 */
+            /**
+             * @brief 对材料地址和客户端标识散列。
+             * @param Key 待计算的键。
+             * @return 哈希值。
+             */
             [[nodiscard]] auto operator()(const SessionKey& Key) const noexcept
                 -> std::size_t;
         };
@@ -288,7 +339,10 @@ namespace Prism::Shadowsocks2022
             std::shared_ptr<Session> Relay;
         };
 
-        /** @brief 绑定准备结果及其执行域。 @param PreparedValue 非空的准备结果；构造时读取其 executor。 */
+        /**
+         * @brief 绑定准备结果及其执行域。
+         * @param PreparedValue 非空的准备结果；构造时读取其 executor。
+         */
         explicit GateState(std::shared_ptr<const Prepared> PreparedValue);
 
         /** @brief 任意线程尝试预约 finalizer 并封止准入；关闭动作在原 strand 执行，不等待排空。 */
@@ -311,7 +365,10 @@ namespace Prism::Shadowsocks2022
         [[nodiscard]] auto IsRetired() const noexcept
             -> bool override;
 
-        /** @brief 查询投递不可用标志。 @return 标志已置位为 true，否则为 false。 */
+        /**
+         * @brief 查询投递不可用标志。
+         * @return 标志已置位为 true，否则为 false。
+         */
         [[nodiscard]] auto IsDispatchUnavailable() const noexcept
             -> bool override;
 
@@ -371,23 +428,40 @@ namespace Prism::Shadowsocks2022
         auto TouchSession(Session& Peer, Clock::time_point Now, std::chrono::milliseconds Timeout)
             -> void;
 
-        /** @brief 为会话启动至多一个写循环；启动失败时停止会话。 @param Peer 目标会话。 */
+        /**
+         * @brief 为会话启动至多一个写循环；启动失败时停止会话。
+         * @param Peer 目标会话。
+         */
         auto StartWriter(const std::shared_ptr<Session>& Peer)
             -> void;
 
-        /** @brief 为地址族启动至多一个读循环；启动失败时停止会话。 @param Peer 目标会话。 @param Family 接收地址族。 */
+        /**
+         * @brief 为地址族启动至多一个读循环；启动失败时停止会话。
+         * @param Peer 目标会话。
+         * @param Family 接收地址族。
+         */
         auto StartReader(const std::shared_ptr<Session>& Peer, Prism::Contract::DatagramAddressFamily Family)
             -> void;
 
-        /** @brief 丢弃队列并请求关闭和取消在途 I/O；不等待排空。 @param Peer 待停止的会话。 */
+        /**
+         * @brief 丢弃队列并请求关闭和取消在途 I/O；不等待排空。
+         * @param Peer 待停止的会话。
+         */
         auto StopSession(const std::shared_ptr<Session>& Peer) noexcept
             -> void;
 
-        /** @brief 在停止且读写循环退出后启动 association 排空。 @param Peer 待排空的会话。 @note 排空失败会阻塞屏障。 */
+        /**
+         * @brief 在停止且读写循环退出后启动 association 排空。
+         * @param Peer 待排空的会话。
+         * @note 排空失败会阻塞屏障。
+         */
         auto TryDrainSession(const std::shared_ptr<Session>& Peer) noexcept
             -> void;
 
-        /** @brief 排空成功后释放关联和租约并更新路由。 @param Peer 已排空的会话。 */
+        /**
+         * @brief 排空成功后释放关联和租约并更新路由。
+         * @param Peer 已排空的会话。
+         */
         auto CompleteSession(const std::shared_ptr<Session>& Peer) noexcept
             -> void;
 
@@ -414,19 +488,17 @@ namespace Prism::Shadowsocks2022
             -> Net::awaitable<void>;
 
         /**
-         * @brief 按需取得共享接收暂存区。
-         * @return 借用的 ReceiveBufferBytes 字节视图；所有读任务退出或资源释放时失效。
-         * @note 同一 strand 的 ReceivePacket 按其同步接收和复制约定共享该缓冲。
-         * @throws std::bad_alloc 暂存区分配失败。
+         * @brief 尝试安排过期检查；已有更早等待或屏障不可进入时不重设。
+         * @param Due 单调时钟截止时间。
          */
-        [[nodiscard]] auto ReceiveScratch()
-            -> std::span<std::uint8_t>;
-
-        /** @brief 尝试安排过期检查；已有更早等待或屏障不可进入时不重设。 @param Due 单调时钟截止时间。 */
         auto ArmExpiry(Clock::time_point Due)
             -> void;
 
-        /** @brief 忽略过期序号和等待错误；有效回调检查过期项。 @param Sequence 等待序号。 @param Error 等待结果。 */
+        /**
+         * @brief 忽略过期序号和等待错误；有效回调检查过期项。
+         * @param Sequence 等待序号。
+         * @param Error 等待结果。
+         */
         auto OnExpiry(std::uint64_t Sequence, const boost::system::error_code& Error) noexcept
             -> void;
 
@@ -447,7 +519,10 @@ namespace Prism::Shadowsocks2022
         auto BeginPeerRouteMutation() noexcept
             -> void;
 
-        /** @brief 查询路由快照不可用标志。 @return 标志已置位为 true，否则为 false。 */
+        /**
+         * @brief 查询路由快照不可用标志。
+         * @return 标志已置位为 true，否则为 false。
+         */
         [[nodiscard]] auto PeerRouteSnapshotUnavailable() const noexcept
             -> bool;
 
@@ -494,28 +569,13 @@ namespace Prism::Shadowsocks2022
         auto RequestPreparedRelease() noexcept
             -> void;
 
-        /** @brief 原 executor 交付动作；隔离时保留同一关闭 owner。 */
-        struct PreparedRelease final
-        {
-            /** @brief 保活待释放材料的网关状态。 */
-            std::shared_ptr<GateState> Owner;
-            /** @brief 在原 strand 尝试释放材料。 */
-            auto operator()() const noexcept
-                -> void;
-
-            /** @brief 动作被隔离时阻塞排空并尝试保留 owner。 */
-            auto OnQuarantine() const noexcept
-                -> void;
-        };
+        /** @brief 原 executor 交付动作，完整定义在实现侧。 */
+        struct PreparedRelease;
 
         /** @brief 关闭 finalizer 使用的屏障预约槽。 */
-        std::shared_ptr<CloseTicket> Ticket_{std::make_shared<CloseTicket>()};
+        std::shared_ptr<CloseTicket> Ticket_;
         /** @brief 按需创建的 peer 过期定时器。 */
         std::optional<Net::steady_timer> Expiry_;
-        /** @brief 同 strand 读循环共享的接收暂存区。 */
-        std::unique_ptr<std::uint8_t[]> Scratch_;
-        /** @brief 所有会话和地址族当前运行的读循环数量。 */
-        std::size_t Readers_{0};
         /** @brief 当前过期等待序号，用于识别旧回调。 */
         std::uint64_t ExpirySequence_{0};
         /** @brief 当前序号的过期等待是否尚未处理。 */
@@ -528,7 +588,7 @@ namespace Prism::Shadowsocks2022
         std::atomic<bool> DispatchFailed_{false};
         /** @brief 路由快照处于修改中或发布失败的标志。 */
         std::atomic<bool> PeerRouteSnapshotUnavailable_{false};
-        /** @brief 准备结果、peer、暂存区和定时器已释放。 */
+        /** @brief 准备结果、peer 和定时器已释放。 */
         std::atomic<bool> ResourcesReleased_{false};
     };
 } // namespace Prism::Shadowsocks2022

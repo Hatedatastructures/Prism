@@ -145,3 +145,37 @@ target_link_libraries(GovernPropertyTest PRIVATE
     PrismRuntime
     PrismStatistics
     Threads::Threads)
+
+AddPrismTest(AuditCoreProp.cpp AuditCorePropertyTest 30)
+target_include_directories(AuditCorePropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(AuditCorePropertyTest PRIVATE
+    PrismApplication
+    PrismComposition
+    PrismConfiguration
+    PrismFoundation
+    PrismLifecycle
+    PrismNet
+    PrismNetworkModel
+    PrismOperations
+    PrismResource
+    PrismStorageExec
+    PrismSqlite
+    Threads::Threads)
+
+AddPrismTest(AuditProtoProp.cpp AuditProtoPropertyTest 30)
+target_include_directories(AuditProtoPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(AuditProtoPropertyTest PRIVATE
+    PrismBoundary
+    PrismFoundation
+    PrismIngressContract
+    PrismIoContracts
+    PrismNet
+    PrismProtocolHttp
+    PrismProtocolHttp2
+    PrismProtocolVmess
+    PrismProtocolXhttp
+    PrismRuntime
+    PrismTestMemoryStream
+    PrismTransport
+    OpenSSL::Crypto
+    Threads::Threads)

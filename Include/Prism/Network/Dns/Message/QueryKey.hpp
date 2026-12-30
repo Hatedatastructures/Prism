@@ -1,4 +1,7 @@
-/** @file QueryKey.hpp @brief DNS 当前问题的拥有型身份与有界 wire 构造。 */
+/**
+ * @file QueryKey.hpp
+ * @brief DNS 当前问题的拥有型身份与有界 wire 构造。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

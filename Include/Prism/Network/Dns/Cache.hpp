@@ -1,4 +1,7 @@
-/** @file Cache.hpp @brief DNS 结果缓存的值类型与接口。 */
+/**
+ * @file Cache.hpp
+ * @brief DNS 结果缓存的值类型与接口。
+ */
 #pragma once
 
 #include <Prism/Network/Dns/Config.hpp>

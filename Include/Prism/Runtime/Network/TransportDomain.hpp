@@ -1,4 +1,7 @@
-/** @file TransportDomain.hpp @brief 在移交载体前固定真实 executor 与完成源。 */
+/**
+ * @file TransportDomain.hpp
+ * @brief 在移交载体前固定真实 executor 与完成源。
+ */
 #pragma once
 #include <Prism/Contracts/Io/TransportAction.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

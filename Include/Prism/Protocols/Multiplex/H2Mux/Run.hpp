@@ -1,4 +1,7 @@
-/** @file Run.hpp @brief HTTP/2 虚拟流的 I/O 与状态操作定义。 */
+/**
+ * @file Run.hpp
+ * @brief HTTP/2 虚拟流的 I/O 与状态操作定义。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

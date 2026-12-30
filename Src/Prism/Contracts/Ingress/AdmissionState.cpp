@@ -1,4 +1,7 @@
-/** @file AdmissionState.cpp @brief 入站预约票据的关闭、排空与重试实现。 */
+/**
+ * @file AdmissionState.cpp
+ * @brief 入站预约票据的关闭、排空与重试实现。
+ */
 #include "AdmissionState.hpp"
 
 #include <Prism/Contracts/Io/TransportAction.hpp>

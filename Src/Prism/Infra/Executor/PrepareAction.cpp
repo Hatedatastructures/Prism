@@ -1,4 +1,7 @@
-/** @file PrepareAction.cpp @brief 预建关闭动作与交付等待状态机实现。 */
+/**
+ * @file PrepareAction.cpp
+ * @brief 预建关闭动作与交付等待状态机实现。
+ */
 #include <Prism/Infra/Executor/PrepareAction.hpp>
 
 #include <boost/asio/query.hpp>

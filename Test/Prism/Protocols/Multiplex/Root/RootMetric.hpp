@@ -290,6 +290,7 @@ namespace Prism::Testing::MuxRealRoot
         else
         {
             RecordRealReportAllocations(State);
+            PrismMuxPerfAllocation::DumpStackSamples();
         }
         State->Report = FinishRealReport(Sent, Started, Latencies);
         if (State->FailurePoint == RealMatrixFailurePoint::Close)
@@ -784,7 +785,10 @@ namespace Prism::Testing::MuxRealRoot
         return Value != nullptr && std::string_view(Value) == "1";
     }
 
-    /** @brief 检查是否启用阶段级跟踪。 @return 环境变量值为 stage 时为 true。 */
+    /**
+     * @brief 检查是否启用阶段级跟踪。
+     * @return 环境变量值为 stage 时为 true。
+     */
     [[nodiscard]] inline auto IsRealMatrixLowTraceEnabled() noexcept
         -> bool
     {

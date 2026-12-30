@@ -1,4 +1,7 @@
-/** @file Socks5.cpp @brief SOCKS5 连接工厂握手实现。 */
+/**
+ * @file Socks5.cpp
+ * @brief SOCKS5 连接工厂握手实现。
+ */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>

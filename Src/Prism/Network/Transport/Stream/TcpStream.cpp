@@ -1,4 +1,7 @@
-/** @file TcpStream.cpp @brief 已连接 TCP socket 的异步读写及半关闭。 */
+/**
+ * @file TcpStream.cpp
+ * @brief 已连接 TCP socket 的异步读写及半关闭。
+ */
 #ifdef _WIN32
 #include <winsock2.h>
 #endif

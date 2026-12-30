@@ -1,4 +1,7 @@
-/** @file Admission.cpp @brief VLESS ingress 与包工厂实现。 */
+/**
+ * @file Admission.cpp
+ * @brief VLESS ingress 与包工厂实现。
+ */
 #include <Prism/Contracts/Transport/MuxRootTicket.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Vless/Admission.hpp>

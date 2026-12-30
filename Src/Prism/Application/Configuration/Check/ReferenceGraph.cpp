@@ -1,4 +1,7 @@
-/** @file ReferenceGraph.cpp @brief Prism 配置引用索引构造与查询实现。 */
+/**
+ * @file ReferenceGraph.cpp
+ * @brief Prism 配置引用索引构造与查询实现。
+ */
 #include <Prism/Application/Configuration/ReferenceGraph.hpp>
 
 namespace Prism::Application::Configuration

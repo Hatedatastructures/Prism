@@ -1,4 +1,7 @@
-/** @file Reliable.hpp @brief TCP socket 载体的连接、读写与活动预约。 */
+/**
+ * @file Reliable.hpp
+ * @brief TCP socket 载体的连接、读写与活动预约。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>

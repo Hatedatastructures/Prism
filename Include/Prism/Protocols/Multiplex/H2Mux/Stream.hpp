@@ -1,4 +1,7 @@
-/** @file Stream.hpp @brief 标准 HTTP/2 虚拟流的流控、双向终态和 tracked retirement。 */
+/**
+ * @file Stream.hpp
+ * @brief 标准 HTTP/2 虚拟流的流控、双向终态和 tracked retirement。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/Io/Completion.hpp>
@@ -425,6 +428,10 @@ namespace Prism::Mux::H2Mux
         auto OnControlCompleted(ControlKind Kind, const std::expected<void, Prism::Fault::Failure>& Outcome)
             -> void;
 
+        /** @brief 从已接收队列向调用方缓冲复制数据并回收空块，返回实际复制字节数。 */
+        [[nodiscard]] auto DrainRxInto(std::span<std::byte> Buffer) noexcept
+            -> std::size_t;
+
         /** @brief 在流执行域内同步排空已缓冲 DATA 块；无就绪数据时返回空值。 */
         [[nodiscard]] auto TryReadPartialSync(std::span<std::byte> Buffer) noexcept
             -> std::optional<Prism::IoResult>;
@@ -447,6 +454,8 @@ namespace Prism::Mux::H2Mux
 
         /** @brief 已接收、尚未全部消费的 DATA 块队列。 */
         std::deque<std::vector<std::byte>> Rx_;
+        /** @brief 单流复用的接收块池（最多保留 4 块），减少突发帧分配并在关闭时释放。 */
+        std::vector<std::vector<std::byte>> SpareRxPool_;
         /** @brief 接收队列首块已消费的字节数。 */
         std::size_t RxOffset_{0};
         /** @brief 远端发送方向是否已终止。 */

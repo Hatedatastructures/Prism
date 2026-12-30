@@ -1,4 +1,7 @@
-/** @file Clean.cpp @brief MixedTrial 控制终态与传输清理实现。 */
+/**
+ * @file Clean.cpp
+ * @brief MixedTrial 控制终态与传输清理实现。
+ */
 #include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Prism/Runtime/Recognition/Trial/Clean.hpp>
 #include <Prism/Runtime/Recognition/Trial/Types.hpp>

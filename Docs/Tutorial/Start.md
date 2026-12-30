@@ -7,7 +7,7 @@
 ## 环境
 
 - CMake 3.23 或更高版本。
-- C++23 编译器；Windows 使用项目支持的 MinGW 工具链，Linux 使用 GCC 13 或更高版本。
+- C++23 编译器；Windows 使用项目支持的 MinGW 工具链，Linux 使用 GCC 14 或更高版本。
 - 首次配置需要网络，以便 CMake FetchContent 获取核心依赖。
 
 在仓库根目录配置并构建：
@@ -37,7 +37,7 @@ Linux：
 ./build/src/Prism ./Docs/Tutorial/Examples/Socks5.json
 ```
 
-程序的第一个位置参数是配置文件路径；不支持 `--config`。示例使用 `change-me` 演示凭据，服务只允许它用于回环 TCP listener。部署前必须按[配置说明](Config.md)换成 `SecretRef`，并重新检查监听地址。
+程序的第一个位置参数是配置文件路径；不支持 `--config`。若启用管理 API，可使用 `--hash-admin-password` 生成 `Operations.Auth.PasswordHash` 所需的 `scrypt` 哈希。示例使用 `change-me` 演示凭据，服务只允许它用于回环 TCP listener。部署前必须按[配置说明](Config.md)换成 `SecretRef`，并重新检查监听地址。
 
 启动命令所在的窗口会持续显示服务日志。看到类似下面的 `PrismReady` 行，表示启动流程已完成；`Tcp` 会列出当前所有 TCP 入口端口：
 

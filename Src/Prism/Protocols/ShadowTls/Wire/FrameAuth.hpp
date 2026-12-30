@@ -1,4 +1,7 @@
-/** @file FrameAuth.hpp @brief ShadowTLS 帧认证和记录载荷转换辅助。 */
+/**
+ * @file FrameAuth.hpp
+ * @brief ShadowTLS 帧认证和记录载荷转换辅助。
+ */
 #pragma once
 
 #include <Prism/Protocols/ShadowTls.hpp>

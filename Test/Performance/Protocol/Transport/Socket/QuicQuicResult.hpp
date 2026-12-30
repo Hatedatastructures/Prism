@@ -1,8 +1,34 @@
-/** @file QuicQuicResult.hpp @brief Hysteria2 性能轮次与传输结果。 */
+/**
+ * @file QuicQuicResult.hpp
+ * @brief Hysteria2 性能轮次与传输结果。
+ */
 #pragma once
 
+#include <boost/asio/ip/udp.hpp>
+#include <boost/system/error_code.hpp>
+
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
+#include <ctime>
+#include <ranges>
 #include <vector>
+
+#if defined(__linux__)
+#include <time.h>
+#endif
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Mswsock.h>
+#include <Windows.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+#endif
 
 namespace
 {
@@ -68,5 +94,69 @@ namespace
                 (void)Stream.Server->Close();
             }
         }
+    }
+
+    /** @brief 配置外部入口压测 socket 的非阻塞模式、大缓冲与 Windows 复位抑制。 */
+    auto ConfigureExternalSocket(boost::asio::ip::udp::socket& Socket) noexcept
+        -> void
+    {
+        boost::system::error_code Ignored;
+        Socket.non_blocking(true, Ignored);
+#if defined(_WIN32)
+        BOOL NewBehavior = FALSE;
+        DWORD Returned = 0;
+        (void)::WSAIoctl(static_cast<SOCKET>(Socket.native_handle()), SIO_UDP_CONNRESET, &NewBehavior,
+            sizeof(NewBehavior), nullptr, 0, &Returned, nullptr, nullptr);
+#endif
+        constexpr std::array<int, 3> Sizes{4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024};
+        for (const auto Bytes : Sizes)
+        {
+            boost::system::error_code Err;
+            Socket.set_option(boost::asio::socket_base::receive_buffer_size(Bytes), Err);
+            if (!Err)
+                break;
+        }
+        for (const auto Bytes : Sizes)
+        {
+            boost::system::error_code Err;
+            Socket.set_option(boost::asio::socket_base::send_buffer_size(Bytes), Err);
+            if (!Err)
+                break;
+        }
+    }
+
+    /** @brief 读取当前进程累计用户态与内核态 CPU 秒数。 */
+    [[nodiscard]] auto ProcessCpuSeconds()
+        -> double
+    {
+#if defined(_WIN32)
+        FILETIME Creation{};
+        FILETIME Exit{};
+        FILETIME Kernel{};
+        FILETIME User{};
+        if (::GetProcessTimes(::GetCurrentProcess(), &Creation, &Exit, &Kernel, &User) == 0)
+            return 0.0;
+        const auto ToTicks = [](const FILETIME Value) -> std::uint64_t
+        { return (static_cast<std::uint64_t>(Value.dwHighDateTime) << 32U) | Value.dwLowDateTime; };
+        return static_cast<double>(ToTicks(Kernel) + ToTicks(User)) / 10000000.0;
+#elif defined(__linux__)
+        timespec Value{};
+        if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &Value) != 0)
+            return 0.0;
+        return static_cast<double>(Value.tv_sec) + static_cast<double>(Value.tv_nsec) / 1000000000.0;
+#else
+        return static_cast<double>(std::clock()) / static_cast<double>(CLOCKS_PER_SEC);
+#endif
+    }
+
+    /** @brief 计算样本序列的指定分位数。 */
+    [[nodiscard]] auto Percentile(std::vector<double> Values, const double Position)
+        -> double
+    {
+        if (Values.empty())
+            return 0.0;
+        std::ranges::sort(Values);
+        const auto Index = static_cast<std::size_t>(Position * static_cast<double>(Values.size() - 1U));
+        return Values[Index];
     }
 } // namespace

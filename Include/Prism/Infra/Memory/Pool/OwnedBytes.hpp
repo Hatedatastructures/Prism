@@ -31,7 +31,10 @@ namespace Prism::Memory
         /** @brief 析构归还本租约的块或分片。 */
         ~OwnedBytes() noexcept;
 
-        /** @brief 禁止复制租约。 @param 1 被禁止复制的租约。 */
+        /**
+         * @brief 禁止复制租约。
+         * @param 1 被禁止复制的租约。
+         */
         OwnedBytes(const OwnedBytes&) = delete;
 
         /**

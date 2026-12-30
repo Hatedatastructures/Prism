@@ -1,4 +1,7 @@
-/** @file Common.cpp @brief TLS 传输 共用失败和输入退休实现。 */
+/**
+ * @file Common.cpp
+ * @brief TLS 传输 共用失败和输入退休实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/TlsAdmission.hpp>

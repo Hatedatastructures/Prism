@@ -1,4 +1,7 @@
-/** @file BindLifecycle.cpp @brief 协议绑定真实 传输 生命周期实现。 */
+/**
+ * @file BindLifecycle.cpp
+ * @brief 协议绑定真实 传输 生命周期实现。
+ */
 
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>

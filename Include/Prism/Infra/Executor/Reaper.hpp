@@ -1,4 +1,7 @@
-/** @file Reaper.hpp @brief 将拥有型动作交付到唯一原 executor。 */
+/**
+ * @file Reaper.hpp
+ * @brief 将拥有型动作交付到唯一原 executor。
+ */
 #pragma once
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

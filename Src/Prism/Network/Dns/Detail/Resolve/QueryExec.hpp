@@ -23,6 +23,8 @@
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/ssl.hpp>
 
 #include <chrono>
@@ -135,6 +137,9 @@ namespace Prism::Network::Dns::Detail
     class QueryExec
     {
     public:
+        /** @brief 单执行器最大并发上游查询数，防止突发缓存未命中耗尽系统临时端口或内核缓冲。 */
+        static constexpr std::size_t MaxConcurrentQueries{256U};
+
         /**
          * @brief 创建单个 DNS 上游的传输查询 owner。
          * @param Executor 驱动解析、建连和收发的执行域。
@@ -145,8 +150,13 @@ namespace Prism::Network::Dns::Detail
               TcpPool_(MakePoolOptions(Options, PoolIdleTtl)),
               TlsPool_(MakePoolOptions(Options, PoolIdleTtl)),
               DohPool_(MakePoolOptions(Options, PoolIdleTtl)),
-              Pool_(Prism::Memory::BytePoolOptions{.BlockCount = 128})
+              Pool_(Prism::Memory::BytePoolOptions{.BlockCount = 128}),
+              QueryGate_(Ex_, MaxConcurrentQueries)
         {
+            for (std::size_t Index = 0; Index < MaxConcurrentQueries; ++Index)
+            {
+                (void)QueryGate_.try_send(boost::system::error_code{});
+            }
         }
 
         /**
@@ -257,13 +267,29 @@ namespace Prism::Network::Dns::Detail
         }
 
         /**
-         * @brief 按上游协议分派一次尝试
-         * @param Request 借用输入与共享绝对 deadline
-         * @return 查询结果
+         * @brief 按上游协议分派一次受并发额度保护的尝试。
+         * @param Request 借用输入与共享绝对 deadline。
+         * @return 查询结果。
          */
         [[nodiscard]] auto QueryAttempt(AttemptRequest Request)
             -> Net::awaitable<QueryResult>
         {
+            boost::system::error_code GateError;
+            co_await QueryGate_.async_receive(Net::redirect_error(Net::use_awaitable, GateError));
+            if (GateError)
+            {
+                co_return FailResult(Request.ServerConfig.Address, GateError);
+            }
+            struct QueryPermitRelease final
+            {
+                Net::experimental::channel<void(boost::system::error_code)>& Gate;
+
+                ~QueryPermitRelease() noexcept
+                {
+                    (void)Gate.try_send(boost::system::error_code{});
+                }
+            } PermitGuard{QueryGate_};
+
             switch (Request.ServerConfig.Proto)
             {
             case Protocol::Tcp:
@@ -532,35 +558,7 @@ namespace Prism::Network::Dns::Detail
          * @return 共享 TLS 上下文
          */
         [[nodiscard]] auto GetSslContext(const Server& ServerConfig)
-            -> std::shared_ptr<Ssl::context>
-        {
-            std::string Key = ServerConfig.Hostname + '|';
-            if (ServerConfig.SkipCertCheck)
-            {
-                Key += '0';
-            }
-            else
-            {
-                Key += '1';
-            }
-            if (const auto It = SslCtxs_.find(Key); It != SslCtxs_.end())
-            {
-                return It->second;
-            }
-
-            auto Context = std::make_shared<Ssl::context>(Ssl::context::tls_client);
-            SSL_CTX_set_session_cache_mode(Context->native_handle(), SSL_SESS_CACHE_CLIENT);
-            if (!ServerConfig.SkipCertCheck)
-            {
-                Context->set_default_verify_paths();
-                Context->set_verify_mode(Ssl::verify_peer);
-            }
-            else
-            {
-                Context->set_verify_mode(Ssl::verify_none);
-            }
-            return SslCtxs_.emplace(Key, std::move(Context)).first->second;
-        }
+            -> std::shared_ptr<Ssl::context>;
 
         /** @brief 驱动解析、建连和收发的执行域。 */
         Net::any_io_executor Ex_;
@@ -578,6 +576,8 @@ namespace Prism::Network::Dns::Detail
         ConnPool<Doh> DohPool_;
         /** @brief 校验应答时使用的临时字节池。 */
         Prism::Memory::BytePool Pool_;
+        /** @brief 限制同执行器并发在途上游查询与套接字数的令牌通道。 */
+        Net::experimental::channel<void(boost::system::error_code)> QueryGate_;
     };
 
 } // namespace Prism::Network::Dns::Detail

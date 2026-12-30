@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief VMess 冷认证、credential scope 与 session 退休 owner。 */
+/**
+ * @file Binding.hpp
+ * @brief VMess 冷认证、credential scope 与 session 退休 owner。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/Credential.hpp>

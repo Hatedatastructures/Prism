@@ -1,4 +1,7 @@
-/** @file GunSockResult.hpp @brief Gun socket 基准结果与采样参数。 */
+/**
+ * @file GunSockResult.hpp
+ * @brief Gun socket 基准结果与采样参数。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

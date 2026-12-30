@@ -11,6 +11,7 @@ set(PrismBoundaryPublicHeaders
 )
 set(PrismBoundaryPrivateHeaders
     "${CMAKE_CURRENT_SOURCE_DIR}/../Packet/ReceiveWindow.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../Packet/Listener/State.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/CloseOwner.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Quic/ConnectionState.hpp"
 )
@@ -18,6 +19,8 @@ set(PrismBoundaryPrivateHeaders
 PrismAddStaticTarget(PrismBoundary
     SOURCES
         ../Packet/Listener.cpp
+        ../Packet/Listener/State.cpp
+        ../Packet/Listener/Receive.cpp
         ../Packet/Classifier.cpp
         ../Packet/Dispatch.cpp
         QuicGateway.cpp

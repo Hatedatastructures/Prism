@@ -1,4 +1,7 @@
-/** @file Registry.cpp @brief builtin 注册表与冻结事务实现。 */
+/**
+ * @file Registry.cpp
+ * @brief builtin 注册表与冻结事务实现。
+ */
 
 #include <Prism/Application/Composition/Builtin/Registry.hpp>
 

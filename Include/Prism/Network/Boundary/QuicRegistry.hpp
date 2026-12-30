@@ -15,6 +15,7 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/ip/udp.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -127,6 +128,14 @@ namespace Prism::Boundary
             -> QuicAdmissionDisposition;
 
         /**
+         * @brief 批量将连续同连接已知 QUIC 数据包路由到既有活动连接。
+         * @param Packets 同步借用的包视图切片。
+         * @return 已接纳的连续前缀包数；首包未命中或非短头已知连接时返回零。
+         */
+        [[nodiscard]] auto TryHandleKnownBatch(std::span<const BoundaryPacketView> Packets)
+            -> std::size_t;
+
+        /**
          * @brief 迁移一个租约的全部 CID 到新 peer。
          * @param Lease 要迁移的连接租约。
          * @param OldPeer 当前 peer 地址。
@@ -166,6 +175,14 @@ namespace Prism::Boundary
 
         /** @brief 跨线程封止新 admission；不访问 CID 表或请求连接关闭。 */
         auto StopAdmission() noexcept
+            -> void;
+
+        /**
+         * @brief 在监听执行域释放过期的多包暂存和对应的源地址准入租约。
+         * @param Now 监听执行域使用的单调时钟时刻。
+         * @note 与包处理串行调用，已登记的连接和未过期的组装数据保持有效。
+         */
+        auto ReclaimIdle(std::chrono::steady_clock::time_point Now) noexcept
             -> void;
 
         /**

@@ -1,4 +1,7 @@
-/** @file Association.cpp @brief Hysteria2 单个 SessionId 的持久 UDP pump。 */
+/**
+ * @file Association.cpp
+ * @brief Hysteria2 单个 SessionId 的持久 UDP pump。
+ */
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Pump/State.hpp>
 

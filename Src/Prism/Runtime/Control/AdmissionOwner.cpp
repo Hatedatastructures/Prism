@@ -1,4 +1,7 @@
-/** @file AdmissionOwner.cpp @brief 已接受套接字的监听准入事务实现。 */
+/**
+ * @file AdmissionOwner.cpp
+ * @brief 已接受套接字的监听准入事务实现。
+ */
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Runtime/Control/AdmissionOwner.hpp>
 

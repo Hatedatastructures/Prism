@@ -19,6 +19,7 @@
 #include <Prism/Application/Storage/Lifecycle.hpp>
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Infra/Memory/ThreadCache.hpp>
+#include <Prism/Network/Boundary/QuicRegistry.hpp>
 #include <Prism/Runtime/WorkGroup.hpp>
 
 #include <boost/asio/bind_executor.hpp>
@@ -113,6 +114,42 @@ namespace Prism::Application::Shutdown
             if (State->Process)
                 State->Process->Workers().RequestReclaimIdle();
             ArmMemoryMaintenance(State);
+            if (State->QuicConfigured && State->QuicConnectionRegistry && State->DatagramListener)
+            {
+                const auto Registry = std::weak_ptr(State->QuicConnectionRegistry);
+                Net::post(State->DatagramListener->SharedSocket()->get_executor(),
+                    [Registry]() noexcept
+                    {
+                        if (const auto Owner = Registry.lock())
+                            Owner->ReclaimIdle(std::chrono::steady_clock::now());
+                    });
+            }
+            ++State->MaintenanceTickCount;
+            if (State->StorageOwner && (State->MaintenanceTickCount % 120U) == 0U)
+            {
+                constexpr std::int64_t RetentionSeconds{7LL * 24LL * 3600LL};
+                const auto NowSec = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                                        .count();
+                const auto Cutoff = NowSec - RetentionSeconds;
+                const auto Owner = State->StorageOwner;
+                Net::co_spawn(
+                    State->Io.get_executor(),
+                    [Owner, Cutoff]() -> Net::awaitable<void>
+                    {
+                        (void)co_await Owner->Maintain(Cutoff, 256U);
+                    },
+                    [Weak](const std::exception_ptr Error) noexcept
+                    {
+                        if (Error)
+                        {
+                            if (const auto Locked = Weak.lock())
+                            {
+                                Locked->ObservationFailures.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        }
+                    });
+            }
         }
         catch (...)
         {

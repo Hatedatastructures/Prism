@@ -1,4 +1,7 @@
-/** @file CodingList.hpp @brief 请求和响应共用的 HTTP 传输构建列表。 */
+/**
+ * @file CodingList.hpp
+ * @brief 请求和响应共用的 HTTP 传输构建列表。
+ */
 #pragma once
 
 #include <cstddef>

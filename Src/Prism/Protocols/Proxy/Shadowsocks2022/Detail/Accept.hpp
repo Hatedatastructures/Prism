@@ -1,4 +1,7 @@
-/** @file Accept.hpp @brief SS2022 服务端握手失败的上游所有权策略。 */
+/**
+ * @file Accept.hpp
+ * @brief SS2022 服务端握手失败的上游所有权策略。
+ */
 #pragma once
 
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Shadowsocks2022.hpp>

@@ -1,4 +1,7 @@
-/** @file TlsReadWrite.hpp @brief Reality TLS 记录解析与明文读写实现。 */
+/**
+ * @file TlsReadWrite.hpp
+ * @brief Reality TLS 记录解析与明文读写实现。
+ */
 #pragma once
 
 #include <Prism/Protocols/Reality/Session/TlsStream.hpp>
@@ -181,14 +184,73 @@ namespace Prism::Reality::Detail
         return std::nullopt;
     }
 
+    [[nodiscard]] inline auto TlsStream::TryReadPartialSync(std::span<std::byte> Buffer,
+        Prism::Transport::ByteStream* Fast) noexcept
+        -> std::optional<Prism::IoResult>
+    {
+        if (Buffer.empty())
+            return Prism::IoResult{};
+        try
+        {
+            for (std::size_t Pass = 0U; Pass < 2U; ++Pass)
+            {
+                if (PendingOffset_ < Pending_.size())
+                {
+                    const auto Count = (std::min)(Buffer.size(), Pending_.size() - PendingOffset_);
+                    std::memcpy(Buffer.data(), Pending_.data() + PendingOffset_, Count);
+                    PendingOffset_ += Count;
+                    if (PendingOffset_ == Pending_.size())
+                    {
+                        Pending_.clear();
+                        PendingOffset_ = 0;
+                    }
+                    return Prism::IoResult{Count, {}};
+                }
+                if (const auto Decoded = DecodeAvailableRecords(Buffer))
+                    return *Decoded;
+                if (PendingOffset_ < Pending_.size())
+                    continue;
+                if (PendingTerminal_)
+                {
+                    if (ReadCarryOffset_ == ReadCarryEnd_)
+                    {
+                        Bytes{}.swap(ReadCarry_);
+                        Bytes{}.swap(ReadPlaintext_);
+                        ReadCarryOffset_ = 0;
+                        ReadCarryEnd_ = 0;
+                    }
+                    return Prism::IoResult{0, *PendingTerminal_};
+                }
+                if (!Fast || Pass != 0U)
+                    return std::nullopt;
+                const auto SocketView = PrepareReadCarrySlot();
+                if (SocketView.empty())
+                    return Prism::IoResult{0, Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::BadLength))};
+                const auto Sync = Fast->TryReadSomeSync(SocketView);
+                if (!Sync)
+                    return std::nullopt;
+                if (Sync->Bytes > SocketView.size())
+                    return Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}};
+                ReadCarryEnd_ += Sync->Bytes;
+                if (Sync->Failure.Failed())
+                    PendingTerminal_ = Sync->Failure;
+                else if (Sync->Bytes == 0U && ReadCarryOffset_ == ReadCarryEnd_)
+                    return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
+            }
+        }
+        catch (...)
+        {
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
     [[nodiscard]] inline auto TlsStream::ReadPartial(std::span<std::byte> Buffer,
         Prism::Transport::ByteStream* Fast)
         -> Net::awaitable<Prism::IoResult>
     {
-        if (Buffer.empty())
-        {
-            co_return Prism::IoResult{};
-        }
+        if (const auto Immediate = TryReadPartialSync(Buffer, Fast))
+            co_return *Immediate;
         while (true)
         {
             if (PendingOffset_ < Pending_.size())
@@ -203,58 +265,40 @@ namespace Prism::Reality::Detail
                 }
                 co_return Prism::IoResult{Count, {}};
             }
-            // 与 ShadowTLS 同构的批量 record 泵：一次读吃尽内核密文，按序逐条解密，
-            // 残卷以偏移标记留在 carry，仅容量不足时压实，消除逐帧前门往返与整体搬移。
             while (true)
             {
                 if (const auto Decoded = DecodeAvailableRecords(Buffer))
-                {
                     co_return *Decoded;
-                }
                 if (PendingOffset_ < Pending_.size())
-                {
                     break;
-                }
                 if (PendingTerminal_)
-                {
                     co_return Prism::IoResult{0, *PendingTerminal_};
-                }
-
-                // carry 不足一条完整 record：压实后复用预留空闲容量补读，不重复清零。
                 const auto SocketView = PrepareReadCarrySlot();
                 const auto Room = SocketView.size();
                 if (Room == 0U)
-                {
-                    co_return Prism::IoResult{0,
-                        Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::BadLength))};
-                }
+                    co_return Prism::IoResult{0, Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::BadLength))};
                 IoResult Chunk;
                 if (Fast)
                 {
-                    Chunk = co_await Fast->ReadSome(SocketView);
+                    if (const auto Sync = Fast->TryReadSomeSync(SocketView))
+                        Chunk = *Sync;
+                    else
+                        Chunk = co_await Fast->ReadSome(SocketView);
                 }
                 else
                 {
                     Chunk = co_await NextLayer_->ReadSome(SocketView);
                 }
                 if (Chunk.Bytes > Room)
-                {
                     co_return Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}};
-                }
                 ReadCarryEnd_ += Chunk.Bytes;
                 if (Chunk.Failure.Failed())
                 {
                     PendingTerminal_ = Chunk.Failure;
                     continue;
                 }
-                if (Chunk.Bytes == 0)
-                {
-                    if (ReadCarryOffset_ == ReadCarryEnd_)
-                    {
-                        co_return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
-                    }
-                    continue;
-                }
+                if (Chunk.Bytes == 0 && ReadCarryOffset_ == ReadCarryEnd_)
+                    co_return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
             }
         }
     }
@@ -306,20 +350,38 @@ namespace Prism::Reality::Detail
             }
             co_return Prism::IoResult{Count, {}};
         }
-        // 叶子借用路径：write-all 语义与前门 WriteAllIo 一致。
+        // 叶子借用路径：write-all 语义与前门 WriteAllIo 一致，优先使用无挂起同步写入。
         std::size_t Written = 0;
+        std::size_t SyncWrites = 0U;
         while (Written < RecordSize)
         {
-            const auto Piece = co_await Fast->WriteSome(std::span<const std::byte>(
-                reinterpret_cast<const std::byte*>(WriteRecord_.data()) + Written, RecordSize - Written));
+            const auto Slice = std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(WriteRecord_.data()) + Written, RecordSize - Written);
+            Prism::IoResult Piece;
+            if (SyncWrites < 4U)
+            {
+                if (const auto Sync = Fast->TryWriteSomeSync(Slice))
+                {
+                    Piece = *Sync;
+                    ++SyncWrites;
+                }
+                else
+                {
+                    SyncWrites = 0U;
+                    Piece = co_await Fast->WriteSome(Slice);
+                }
+            }
+            else
+            {
+                SyncWrites = 0U;
+                Piece = co_await Fast->WriteSome(Slice);
+            }
             Written += Piece.Bytes;
             if (Piece.Failure.Failed() || Piece.Bytes == 0)
             {
                 Prism::Fault::Failure Cause{Prism::Fault::Code::IoError};
                 if (Piece.Failure.Failed())
-                {
                     Cause = Piece.Failure;
-                }
                 WriteFailure_ = Cause;
                 co_return Prism::IoResult{0, *WriteFailure_};
             }

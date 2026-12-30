@@ -199,6 +199,14 @@ namespace Prism::Hysteria2
             auto Result = AuthSession_->HandleRequest(std::move(*Request));
             if (!Result)
             {
+                AuthStreamSeen_ = false;
+                for (auto& Pending : PendingStreams_)
+                {
+                    const auto Closed = CloseStream(Pending);
+                    if (!Closed)
+                        RecordAttemptFailure(Closed.error());
+                }
+                PendingStreams_.clear();
                 if (Result.error() == AuthError::Closed)
                 {
                     co_return Prism::Http3::SessionAction{};
@@ -222,6 +230,11 @@ namespace Prism::Hysteria2
         {
             if (!Authenticated_)
             {
+                if (!AuthStreamSeen_)
+                {
+                    AuthStreamSeen_ = true;
+                    co_return Prism::Http3::SessionAction{};
+                }
                 if (PendingStreams_.size() >= Options_.MaxPendingBidiStreams)
                 {
                     const auto Closed = CloseStream(Raw->Provider);
@@ -232,7 +245,7 @@ namespace Prism::Hysteria2
                 {
                     PendingStreams_.push_back(Raw->Provider);
                 }
-                co_return Prism::Http3::SessionAction{};
+                co_return Prism::Http3::SessionAction{Prism::Http3::StreamMode::Opaque};
             }
             StartStream(Raw->Provider);
             co_return Prism::Http3::SessionAction{Prism::Http3::StreamMode::Opaque};

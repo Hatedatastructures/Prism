@@ -1,4 +1,7 @@
-/** @file QuicBudget.cpp @brief QUIC admission reservation 与计数实现。 */
+/**
+ * @file QuicBudget.cpp
+ * @brief QUIC admission reservation 与计数实现。
+ */
 #include <Prism/Network/Boundary/QuicBudget.hpp>
 
 #include <memory>

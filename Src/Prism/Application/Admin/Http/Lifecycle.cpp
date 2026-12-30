@@ -1,4 +1,7 @@
-/** @file Lifecycle.cpp @brief HTTP 连接状态与 socket 关闭实现。 */
+/**
+ * @file Lifecycle.cpp
+ * @brief HTTP 连接状态与 socket 关闭实现。
+ */
 #include <Prism/Application/Admin/Http/Detail/Lifecycle.hpp>
 #include <Prism/Application/Admin/Http/Detail/ReadResult.hpp>
 

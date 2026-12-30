@@ -335,6 +335,26 @@ namespace Prism::Http2::Detail
         [[nodiscard]] auto AssembleDataFrame(Event& Current)
             -> Net::awaitable<bool>;
 
+        /** @brief 冲刷 Inflight_ 缓冲中的全部 wire 字节，优先使用有界同步写入。 */
+        [[nodiscard]] auto FlushInflight()
+            -> Net::awaitable<WriteResult>;
+
+        /**
+         * @brief 从空闲池取出或新建事件对象及其完成通道。
+         * @param Kind 待初始化的事件类别。
+         * @param CallerExecutor 等待完成回执的调用方执行器。
+         * @return 就绪的共享事件对象。
+         */
+        [[nodiscard]] auto AcquireEvent(EventKind Kind, const Net::any_io_executor& CallerExecutor)
+            -> std::shared_ptr<Event>;
+
+        /**
+         * @brief 在正常收齐完成回执后回收独占事件以供复用。
+         * @param Item 待归还的共享事件对象。
+         */
+        auto RecycleEvent(std::shared_ptr<Event> Item) noexcept
+            -> void;
+
         /**
          * @brief 冲刷一块 wire 字节到已选定端点。
          * @param Chunk 只借用至等待返回的 wire 字节。
@@ -371,6 +391,8 @@ namespace Prism::Http2::Detail
         std::vector<std::byte> ControlBatch_;
         /** @brief 正在底层写出的 wire 字节。 */
         std::vector<std::byte> Inflight_;
+        /** @brief 已完成并可复用的事件对象池，消除热路径事件与通道分配。 */
+        std::vector<std::shared_ptr<Event>> FreeEvents_;
         /** @brief 唤醒写协程的事件通道。 */
         std::shared_ptr<Net::experimental::channel<void(boost::system::error_code)>> Wake_;
         /** @brief 在写协程退休时关闭的 drain 屏障。 */

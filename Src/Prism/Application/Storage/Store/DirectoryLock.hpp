@@ -1,4 +1,7 @@
-/** @file DirectoryLock.hpp @brief Application 存储目录单写锁的私有 OS 句柄。 */
+/**
+ * @file DirectoryLock.hpp
+ * @brief Application 存储目录单写锁的私有 OS 句柄。
+ */
 #pragma once
 
 #include <cstdint>

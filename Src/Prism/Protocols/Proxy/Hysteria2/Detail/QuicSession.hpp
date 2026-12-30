@@ -1,4 +1,7 @@
-/** @file QuicSession.hpp @brief Hysteria2 的实际 Native/HTTP3/auth/admission owner，无 server 强环。 */
+/**
+ * @file QuicSession.hpp
+ * @brief Hysteria2 的实际 Native/HTTP3/auth/admission owner，无 server 强环。
+ */
 #pragma once
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Error.hpp>

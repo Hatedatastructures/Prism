@@ -120,6 +120,71 @@ namespace Prism::Operations::HttpConnection
     }
 
     /**
+     * @brief 在连接关闭或期限到期时幂等取消套接字操作。
+     * @param Socket 调用期间借用的连接套接字。
+     * @param Connection 调用期间借用的连接状态。
+     * @return 已关闭、已请求关闭或非连接状态返回空错误，其余返回原生错误码。
+     */
+    [[nodiscard]] inline auto CancelSocketIdempotent(const std::shared_ptr<Net::ip::tcp::socket>& Socket,
+        const std::shared_ptr<ConnectionState>& Connection) noexcept
+        -> boost::system::error_code
+    {
+        boost::system::error_code CancelError;
+        if (!Socket || !Socket->is_open() ||
+            Connection->CloseRequested.load(std::memory_order_acquire))
+        {
+            return CancelError;
+        }
+        Socket->cancel(CancelError);
+        if (CancelError == Net::error::bad_descriptor || CancelError == Net::error::not_connected ||
+            CancelError == Net::error::operation_aborted)
+        {
+            return {};
+        }
+        return CancelError;
+    }
+
+    /**
+     * @brief 在连接期限内写出完整响应缓冲，防止对端零窗口永久占槽。
+     * @tparam StateValue 持有读写期限与失败状态的服务类型。
+     * @param State 调用期间借用的服务状态。
+     * @param Connection 调用期间借用的连接状态。
+     * @param Data 调用期间借用的响应字节视图。
+     * @return 写出字节数及原生错误码；超时时取消套接字并返回错误。
+     */
+    template <typename StateValue>
+    [[nodiscard]] inline auto WriteResponseBounded(const std::shared_ptr<StateValue>& State,
+        const std::shared_ptr<ConnectionState>& Connection, const std::string_view Data)
+        -> Net::awaitable<std::pair<std::size_t, boost::system::error_code>>
+    {
+        const auto Socket = Connection->Socket;
+        Detail::ReadDeadlineActions Actions{
+            .CancelSocket = [Socket, Connection] { return CancelSocketIdempotent(Socket, Connection); },
+            .ReportFailure = [State](const std::shared_ptr<Detail::ReadTimer>& Task,
+                                 const boost::system::error_code& Failure)
+            { NotifyReadDeadlineFailure(State, Task, Failure); }};
+        const auto WriteDeadline = Detail::StartReadDeadline(Socket, State->ReadDeadline, std::move(Actions));
+        boost::system::error_code Error;
+        std::size_t Written{0U};
+        std::exception_ptr WriteException;
+        try
+        {
+            Written = co_await Net::async_write(*Socket, Net::buffer(Data),
+                Net::redirect_error(Net::use_awaitable, Error));
+        }
+        catch (...)
+        {
+            WriteException = std::current_exception();
+        }
+        (void)co_await CancelReadDeadline(State, Connection, WriteDeadline);
+        if (WriteException)
+        {
+            std::rethrow_exception(WriteException);
+        }
+        co_return std::pair<std::size_t, boost::system::error_code>{Written, Error};
+    }
+
+    /**
      * @brief 读取并解析一个完整 HTTP 请求。
      * @tparam StateValue 持有请求预算、期限和失败状态的服务类型。
      * @param State 调用期间借用的服务状态。
@@ -140,10 +205,8 @@ namespace Prism::Operations::HttpConnection
         const auto Budget = State->RequestBudget;
         if (!Budget || !Budget->TryReserve(MaxRequestBytes))
         {
-            boost::system::error_code Error;
             const auto Response = HttpDetail::MakeErrorResponse(503, "request_budget_exhausted");
-            co_await Net::async_write(*Socket, Net::buffer(Response),
-                Net::redirect_error(Net::use_awaitable, Error));
+            (void)co_await WriteResponseBounded(State, Connection, Response);
             CloseSocketOnConnectionStrand(Connection);
             co_return ReadResult{};
         }
@@ -164,13 +227,8 @@ namespace Prism::Operations::HttpConnection
         std::shared_ptr<Detail::ReadTimer> ReadDeadline;
         try
         {
-            Detail::ReadDeadlineActions Actions{.CancelSocket =
-                                                    [Socket]
-                {
-                    boost::system::error_code Error;
-                    Socket->cancel(Error);
-                    return Error;
-                },
+            Detail::ReadDeadlineActions Actions{
+                .CancelSocket = [Socket, Connection] { return CancelSocketIdempotent(Socket, Connection); },
                 .ReportFailure = [State](const std::shared_ptr<Detail::ReadTimer>& Task,
                                      const boost::system::error_code& Failure)
                 { NotifyReadDeadlineFailure(State, Task, Failure); }};
@@ -211,8 +269,7 @@ namespace Prism::Operations::HttpConnection
                         CloseSocketOnConnectionStrand(Connection);
                         co_return ReadResult{};
                     }
-                    (void)co_await Net::async_write(*Socket, Net::buffer(Response),
-                        Net::redirect_error(Net::use_awaitable, Error));
+                    (void)co_await WriteResponseBounded(State, Connection, Response);
                     CloseSocketOnConnectionStrand(Connection);
                     co_return ReadResult{};
                 }
@@ -363,8 +420,9 @@ namespace Prism::Operations::HttpConnection
         auto Outcome = std::expected<void, Prism::Fault::Failure>{};
         try
         {
-            Written = co_await Net::async_write(*Connection->Socket, Net::buffer(Response),
-                Net::redirect_error(Net::use_awaitable, Error));
+            const auto WriteResult = co_await WriteResponseBounded(State, Connection, Response);
+            Written = WriteResult.first;
+            Error = WriteResult.second;
         }
         catch (const std::system_error& Failure)
         {

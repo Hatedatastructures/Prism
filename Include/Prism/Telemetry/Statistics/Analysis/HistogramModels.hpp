@@ -1,4 +1,7 @@
-/** @file HistogramModels.hpp @brief 观测历史存储与查询的唯一值契约。 */
+/**
+ * @file HistogramModels.hpp
+ * @brief 观测历史存储与查询的唯一值契约。
+ */
 #pragma once
 
 #include <array>

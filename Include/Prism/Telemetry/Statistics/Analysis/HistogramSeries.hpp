@@ -1,4 +1,7 @@
-/** @file HistogramSeries.hpp @brief 历史窗口合并、保留分辨率与缺测区间计算。 */
+/**
+ * @file HistogramSeries.hpp
+ * @brief 历史窗口合并、保留分辨率与缺测区间计算。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Statistics/Analysis/HistogramModels.hpp>

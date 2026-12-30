@@ -1,4 +1,7 @@
-/** @file RootDiag.hpp @brief 真实 Mux 根会话测量和诊断阶段记录。 */
+/**
+ * @file RootDiag.hpp
+ * @brief 真实 Mux 根会话测量和诊断阶段记录。
+ */
 #pragma once
 
 #include <atomic>

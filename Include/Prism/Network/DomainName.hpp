@@ -1,4 +1,7 @@
-/** @file DomainName.hpp @brief 固定容量 DNS 名称，拥有规范化后的 ASCII 标签。 */
+/**
+ * @file DomainName.hpp
+ * @brief 固定容量 DNS 名称，拥有规范化后的 ASCII 标签。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 

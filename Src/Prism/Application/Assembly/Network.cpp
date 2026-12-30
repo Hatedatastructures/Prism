@@ -1,4 +1,7 @@
-/** @file Network.cpp @brief Application 冷路径网络与 DNS 配置装配实现。 */
+/**
+ * @file Network.cpp
+ * @brief Application 冷路径网络与 DNS 配置装配实现。
+ */
 #include <Prism/Application/Assembly/Network.hpp>
 #include <Prism/Network/Dialer/Dialer.hpp>
 
@@ -46,6 +49,7 @@ namespace Prism::Application::Assembly
         Result.MaxWaitersPerFlight = 256;
         if (!AllowPrivateOutbound)
         {
+            Result.BlockNonPublic = true;
             Prism::Network::PopulatePrivateBlacklists(Result.BlacklistV4, Result.BlacklistV6);
         }
         for (const auto& Server : Configured.Servers)

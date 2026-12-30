@@ -1,4 +1,7 @@
-/** @file RequestAuth.hpp @brief Operations HTTP 请求 Host/Origin、Bearer 令牌与代次校验契约。 */
+/**
+ * @file RequestAuth.hpp
+ * @brief Operations HTTP 请求 Host/Origin、Bearer 令牌与代次校验契约。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Http/Request.hpp>

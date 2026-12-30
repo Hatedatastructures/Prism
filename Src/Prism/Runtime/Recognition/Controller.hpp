@@ -1,4 +1,7 @@
-/** @file Controller.hpp @brief 识别控制协调器的私有协程与清理实现。 */
+/**
+ * @file Controller.hpp
+ * @brief 识别控制协调器的私有协程与清理实现。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/TimeoutWheel.hpp>
@@ -146,15 +149,9 @@ namespace Prism::Recognition
             }
         };
 
-        /** @brief 每工作线程共享粗粒度识别超时轮（余量 >= 500ms 启用）。 */
-        using CoarseRecognitionWheel =
-            Prism::Executor::CoarseTimeoutWheel<DirectRaceState, RecognitionWheelTimeout>;
-
-        [[nodiscard]] inline auto GetThreadRecognitionWheel() noexcept -> CoarseRecognitionWheel&
-        {
-            static thread_local CoarseRecognitionWheel Wheel{};
-            return Wheel;
-        }
+        /** @brief 绑定执行上下文的粗粒度识别超时登记句柄（余量 >= 500ms 启用）。 */
+        using RecognitionWheelRegistration =
+            Prism::Executor::CoarseTimeoutRegistration<DirectRaceState, RecognitionWheelTimeout>;
 
         /**
          * @brief 协调操作和取消控制，必要时等待操作退休。
@@ -184,8 +181,11 @@ namespace Prism::Recognition
                 Result.Controlled = true;
                 co_return Result;
             }
-            const auto Now = HasDeadline ? RecognitionControl::Clock::now()
-                                         : RecognitionControl::Clock::time_point{};
+            RecognitionControl::Clock::time_point Now{};
+            if (HasDeadline)
+            {
+                Now = RecognitionControl::Clock::now();
+            }
             if (HasDeadline && Now >= Request.Deadline)
             {
                 if (Request.Control.CancelTransport)
@@ -197,15 +197,16 @@ namespace Prism::Recognition
             auto Race = std::make_shared<DirectRaceState>();
             Race->CancelTransport = Request.Control.CancelTransport;
             std::optional<Net::steady_timer> Timer;
-            bool UsesWheel = false;
+            RecognitionWheelRegistration WheelRegistration;
             if (HasDeadline)
             {
-                if (Request.Deadline - Now >= std::chrono::milliseconds(500) &&
-                    GetThreadRecognitionWheel().Register(Executor, Request.Deadline, Race))
+                if (Request.Deadline - Now >= std::chrono::milliseconds(500))
                 {
-                    UsesWheel = true;
+                    WheelRegistration =
+                        Prism::Executor::RegisterCoarseTimeout<DirectRaceState, RecognitionWheelTimeout>(
+                            Executor, Request.Deadline, Race);
                 }
-                else
+                if (!WheelRegistration.Active())
                 {
                     Timer.emplace(Executor, Request.Deadline);
                     Timer->async_wait(
@@ -236,9 +237,8 @@ namespace Prism::Recognition
                 Failure = std::current_exception();
             }
             Race->Finished = true;
-            if (UsesWheel)
-                GetThreadRecognitionWheel().Unregister(*Race);
-            else if (Timer)
+            WheelRegistration.Reset();
+            if (Timer)
                 (void)Timer->cancel();
             if (Request.Control.CancelChannel)
                 Request.Control.CancelChannel->cancel();

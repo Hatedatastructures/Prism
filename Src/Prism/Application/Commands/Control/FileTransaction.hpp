@@ -1,4 +1,7 @@
-/** @file FileTransaction.hpp @brief Reload 配置文件事务的 Src 私有契约。 */
+/**
+ * @file FileTransaction.hpp
+ * @brief Reload 配置文件事务的 Src 私有契约。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -7,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,13 +83,15 @@ namespace Prism::Application::OperationsConfigurationPersistence
 
     private:
         /**
-         * @brief 截断并写入临时文件后刷新。
+         * @brief 以受限权限独占创建并写入临时文件，完成后持久化刷盘。
          * @param Path 同步借用的目标路径。
          * @param Text 同步借用的待写文本。
-         * @return 写入并刷新成功时为 true；打开、写入或异常时为 false。
+         * @param Permissions 可选的目标文件权限；设置时在替换前应用。
+         * @return 写入、刷盘并设置权限成功时为 true，否则为 false。
          */
-        [[nodiscard]] static auto Write(const std::filesystem::path& Path,
-            const std::string_view Text) noexcept
+        [[nodiscard]] static auto WriteExclusive(const std::filesystem::path& Path,
+            const std::string_view Text,
+            const std::optional<std::filesystem::perms> Permissions) noexcept
             -> bool;
 
         /**
@@ -119,6 +125,8 @@ namespace Prism::Application::OperationsConfigurationPersistence
         std::filesystem::path Temporary_;
         /** @brief 尚需回滚时保留的原文件内容。 */
         std::string Original_;
+        /** @brief 替换前原文件的权限快照，供替换与回滚还原。 */
+        std::optional<std::filesystem::perms> OriginalPermissions_;
         /** @brief 替换前目标文件是否存在。 */
         bool HadOriginal_{false};
         /** @brief 是否仍需回滚本次替换。 */

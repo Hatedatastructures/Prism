@@ -1,4 +1,7 @@
-/** @file CloseOwner.cpp @brief QUIC registry唯一owner与关闭回执实现。 */
+/**
+ * @file CloseOwner.cpp
+ * @brief QUIC registry唯一owner与关闭回执实现。
+ */
 #include <Prism/Network/Boundary/CloseOwner.hpp>
 
 #include <algorithm>

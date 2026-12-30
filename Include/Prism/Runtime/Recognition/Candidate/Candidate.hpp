@@ -60,7 +60,10 @@ namespace Prism::Recognition
         RecognitionBudget Budget{};
     };
 
-    /** @struct PrepareResult @brief 候选认证准备结果。 */
+    /**
+     * @struct PrepareResult
+     * @brief 候选认证准备结果。
+     */
     struct PrepareResult
     {
         /** @brief 对应的候选编号。 */
@@ -155,7 +158,10 @@ namespace Prism::Recognition
         bool EchOffered{false};
     };
 
-    /** @struct TransportAcceptResult @brief Facade 传输 的 owner-held 接入结果。 */
+    /**
+     * @struct TransportAcceptResult
+     * @brief Facade 传输 的 owner-held 接入结果。
+     */
     struct TransportAcceptResult final
     {
         /** @brief 载体接入的状态码。 */
@@ -168,7 +174,10 @@ namespace Prism::Recognition
         std::error_code NativeError{};
     };
 
-    /** @struct CommitResult @brief 候选一次性提交结果。 */
+    /**
+     * @struct CommitResult
+     * @brief 候选一次性提交结果。
+     */
     struct CommitResult
     {
         /** @brief 对应的候选编号。 */

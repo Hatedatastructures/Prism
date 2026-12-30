@@ -1,4 +1,7 @@
-/** @file AliasIndex.hpp @brief 当前完整 DNS 报文的有界 CNAME 偏移索引。 */
+/**
+ * @file AliasIndex.hpp
+ * @brief 当前完整 DNS 报文的有界 CNAME 偏移索引。
+ */
 #pragma once
 
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>

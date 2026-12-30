@@ -1,4 +1,7 @@
-/** @file CredentialPin.hpp @brief 已选凭据材料及其账户绑定的持有句柄。 */
+/**
+ * @file CredentialPin.hpp
+ * @brief 已选凭据材料及其账户绑定的持有句柄。
+ */
 #pragma once
 #include <Prism/Account/Binding.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

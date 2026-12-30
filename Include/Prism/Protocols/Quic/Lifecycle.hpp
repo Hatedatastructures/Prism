@@ -296,6 +296,15 @@ namespace Prism::Protocols
             -> bool override;
 
         /**
+         * @brief 批量将同连接 UDP 包提交给 native 接收队列。
+         * @param Packets 同步借用的包视图切片。
+         * @return 成功接纳的前缀包数。
+         */
+        [[nodiscard]] auto ReceivePacketBatch(
+            std::span<const Prism::Contract::QuicIngressPacketView> Packets)
+            -> std::size_t override;
+
+        /**
          * @brief 查询 native 握手和关闭状态。
          * @return 状态快照；未安装 server 时视为未握手且已关闭。
          */

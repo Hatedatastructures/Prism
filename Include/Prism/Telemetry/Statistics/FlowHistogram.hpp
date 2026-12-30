@@ -1,4 +1,7 @@
-/** @file FlowHistogram.hpp @brief 控制 executor 记录的真实有界流量历史。 */
+/**
+ * @file FlowHistogram.hpp
+ * @brief 控制 executor 记录的真实有界流量历史。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Statistics/Types.hpp>

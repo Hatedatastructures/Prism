@@ -1,4 +1,7 @@
-/** @file ProbeBuffer.cpp @brief 连接级增量探测缓冲区实现。 */
+/**
+ * @file ProbeBuffer.cpp
+ * @brief 连接级增量探测缓冲区实现。
+ */
 #include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
 

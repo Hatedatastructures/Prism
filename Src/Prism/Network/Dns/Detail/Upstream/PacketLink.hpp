@@ -93,30 +93,39 @@ namespace Prism::Network::Dns
         }
 
         /**
-         * @brief 接收 DNS 应答报文。
+         * @brief 完成一次 DNS 收包并在交还结果前关闭本次尝试的 UDP 套接字。
          * @param Deadline 本次尝试的绝对截止时刻。
-         * @return 等待接收结束，返回应答字节或错误；截止时间到期返回 Timeout。
+         * @return 成功返回应答字节。到期返回 Timeout，收包失败保留首因，否则报告关闭错误。
+         * @note 每次连接只接收一次，后续查询须重新连接。转用 TCP 时不再持有 UDP 套接字。
          */
         [[nodiscard]] auto Receive(const Detail::TryExpiry Deadline)
             -> Net::awaitable<EcResult<std::vector<std::uint8_t>>>
         {
             const auto Connection = State_;
-            if (Deadline.Expired())
-            {
-                co_return std::unexpected(make_error_code(Error::Timeout));
-            }
             std::array<std::uint8_t, Detail::MaxUdpResponseBytes> Buffer{};
             std::size_t Count = 0;
             boost::system::error_code ErrorCode;
+            if (Deadline.Expired())
+            {
+                ErrorCode = make_error_code(Error::Timeout);
+            }
+            else
             {
                 const Detail::DeadlineScope<State> Scope(Connection, Deadline);
                 Count = co_await Connection->Sock.async_receive(Net::buffer(Buffer),
                     Net::redirect_error(Net::use_awaitable, ErrorCode));
                 ErrorCode = Scope.Map(ErrorCode);
             }
+            // 已撤销的定时器回调仍可能持有共享状态，句柄在这里独立归还。
+            boost::system::error_code CloseError;
+            Connection->Sock.close(CloseError);
             if (ErrorCode)
             {
                 co_return std::unexpected(ErrorCode);
+            }
+            if (CloseError)
+            {
+                co_return std::unexpected(CloseError);
             }
             co_return std::vector<std::uint8_t>(Buffer.begin(),
                 Buffer.begin() + static_cast<std::ptrdiff_t>(Count));

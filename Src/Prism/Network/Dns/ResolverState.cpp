@@ -1,7 +1,7 @@
 /**
  * @file ResolverState.cpp
  * @brief DNS 查询状态 owner、解析流程与 A/AAAA 合并实现。
- * @note 正负缓存命中均递增 HitCount；IP 字面量也写入缓存。
+ * @note 正负缓存命中均递增 HitCount；调用方直接传入的 IP 字面量不写缓存。
  */
 
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
@@ -20,6 +20,7 @@
 #include <Prism/Network/Dns/Resolver.hpp>
 #include <Prism/Network/Dns/Rules.hpp>
 #include <Prism/Network/Dns/Upstream/Upstream.hpp>
+#include <Prism/Network/DomainName.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/dispatch.hpp>
@@ -28,6 +29,7 @@
 #include <boost/asio/this_coro.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -41,7 +43,6 @@
 #include <system_error>
 #include <utility>
 #include <variant>
-#include <vector>
 
 namespace Prism::Network::Dns::Detail
 {
@@ -141,6 +142,15 @@ namespace Prism::Network::Dns::Detail
     {
         using FlightPtr = Coalescer<QueryResult>::FlightPtr;
 
+        /** @brief 进入串行查询时，名称是否已完成原样的字面量和规则检查。 */
+        enum class NameStage
+        {
+            /** @brief 原名未变，直接复查缓存和在途查询。 */
+            Checked,
+            /** @brief 规范化或别名改变了名称，须对新名称检查字面量和规则。 */
+            Changed
+        };
+
     public:
         /**
          * @brief 构造（默认配置）
@@ -186,7 +196,7 @@ namespace Prism::Network::Dns::Detail
          * @param Owner 共享解析状态与维护 owner；保活到本次查询完成。
          * @param Host 调用前复制的自有输入域名。
          * @return 调用方拥有的 typed 地址列表；规则 Negative 为成功空表。
-         * @details 查询在串行 executor 执行。
+         * @details 快查在调用方执行，上游查询在串行执行域运行。
          * @note 失败保留可用的 Native 原因。
          */
         [[nodiscard]] static auto ResolveOwned(std::shared_ptr<ResolverState> Owner, std::string Host)
@@ -212,7 +222,12 @@ namespace Prism::Network::Dns::Detail
                 }
                 co_return std::unexpected(Prism::Fault::Failure{Domain.error().Code, {}});
             }
-            Host.assign(Domain->View());
+            auto Stage = NameStage::Checked;
+            if (Host != Domain->View())
+            {
+                Host.assign(Domain->View());
+                Stage = NameStage::Changed;
+            }
             if (auto RuleResult = Owner->ResolveRule(Host, *Domain))
             {
                 co_return std::move(*RuleResult);
@@ -221,14 +236,18 @@ namespace Prism::Network::Dns::Detail
             {
                 co_return std::move(*Cached);
             }
+            if (Host != Domain->View())
+            {
+                Stage = NameStage::Changed;
+            }
 
             const auto Caller = co_await Net::this_coro::executor;
             auto Addresses = std::expected<AddrList, Prism::Fault::Failure>{
                 std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::GenericError, {}})};
             try
             {
-                Addresses = co_await Net::co_spawn(Owner->Serial_, Owner->ResolveOnSerial(std::move(Host)),
-                    Net::use_awaitable);
+                Addresses = co_await Net::co_spawn(Owner->Serial_,
+                    Owner->ResolveOnSerial(std::move(Host), Stage), Net::use_awaitable);
             }
             catch (const boost::system::system_error& Error)
             {
@@ -268,7 +287,11 @@ namespace Prism::Network::Dns::Detail
             return Single;
         }
 
-        /** @brief 数值地址直接过滤并写入正缓存；非字面量继续域名解析。 */
+        /**
+         * @brief 检查规范化或重写后得到的数值地址，按配置写入正缓存。
+         * @param Name 调用期间借用的名称。
+         * @return 非字面量返回空值，否则返回地址列表或过滤错误。
+         */
         [[nodiscard]] auto ResolveLiteral(const std::string& Name)
             -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
         {
@@ -282,12 +305,18 @@ namespace Prism::Network::Dns::Detail
             if (Rules_.IsBlacklisted(Literal))
                 return std::expected<AddrList, Prism::Fault::Failure>{
                     std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked, {}})};
-            CacheResults_.StorePositive(Name, std::vector<Net::ip::address>{Literal}, DefaultTtl());
-            return CacheResults_.MakeAddressList(std::vector<Net::ip::address>{Literal});
+            const std::array Addresses{Literal};
+            CacheResults_.StorePositive(Name, Addresses, DefaultTtl());
+            return CacheResults_.MakeAddressList(Addresses);
         }
 
-        /** @brief 应用一条已规范化名称规则；nullopt 表示继续缓存/flight 查询。 */
-        [[nodiscard]] auto ResolveRule(std::string& Name, Prism::Network::DomainName& Domain)
+        /**
+         * @brief 对当前名称应用一次冻结的解析规则。
+         * @param[in,out] Name 查询名称，匹配别名时改为目标名称。
+         * @param Domain 同步借用的原始规范化名称，供调用者判断名称是否变化。
+         * @return 规则直接决定的地址或错误，仍需查询时返回空值。
+         */
+        [[nodiscard]] auto ResolveRule(std::string& Name, const Prism::Network::DomainName& Domain)
             -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
         {
             const auto Rule = Rules_.Match(Domain);
@@ -315,15 +344,20 @@ namespace Prism::Network::Dns::Detail
             case RuleAction::Pass:
                 break;
             }
-            if (Rule->CnameTarget && Rule->CnameTarget->View() != Name)
+            if (Rule->CnameTarget)
             {
-                Domain = *Rule->CnameTarget;
-                Name.assign(Domain.View());
+                Name.assign(Rule->CnameTarget->View());
             }
             return std::nullopt;
         }
 
-        [[nodiscard]] auto ResolveOnSerial(std::string Host)
+        /**
+         * @brief 在解析器串行执行域复查缓存并合并同名查询。
+         * @param Name 本协程拥有的规范化名称。
+         * @param Stage 调用方检查过的原名是否发生变化。
+         * @return 等待缓存、规则或上游返回地址列表，失败时保留解析错误。
+         */
+        [[nodiscard]] auto ResolveOnSerial(std::string Name, const NameStage Stage)
             -> Net::awaitable<std::expected<AddrList, Prism::Fault::Failure>>
         {
             if (!State_->Alive_->load(std::memory_order_acquire))
@@ -331,28 +365,21 @@ namespace Prism::Network::Dns::Detail
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled,
                     std::make_error_code(std::errc::operation_canceled)});
             }
-            State_->Coalescer_.FlushCleanup();
-
-            auto Name = std::move(Host);
-
-            if (auto Literal = ResolveLiteral(Name))
-                co_return std::move(*Literal);
-
-            auto Domain = Prism::Network::DomainName::Parse(Name);
-            if (!Domain)
+            if (Stage == NameStage::Changed)
             {
-                if (Domain.error().Native)
+                if (auto Literal = ResolveLiteral(Name))
                 {
-                    co_return std::unexpected(Detail::ResolverFailureFromNative(Domain.error().Native));
+                    co_return std::move(*Literal);
                 }
-                co_return std::unexpected(Prism::Fault::Failure{Domain.error().Code, {}});
-            }
-            Name.assign(Domain->View());
-
-            // 冻结规则只借用当前查询拥有的规范化名称；CNAME 规则只转移一次。
-            if (auto RuleResult = ResolveRule(Name, *Domain))
-            {
-                co_return std::move(*RuleResult);
+                const auto Domain = Prism::Network::DomainName::Parse(Name);
+                if (!Domain)
+                {
+                    co_return std::unexpected(Domain.error());
+                }
+                if (auto RuleResult = ResolveRule(Name, *Domain))
+                {
+                    co_return std::move(*RuleResult);
+                }
             }
 
             if (auto Cached = CacheResults_.Read(Name))
@@ -581,7 +608,6 @@ namespace Prism::Network::Dns::Detail
                 Result.Error = Prism::Fault::Failure{Prism::Fault::Code::IoError, {}};
             }
             State_->Coalescer_.SetResult(Flight, std::move(Result));
-            State_->Coalescer_.CleanupFlight(Flight);
             co_return State_->Coalescer_.GetResult(*Flight);
         }
 
@@ -826,11 +852,17 @@ namespace Prism::Network::Dns::Detail
             return false;
         }
 
+        /**
+         * @brief 按原顺序保留可用地址，少量地址使用列表内置存储。
+         * @tparam AddressRange 来自应答或静态规则的地址范围。
+         * @param Addresses 只在调用期间借用的地址列表。
+         * @return 拥有过滤后地址的列表，没有可用地址时为空。
+         */
         template <class AddressRange>
         [[nodiscard]] auto FilterIps(const AddressRange& Addresses) const
-            -> std::vector<Net::ip::address>
+            -> IpList
         {
-            std::vector<Net::ip::address> Result;
+            IpList Result;
             for (const auto& Address : Addresses)
             {
                 if (!Rules_.IsBlacklisted(Address) && !(Config_.DisableIpv6 && Address.is_v6()))

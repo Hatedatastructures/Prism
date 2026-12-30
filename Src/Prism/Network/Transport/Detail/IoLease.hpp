@@ -1,4 +1,7 @@
-/** @file IoLease.hpp @brief 可撤销的借用活动预约，关闭后不再阻塞 drain。 */
+/**
+ * @file IoLease.hpp
+ * @brief 可撤销的借用活动预约，关闭后不再阻塞 drain。
+ */
 #pragma once
 
 #include <cstddef>

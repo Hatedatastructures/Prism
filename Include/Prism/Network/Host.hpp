@@ -1,4 +1,7 @@
-/** @file Host.hpp @brief 固定容量目标主机及显式文本、wire 地址边界。 */
+/**
+ * @file Host.hpp
+ * @brief 固定容量目标主机及显式文本、wire 地址边界。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/DomainName.hpp>

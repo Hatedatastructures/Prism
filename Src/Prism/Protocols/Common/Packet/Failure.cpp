@@ -1,4 +1,7 @@
-/** @file Failure.cpp @brief Common 包异常与首因投影实现。 */
+/**
+ * @file Failure.cpp
+ * @brief Common 包异常与首因投影实现。
+ */
 
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>

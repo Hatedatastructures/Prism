@@ -43,6 +43,7 @@ target_include_directories(PrismTestSupport INTERFACE
 target_link_libraries(PrismTestSupport INTERFACE
         PrismTestMemoryStream
         PrismFoundation
+        PrismCrypto
         PrismDiagnostic
         PrismDiagnoseBackend
         PrismProtocolsCommon

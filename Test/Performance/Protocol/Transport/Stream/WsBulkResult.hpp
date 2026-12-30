@@ -1,4 +1,7 @@
-/** @file WsBulkResult.hpp @brief WebSocket 批量传输的计数与测量结果。 */
+/**
+ * @file WsBulkResult.hpp
+ * @brief WebSocket 批量传输的计数与测量结果。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

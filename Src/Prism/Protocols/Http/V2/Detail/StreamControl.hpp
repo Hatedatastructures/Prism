@@ -479,6 +479,8 @@ namespace Prism::Http2::Detail
         std::uint32_t PeerInitialWindow_{DefaultInitialWindow};
         /** @brief 对端允许的最大帧载荷字节数。 */
         std::uint32_t PeerMaxFrameSize_{DefaultFramePayload};
+        /** @brief 本地允许同时追踪的活动入站流上限。 */
+        std::size_t MaxTrackedStreams_{1024U};
     };
 
 } // namespace Prism::Http2::Detail

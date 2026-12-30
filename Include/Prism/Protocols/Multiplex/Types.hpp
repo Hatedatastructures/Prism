@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace Prism::Mux
 {
@@ -65,4 +67,94 @@ namespace Prism::Mux
         /** @brief 会话固定使用的诊断上下文。 */
         Prism::Diagnose::LogContext Trace{Prism::Diagnose::CaptureCurrentContext()};
     };
+
+    namespace Detail
+    {
+        /** @brief 唯一 writer 入队选项。 */
+        struct WriteOptions final
+        {
+            /** @brief 为 true 时为控制/终止帧保留有界附加预算。 */
+            bool AllowControlSlack{false};
+            /** @brief 为 true 时表示调用方将等待完成通道。 */
+            bool HasWaiter{false};
+        };
+
+        /** @brief 有界复用会话热路径的发送与接收帧缓冲，避免逐帧堆分配。 */
+        struct FrameBufferPool final
+        {
+            /** @brief 单方向最多缓存的帧缓冲个数。 */
+            static constexpr std::size_t MaxEntries{4U};
+            /** @brief 纳入复用的最小缓冲容量，避免小控制帧挤占数据帧池。 */
+            static constexpr std::size_t MinRetainedBytes{4U * 1024U};
+            /** @brief 发送帧缓冲保留容量上限（含帧头余量）。 */
+            static constexpr std::size_t MaxTxBytes{64U * 1024U + 64U};
+            /** @brief 接收载荷缓冲保留容量上限。 */
+            static constexpr std::size_t MaxRxBytes{64U * 1024U};
+
+            /** @brief 取出可复用发送缓冲；池空时返回空向量。 */
+            [[nodiscard]] auto AcquireTx() noexcept
+                -> std::vector<std::uint8_t>
+            {
+                if (Tx.empty())
+                {
+                    return {};
+                }
+                auto Buffer = std::move(Tx.back());
+                Tx.pop_back();
+                Buffer.clear();
+                return Buffer;
+            }
+
+            /** @brief 按容量上下限回收发送缓冲。 */
+            auto RecycleTx(std::vector<std::uint8_t>&& Buffer) noexcept
+                -> void
+            {
+                if (Tx.size() < MaxEntries && Buffer.capacity() >= MinRetainedBytes &&
+                    Buffer.capacity() <= MaxTxBytes)
+                {
+                    Buffer.clear();
+                    Tx.push_back(std::move(Buffer));
+                }
+            }
+
+            /** @brief 取出可复用接收缓冲；池空时返回空向量。 */
+            [[nodiscard]] auto AcquireRx() noexcept
+                -> std::vector<std::uint8_t>
+            {
+                if (Rx.empty())
+                {
+                    return {};
+                }
+                auto Buffer = std::move(Rx.back());
+                Rx.pop_back();
+                Buffer.clear();
+                return Buffer;
+            }
+
+            /** @brief 按容量上下限回收接收缓冲。 */
+            auto RecycleRx(std::vector<std::uint8_t>&& Buffer) noexcept
+                -> void
+            {
+                if (Rx.size() < MaxEntries && Buffer.capacity() >= MinRetainedBytes &&
+                    Buffer.capacity() <= MaxRxBytes)
+                {
+                    Buffer.clear();
+                    Rx.push_back(std::move(Buffer));
+                }
+            }
+
+            /** @brief 释放全部缓存帧缓冲。 */
+            auto Clear() noexcept
+                -> void
+            {
+                Tx.clear();
+                Rx.clear();
+            }
+
+            /** @brief 可复用的发送帧缓冲列表。 */
+            std::vector<std::vector<std::uint8_t>> Tx;
+            /** @brief 可复用的接收载荷缓冲列表。 */
+            std::vector<std::vector<std::uint8_t>> Rx;
+        };
+    } // namespace Detail
 } // namespace Prism::Mux

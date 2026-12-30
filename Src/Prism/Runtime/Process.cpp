@@ -1,4 +1,7 @@
-/** @file Process.cpp @brief 进程所有者构造与工作线程生命周期实现。 */
+/**
+ * @file Process.cpp
+ * @brief 进程所有者构造与工作线程生命周期实现。
+ */
 #include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Runtime/Process.hpp>
 #include <Prism/Runtime/WorkGroup.hpp>

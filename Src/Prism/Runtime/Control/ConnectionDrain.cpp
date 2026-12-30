@@ -1,4 +1,7 @@
-/** @file ConnectionDrain.cpp @brief 监听准入退役管理器实现。 */
+/**
+ * @file ConnectionDrain.cpp
+ * @brief 监听准入退役管理器实现。
+ */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Support/FlowSink.hpp>
 #include <Prism/Runtime/Control/ConnectionDrain.hpp>
@@ -239,6 +242,42 @@ namespace Prism::Runtime::Detail
         }
     }
 
+    namespace
+    {
+        /**
+         * @brief 选择取消与关闭控制结果中的首个失败。
+         * @param Canceled 取消操作返回结果。
+         * @param Closed 关闭操作返回结果。
+         * @return 取消失败时返回取消结果，否则返回关闭结果。
+         */
+        [[nodiscard]] auto SelectControlFailure(const Prism::IoTransport::ControlResult& Canceled,
+            const Prism::IoTransport::ControlResult& Closed) noexcept
+            -> Prism::IoTransport::ControlResult
+        {
+            if (!Canceled)
+            {
+                return Canceled;
+            }
+            return Closed;
+        }
+
+        /**
+         * @brief 为未物理退休的排空结果提取失败原因。
+         * @param Drained 活动排空返回的结果。
+         * @return 排空带错误时保留原错误，否则返回 Blocked。
+         */
+        [[nodiscard]] auto SelectDrainFailure(
+            const std::expected<void, Prism::Fault::Failure>& Drained) noexcept
+            -> Prism::Fault::Failure
+        {
+            if (!Drained)
+            {
+                return Drained.error();
+            }
+            return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+        }
+    } // namespace
+
     auto ConnectionDrain::Run(std::shared_ptr<ConnectionDrain> Owner)
         -> Net::awaitable<void>
     {
@@ -290,7 +329,7 @@ namespace Prism::Runtime::Detail
             {
                 const auto Canceled = Owner->Transport_->Cancel();
                 const auto Closed = Owner->Transport_->Close();
-                const auto Failed = !Canceled ? Canceled : Closed;
+                const auto Failed = SelectControlFailure(Canceled, Closed);
                 if (!Failed)
                 {
                     if (!Owner->CanDispatch())
@@ -310,8 +349,7 @@ namespace Prism::Runtime::Detail
             const bool PhysicallyRetired = Activity->IsRetired();
             if (!PhysicallyRetired)
             {
-                const auto Failure =
-                    Drained ? Prism::Fault::Failure{Prism::Fault::Code::Blocked} : Drained.error();
+                const auto Failure = SelectDrainFailure(Drained);
                 if (!Owner->CanDispatch())
                     Owner->BlockDispatch(Failure);
                 else

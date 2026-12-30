@@ -2,7 +2,6 @@
  * @brief 编译期检查的格式描述与无分配拥有型参数快照。
  */
 #pragma once
-#include <Prism/Infra/Crypto/Operation.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Text/View.hpp>
 #include <Prism/Telemetry/Diagnostic/Format/Limits.hpp>

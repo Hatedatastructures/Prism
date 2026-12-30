@@ -1,4 +1,7 @@
-/** @file Resolve.hpp @brief 上游 DNS 单次和并发查询实现。 */
+/**
+ * @file Resolve.hpp
+ * @brief 上游 DNS 单次和并发查询实现。
+ */
 #pragma once
 
 #include <Prism/Network/Dns/Detail/Upstream/State.hpp>

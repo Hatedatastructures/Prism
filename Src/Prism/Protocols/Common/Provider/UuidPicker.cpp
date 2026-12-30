@@ -1,4 +1,7 @@
-/** @file UuidPicker.cpp @brief UUID 凭据材料投影实现。 */
+/**
+ * @file UuidPicker.cpp
+ * @brief UUID 凭据材料投影实现。
+ */
 
 #include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
 #include <Prism/Infra/Text/Hex.hpp>

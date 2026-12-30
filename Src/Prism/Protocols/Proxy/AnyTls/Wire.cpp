@@ -1,4 +1,7 @@
-/** @file Wire.cpp @brief AnyTLS 认证帧密码学实现。 */
+/**
+ * @file Wire.cpp
+ * @brief AnyTLS 认证帧密码学实现。
+ */
 #include <Prism/Protocols/Proxy/AnyTls/Frame.hpp>
 #include <Prism/Protocols/Proxy/AnyTls/Wire.hpp>
 

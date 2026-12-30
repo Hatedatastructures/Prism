@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief SS2022 prepared 凭据集合的真实 TCP/raw UDP 工厂及最终关闭 owner。 */
+/**
+ * @file Binding.hpp
+ * @brief SS2022 prepared 凭据集合的真实 TCP/raw UDP 工厂及最终关闭 owner。
+ */
 #pragma once
 #include <Prism/Account/Auth/Credential.hpp>
 #include <Prism/Contracts/Ingress/ProviderFailure.hpp>

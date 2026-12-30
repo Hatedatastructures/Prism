@@ -1,21 +1,28 @@
 # All internal module dependencies are declared after every module target exists.
 
 LinkPrismTargets(PrismFoundation PUBLIC
-    PrismSqlite
-    OpenSSL::Crypto
-    Blake3C
     BoostSystemHeaderOnly)
+LinkPrismTargets(PrismCrypto PUBLIC
+    PrismFoundation
+    OpenSSL::Crypto)
+LinkPrismTargets(PrismStorageExec PUBLIC
+    PrismFoundation
+    PrismSqlite)
 LinkPrismTargets(PrismDiagnostic PUBLIC PrismFoundation)
+LinkPrismTargets(PrismDiagnostic PRIVATE PrismCrypto)
 LinkPrismTargets(PrismDiagnoseBackend PUBLIC PrismFoundation PrismDiagnostic)
 
 LinkPrismTargets(PrismAccount PUBLIC PrismFoundation)
+LinkPrismTargets(PrismAccount PRIVATE PrismCrypto)
 LinkPrismTargets(PrismLifecycle PUBLIC PrismFoundation)
 LinkPrismTargets(PrismResource PUBLIC PrismFoundation PrismLifecycle)
 LinkPrismTargets(PrismStatistics PUBLIC PrismFoundation)
-LinkPrismTargets(PrismOperations PUBLIC PrismFoundation PrismStatistics glaze::glaze)
-LinkPrismTargets(PrismOperations PRIVATE OpenSSL::Crypto)
+LinkPrismTargets(PrismOperations PUBLIC PrismFoundation PrismStatistics PrismCrypto)
+LinkPrismTargets(PrismOperations PRIVATE OpenSSL::Crypto glaze::glaze)
+LinkPrismTargets(PrismBuiltinCatalog PUBLIC PrismFoundation PrismIngressModel)
 LinkPrismTargets(PrismConfiguration PUBLIC
-    PrismFoundation PrismAccount PrismIngressModel PrismComposition glaze::glaze)
+    PrismFoundation PrismAccount PrismIngressModel PrismBuiltinCatalog glaze::glaze)
+LinkPrismTargets(PrismConfiguration PRIVATE PrismCrypto)
 
 LinkPrismTargets(PrismIoContracts INTERFACE PrismFoundation)
 LinkPrismTargets(PrismIngressModel INTERFACE PrismFoundation PrismLifecycle)
@@ -36,11 +43,13 @@ endif()
 target_link_libraries(PrismTransport PUBLIC OpenSSL::SSL)
 
 LinkPrismTargets(PrismNet PUBLIC
-    PrismTransport PrismFoundation PrismDatagramContract PrismNetworkModel PrismStreamContract PrismByteStream
+    PrismTransport PrismFoundation PrismDatagramContract PrismNetworkModel PrismStreamContract
     OpenSSL::SSL)
+LinkPrismTargets(PrismNet PRIVATE PrismCrypto PrismByteStream)
 
 LinkPrismTargets(PrismBoundary PUBLIC
     PrismDatagramContract PrismIngressContract PrismFoundation)
+LinkPrismTargets(PrismBoundary PRIVATE PrismCrypto OpenSSL::Crypto)
 LinkPrismTargets(PrismRuntime PUBLIC
     PrismIngressModel PrismIngressContract PrismStatistics PrismNet PrismTransport PrismFoundation PrismDiagnostic PrismLifecycle
     PrismAccount PrismResource PrismNetworkModel PrismIoContracts PrismStreamContract PrismByteStream)
@@ -67,13 +76,13 @@ target_include_directories(PrismProtocolQuicNative PRIVATE
     "${ngtcp2_SOURCE_DIR}/lib/includes"
     "${ngtcp2_SOURCE_DIR}/crypto/includes")
 
-LinkPrismTargets(PrismProtocolHttp PRIVATE PrismProtocolsCommon)
+LinkPrismTargets(PrismProtocolHttp PRIVATE PrismProtocolsCommon PrismCrypto)
 LinkPrismTargets(PrismProtocolHttp PUBLIC
     PrismIngressModel PrismIngressContract PrismAccount PrismFoundation PrismLifecycle PrismTransport)
 LinkPrismTargets(PrismProtocolHttp3 PUBLIC
     PrismProtocolHttp3Core PrismProtocolQuic PrismFoundation PrismTransport)
 LinkPrismTargets(PrismProtocolHttp3 PRIVATE
-    PrismProtocolQuicNative
+    PrismProtocolQuicNative PrismCrypto
     OpenSSL::SSL OpenSSL::Crypto ngtcp2_static ngtcp2_crypto_boringssl_static nghttp3_static
     PrismIngressContract PrismLifecycle)
 target_include_directories(PrismProtocolHttp3 PRIVATE
@@ -88,11 +97,11 @@ LinkPrismTargets(PrismProtocolMux PUBLIC
     PrismNetworkModel PrismStreamContract PrismTransport)
 LinkPrismTargets(PrismProtocolAnytls PUBLIC
     PrismIngressModel PrismIngressContract PrismStreamContract PrismAccount PrismFoundation PrismTransport)
-LinkPrismTargets(PrismProtocolAnytls PRIVATE PrismLifecycle PrismProtocolMux)
+LinkPrismTargets(PrismProtocolAnytls PRIVATE PrismLifecycle PrismProtocolMux OpenSSL::Crypto)
 LinkPrismTargets(PrismProtocolShadowsocks2022 PUBLIC
     PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismAccount PrismLifecycle PrismProtocolMux
-    PrismFoundation PrismTransport)
-LinkPrismTargets(PrismProtocolShadowsocks2022 PRIVATE PrismNetworkModel)
+    PrismFoundation PrismCrypto PrismTransport)
+LinkPrismTargets(PrismProtocolShadowsocks2022 PRIVATE PrismNetworkModel Blake3C OpenSSL::Crypto)
 LinkPrismTargets(PrismProtocolSocks5 PUBLIC
     PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismAccount PrismLifecycle PrismProtocolMux
     PrismIoContracts PrismFoundation PrismDiagnostic PrismTransport)
@@ -100,50 +109,49 @@ LinkPrismTargets(PrismProtocolSocks5 PRIVATE PrismNetworkModel)
 LinkPrismTargets(PrismProtocolTrojan PUBLIC
     PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismLifecycle PrismAccount PrismProtocolMux
     PrismProtocolProviderLifecycle PrismIoContracts PrismFoundation PrismTransport)
-LinkPrismTargets(PrismProtocolTrojan PRIVATE PrismNetworkModel)
+LinkPrismTargets(PrismProtocolTrojan PRIVATE PrismNetworkModel OpenSSL::Crypto)
 LinkPrismTargets(PrismProtocolVless PUBLIC
     PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismLifecycle PrismAccount PrismNetworkModel PrismProtocolMux
     PrismProtocolProviderLifecycle PrismIoContracts PrismFoundation PrismTransport)
 LinkPrismTargets(PrismProtocolVmess PUBLIC
     PrismProtocolsCommon PrismIngressModel PrismIngressContract PrismDatagramContract PrismLifecycle PrismAccount PrismNetworkModel PrismProtocolMux
-    PrismProtocolProviderLifecycle PrismIoContracts PrismFoundation PrismTransport)
+    PrismProtocolProviderLifecycle PrismIoContracts PrismFoundation PrismCrypto PrismTransport)
+LinkPrismTargets(PrismProtocolVmess PRIVATE OpenSSL::Crypto)
 
 LinkPrismTargets(PrismProtocolHysteria2 PUBLIC
     PrismProtocolsCommon PrismProtocolHttp3Core PrismProtocolHttp3 PrismProtocolQuic
-    PrismTransport PrismFoundation PrismDiagnostic PrismAccount PrismIngressContract
+    PrismTransport PrismFoundation PrismAccount PrismIngressContract
     PrismIngressModel PrismLifecycle PrismNetworkModel)
-LinkPrismTargets(PrismProtocolHysteria2 PRIVATE PrismProtocolQuicNative)
+LinkPrismTargets(PrismProtocolHysteria2 PRIVATE PrismProtocolQuicNative PrismDiagnostic)
 LinkPrismTargets(PrismProtocolTuic PUBLIC
-    PrismProtocolsCommon PrismProtocolQuic PrismAccount PrismFoundation PrismDiagnostic
+    PrismProtocolsCommon PrismProtocolQuic PrismAccount PrismFoundation
     PrismTransport PrismIngressModel PrismIngressContract PrismLifecycle)
 LinkPrismTargets(PrismProtocolTuic PRIVATE
-    PrismProtocolQuicNative PrismIoContracts PrismNetworkModel OpenSSL::SSL)
+    PrismProtocolQuicNative PrismIoContracts PrismNetworkModel PrismDiagnostic OpenSSL::SSL)
 
 LinkPrismTargets(PrismProtocolEch PUBLIC PrismFoundation OpenSSL::SSL)
 LinkPrismTargets(PrismProtocolGun PUBLIC PrismFoundation PrismTransport PrismProtocolHttp2)
 LinkPrismTargets(PrismProtocolGun PRIVATE PrismIoContracts PrismIngressContract PrismLifecycle)
 LinkPrismTargets(PrismProtocolNative PUBLIC PrismFoundation PrismTransport OpenSSL::SSL)
 LinkPrismTargets(PrismProtocolNative PRIVATE PrismIngressContract)
-LinkPrismTargets(PrismProtocolReality PRIVATE PrismProtocolsCommon PrismFoundation)
+LinkPrismTargets(PrismProtocolReality PRIVATE PrismProtocolsCommon PrismFoundation PrismCrypto)
 LinkPrismTargets(PrismProtocolReality PUBLIC PrismTransport)
 LinkPrismTargets(PrismProtocolReality PRIVATE PrismIngressContract OpenSSL::Crypto)
-LinkPrismTargets(PrismProtocolRestls PRIVATE PrismProtocolsCommon)
+LinkPrismTargets(PrismProtocolRestls PRIVATE PrismProtocolsCommon Blake3C)
 LinkPrismTargets(PrismProtocolRestls PUBLIC PrismFoundation PrismTransport)
-LinkPrismTargets(PrismProtocolRestls PRIVATE PrismIngressContract)
-LinkPrismTargets(PrismProtocolShadowtls PRIVATE PrismProtocolsCommon)
+LinkPrismTargets(PrismProtocolShadowtls PRIVATE PrismProtocolsCommon PrismCrypto OpenSSL::Crypto)
 LinkPrismTargets(PrismProtocolShadowtls PUBLIC PrismFoundation PrismTransport)
-LinkPrismTargets(PrismProtocolShadowtls PRIVATE PrismIngressContract OpenSSL::Crypto)
 LinkPrismTargets(PrismProtocolTrusttunnel PUBLIC
     PrismIngressModel PrismIngressContract PrismAccount PrismFoundation PrismTransport PrismIoContracts OpenSSL::SSL)
-LinkPrismTargets(PrismProtocolTrusttunnel PRIVATE PrismProtocolHttp2)
+LinkPrismTargets(PrismProtocolTrusttunnel PRIVATE PrismProtocolHttp2 PrismCrypto)
 LinkPrismTargets(PrismProtocolWs PUBLIC PrismFoundation PrismTransport PrismIoContracts)
-LinkPrismTargets(PrismProtocolWs PRIVATE PrismIngressContract)
-LinkPrismTargets(PrismProtocolXhttp PUBLIC PrismTransport PrismFoundation PrismDiagnostic)
+LinkPrismTargets(PrismProtocolWs PRIVATE PrismIngressContract OpenSSL::Crypto)
+LinkPrismTargets(PrismProtocolXhttp PUBLIC PrismTransport PrismFoundation)
 LinkPrismTargets(PrismProtocolXhttp PRIVATE
-    PrismProtocolHttp2 PrismIoContracts PrismIngressContract OpenSSL::SSL)
+    PrismProtocolHttp2 PrismIoContracts PrismIngressContract PrismDiagnostic OpenSSL::SSL)
 
 LinkPrismTargets(PrismComposition PUBLIC
-    PrismAccount PrismFoundation PrismNetworkModel PrismIngressModel PrismIngressContract
+    PrismAccount PrismFoundation PrismBuiltinCatalog PrismNetworkModel PrismIngressModel PrismIngressContract
     PrismDatagramContract PrismStreamContract PrismTransport PrismRuntime
     BoostSystemHeaderOnly
     PrismProtocolHttp PrismProtocolSocks5 PrismProtocolVmess PrismProtocolVless
@@ -153,11 +161,11 @@ LinkPrismTargets(PrismComposition PUBLIC
     PrismProtocolMux PrismProtocolXhttp PrismProtocolGun PrismProtocolReality PrismProtocolHttp3)
 LinkPrismTargets(PrismComposition PRIVATE PrismProtocolsCommon PrismProtocolNative)
 LinkPrismTargets(PrismApplication PUBLIC
-    PrismFoundation PrismDiagnostic PrismLifecycle PrismRuntime PrismNet PrismNetworkModel PrismIngressContract
-    PrismDatagramContract PrismIngressModel PrismAccount PrismResource PrismStatistics PrismConfiguration
+    PrismFoundation PrismStorageExec PrismDiagnostic PrismLifecycle PrismRuntime PrismNet PrismNetworkModel PrismIngressContract
+    PrismDatagramContract PrismIngressModel PrismAccount PrismResource PrismStatistics PrismBuiltinCatalog PrismConfiguration
     PrismOperations PrismComposition
     BoostSystemHeaderOnly glaze::glaze)
-LinkPrismTargets(PrismApplication PRIVATE PrismBoundary)
+LinkPrismTargets(PrismApplication PRIVATE PrismBoundary PrismCrypto)
 LinkPrismTargets(PrismApplication PRIVATE PrismProtocolEch)
 LinkPrismTargets(PrismApplication PRIVATE PrismDiagnoseBackend)
 LinkPrismTargets(PrismApplication PRIVATE PrismProtocolHttp3)

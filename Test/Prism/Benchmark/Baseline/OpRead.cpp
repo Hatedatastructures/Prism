@@ -1,4 +1,7 @@
-/** @file OpRead.cpp @brief 测量管理操作列表面对不同事件密度和分页位置的查询开销。 */
+/**
+ * @file OpRead.cpp
+ * @brief 测量管理操作列表面对不同事件密度和分页位置的查询开销。
+ */
 #include <Prism/Application/Commands/Query/Admin.hpp>
 
 #include <benchmark/benchmark.h>

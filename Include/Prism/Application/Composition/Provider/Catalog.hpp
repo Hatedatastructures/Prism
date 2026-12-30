@@ -1,4 +1,7 @@
-/** @file Catalog.hpp @brief 配置实例的唯一 Prepared/Frozen/Bound 事务；真实 owner 拥有资源。 */
+/**
+ * @file Catalog.hpp
+ * @brief 配置实例的唯一 Prepared/Frozen/Bound 事务；真实 owner 拥有资源。
+ */
 #pragma once
 #include <Prism/Application/Composition/MuxProvider.hpp>
 #include <Prism/Application/Composition/Provider/BoundCatalog.hpp>

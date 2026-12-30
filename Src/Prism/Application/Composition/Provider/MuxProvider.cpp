@@ -1,4 +1,7 @@
-/** @file MuxProvider.cpp @brief typed mux binding Prepare/Bind 与 owner lifecycle 实现。 */
+/**
+ * @file MuxProvider.cpp
+ * @brief typed mux binding Prepare/Bind 与 owner lifecycle 实现。
+ */
 
 #include <Prism/Application/Composition/MuxProvider.hpp>
 

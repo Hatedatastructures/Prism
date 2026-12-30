@@ -1,10 +1,14 @@
-/** @file CancelTree.cpp @brief 取消树状态与 executor 通知实现。 */
+/**
+ * @file CancelTree.cpp
+ * @brief 取消树状态与 executor 通知实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Lifecycle/CancelTree.hpp>
 
 #include <atomic>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace Prism::Lifecycle
 {
@@ -148,8 +152,15 @@ namespace Prism::Lifecycle
                 }
             }
             Signal.emit(Net::cancellation_type::all);
+            std::vector<std::shared_ptr<State>> Children;
             for (auto Child = First; Child; Child = Child->Next)
+            {
+                Children.push_back(Child);
+            }
+            for (const auto& Child : Children)
+            {
                 Child->Emit();
+            }
         }
     };
 

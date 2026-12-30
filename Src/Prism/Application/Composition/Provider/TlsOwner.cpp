@@ -1,4 +1,7 @@
-/** @file TlsOwner.cpp @brief generation-owned 传输 callback 生命周期实现。 */
+/**
+ * @file TlsOwner.cpp
+ * @brief generation-owned 传输 callback 生命周期实现。
+ */
 
 #include <Prism/Application/Composition/Provider/TlsOwner.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
@@ -51,7 +54,7 @@ namespace Prism::Composition::Provider
     auto TlsOwner::Close() noexcept
         -> void
     {
-        const auto Previous = Gate_.fetch_or(ClosedBit, std::memory_order_acq_rel);
+        const auto Previous = Gate_.fetch_or(ClosedBit, std::memory_order_seq_cst);
         if ((Previous & CountMask) == 0U)
         {
             NotifyDrain();
@@ -72,11 +75,10 @@ namespace Prism::Composition::Provider
         }
         DrainGuard Guard{Draining_};
         co_await Net::this_coro::throw_if_cancelled(false);
-        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         auto Signal = std::make_shared<CallbackSignal>(co_await Net::this_coro::executor, 1);
         std::shared_ptr<CallbackSignal> Empty;
-        if (!Waiter_.compare_exchange_strong(Empty, Signal, std::memory_order_acq_rel,
-                std::memory_order_acquire))
+        if (!Waiter_.compare_exchange_strong(Empty, Signal, std::memory_order_seq_cst,
+                std::memory_order_seq_cst))
         {
             co_return std::unexpected(TransportFailure{Prism::Fault::Code::Blocked});
         }
@@ -214,7 +216,7 @@ namespace Prism::Composition::Provider
     auto TlsOwner::Leave() noexcept
         -> void
     {
-        const auto Previous = Gate_.fetch_sub(1U, std::memory_order_acq_rel);
+        const auto Previous = Gate_.fetch_sub(1U, std::memory_order_seq_cst);
         if ((Previous & ClosedBit) != 0U && (Previous & CountMask) == 1U)
         {
             NotifyDrain();
@@ -224,13 +226,13 @@ namespace Prism::Composition::Provider
     auto TlsOwner::ActiveCount() const noexcept
         -> std::uint64_t
     {
-        return Gate_.load(std::memory_order_acquire) & CountMask;
+        return Gate_.load(std::memory_order_seq_cst) & CountMask;
     }
 
     auto TlsOwner::NotifyDrain() noexcept
         -> void
     {
-        if (const auto Signal = Waiter_.load(std::memory_order_acquire))
+        if (const auto Signal = Waiter_.load(std::memory_order_seq_cst))
         {
             (void)Signal->try_send(boost::system::error_code{});
         }

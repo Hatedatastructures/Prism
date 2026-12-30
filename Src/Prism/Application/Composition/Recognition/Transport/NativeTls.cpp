@@ -1,4 +1,7 @@
-/** @file NativeTls.cpp @brief strict Native TLS server 传输 adapter 实现。 */
+/**
+ * @file NativeTls.cpp
+ * @brief strict Native TLS server 传输 adapter 实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>

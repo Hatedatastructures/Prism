@@ -1,4 +1,7 @@
-/** @file StreamFactory.hpp @brief 唯一协议接入工厂与请求元数据。 */
+/**
+ * @file StreamFactory.hpp
+ * @brief 唯一协议接入工厂与请求元数据。
+ */
 #pragma once
 
 #include <Prism/Contracts/Plane/DataPlane.hpp>

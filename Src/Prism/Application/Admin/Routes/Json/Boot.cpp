@@ -1,4 +1,7 @@
-/** @file Boot.cpp @brief 管理员登录、会话状态与元数据 JSON 序列化实现。 */
+/**
+ * @file Boot.cpp
+ * @brief 管理员登录、会话状态与元数据 JSON 序列化实现。
+ */
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>
 #include <Prism/Application/Admin/Routes/Json/Boot.hpp>
 #include <Prism/Infra/Text/Hex.hpp>

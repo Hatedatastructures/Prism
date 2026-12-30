@@ -1,4 +1,7 @@
-/** @file CpuTime.hpp @brief 多流基准的进程 CPU 计时与耗时样本统计。 */
+/**
+ * @file CpuTime.hpp
+ * @brief 多流基准的进程 CPU 计时与耗时样本统计。
+ */
 #pragma once
 
 #include <algorithm>

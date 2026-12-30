@@ -47,7 +47,10 @@ namespace Prism::Runtime
     class ActTrans;
     class SessionControl;
 
-    /** @struct SessionOptions @brief 会话构造所需的拥有型依赖。 */
+    /**
+     * @struct SessionOptions
+     * @brief 会话构造所需的拥有型依赖。
+     */
     struct SessionOptions
     {
         /** @brief 会话运行所需的共享服务。 */

@@ -1,4 +1,7 @@
-/** @file Admin.hpp @brief Overview、入口、组、协议、Operation 与 Trace 查询。 */
+/**
+ * @file Admin.hpp
+ * @brief Overview、入口、组、协议、Operation 与 Trace 查询。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Model/Admin.hpp>

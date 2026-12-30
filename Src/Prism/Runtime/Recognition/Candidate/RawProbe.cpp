@@ -1,4 +1,7 @@
-/** @file RawProbe.cpp @brief 单端口入口明文与 TLS 探测实现。 */
+/**
+ * @file RawProbe.cpp
+ * @brief 单端口入口明文与 TLS 探测实现。
+ */
 #include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Runtime/Recognition/Candidate/RawProbe.hpp>
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>

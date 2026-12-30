@@ -1,4 +1,7 @@
-/** @file Readings.cpp @brief 管理面历史、计量和查询边界的确定性回归。 */
+/**
+ * @file Readings.cpp
+ * @brief 管理面历史、计量和查询边界的确定性回归。
+ */
 #include <Prism/Application/Admin/Routes/Dispatch.hpp>
 #include <Prism/Application/Admin/Routes/Json/Admin.hpp>
 #include <Prism/Application/Admin/Routes/Json/Boot.hpp>

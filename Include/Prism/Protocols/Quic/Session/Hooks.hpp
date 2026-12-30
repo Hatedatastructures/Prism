@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <ngtcp2/ngtcp2.h>
 #include <span>
 
@@ -276,6 +277,14 @@ namespace Prism::Quic::Detail
          * @return 已忽略或提交成功返回 0，迁移回调失败时返回 NGTCP2_ERR_CALLBACK_FAILURE。
          */
         static int PathValidation(const PathValidationEvent& Event, QuicSession& Connection);
+
+        /**
+         * @brief 在 C ABI 回调捕获异常后记录连接致命状态与有界失败。
+         * @param Connection 可为空的所属连接。
+         * @param Error 捕获到的异常对象。
+         */
+        static auto RecordCallbackException(QuicSession* Connection, std::exception_ptr Error) noexcept
+            -> void;
     };
 
     /** @brief 供 BoringSSL QUIC 会话安装的 TLS 回调表。 */

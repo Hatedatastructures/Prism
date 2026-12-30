@@ -1,4 +1,7 @@
-/** @file Registry.hpp @brief 内建项注册表及冻结入口。 */
+/**
+ * @file Registry.hpp
+ * @brief 内建项注册表及冻结入口。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/Builtin/Snapshot.hpp>

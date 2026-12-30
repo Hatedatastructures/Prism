@@ -1,4 +1,7 @@
-/** @file ConnLinear.cpp @brief 比较 1、2、4 条真实 VMess 连接的端到端吞吐。 */
+/**
+ * @file ConnLinear.cpp
+ * @brief 比较 1、2、4 条真实 VMess 连接的端到端吞吐。
+ */
 #include <Prism/Network/Transport/Reliable.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Vmess.hpp>
 

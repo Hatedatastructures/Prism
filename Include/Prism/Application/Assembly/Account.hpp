@@ -1,4 +1,7 @@
-/** @file Account.hpp @brief Prism 账户凭据和协议账户目录装配契约。 */
+/**
+ * @file Account.hpp
+ * @brief Prism 账户凭据和协议账户目录装配契约。
+ */
 #pragma once
 
 #include <Prism/Application/AccountCatalog.hpp>

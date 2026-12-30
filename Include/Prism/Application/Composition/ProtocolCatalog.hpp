@@ -254,7 +254,7 @@ namespace Prism::Composition::Protocol
                 "trusttunnel",
                 Builtin::CapabilitySet{Builtin::Capability::Transport, Builtin::Capability::Tls,
                     Builtin::Capability::Alpn},
-                Builtin::CapabilitySet{Builtin::Capability::Stream, Builtin::Capability::Datagram}, true,
+                Builtin::CapabilitySet{Builtin::Capability::Stream}, true,
                 false, CarrierKind::None, "TrustTunnel", TlsResourceRequirement::NativeCertificate},
             ProtocolDescriptor{DescriptorKind::Carrier, Prism::Contract::ProtocolType::Tls, "native",
                 Builtin::CapabilitySet{Builtin::Capability::Tls},

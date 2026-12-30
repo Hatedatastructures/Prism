@@ -1,4 +1,7 @@
-/** @file TaskRegistry.hpp @brief 有界任务准入、单调身份及真实退栈排空。 */
+/**
+ * @file TaskRegistry.hpp
+ * @brief 有界任务准入、单调身份及真实退栈排空。
+ */
 #pragma once
 
 #include <Prism/Infra/Lifecycle/Task/SubmitMethods.hpp>

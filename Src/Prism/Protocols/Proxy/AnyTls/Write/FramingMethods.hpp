@@ -1,4 +1,7 @@
-/** @file FramingMethods.hpp @brief AnyTLS 帧写入器的内联函数定义。 */
+/**
+ * @file FramingMethods.hpp
+ * @brief AnyTLS 帧写入器的内联函数定义。
+ */
 #pragma once
 #include <Prism/Protocols/Proxy/AnyTls/Write/Framing.hpp>
 

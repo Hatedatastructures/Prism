@@ -1,4 +1,7 @@
-/** @file BufferPool.cpp @brief 从共享字节预算借用的 worker 本地分片与租约。 */
+/**
+ * @file BufferPool.cpp
+ * @brief 从共享字节预算借用的 worker 本地分片与租约。
+ */
 #include <Prism/Network/Transport/Relay/BufferPool.hpp>
 
 #include <boost/asio/steady_timer.hpp>

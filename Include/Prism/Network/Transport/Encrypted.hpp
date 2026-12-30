@@ -1,4 +1,7 @@
-/** @file Encrypted.hpp @brief TLS读和有界完整writer，共享唯一engine与真实完成源。 */
+/**
+ * @file Encrypted.hpp
+ * @brief TLS读和有界完整writer，共享唯一engine与真实完成源。
+ */
 #pragma once
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Relay/Writer.hpp>

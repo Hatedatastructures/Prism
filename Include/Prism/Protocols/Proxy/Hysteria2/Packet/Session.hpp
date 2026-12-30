@@ -160,7 +160,10 @@ namespace Prism::Hysteria2
     private:
         /** @brief 保存根收包、关联任务和载体排空状态的内部 owner。 */
         struct PumpState;
-        /** @brief 接管已校验的选项并固定串行执行域。 @param OptionsValue 会话选项。 */
+        /**
+         * @brief 接管已校验的选项并固定串行执行域。
+         * @param OptionsValue 会话选项。
+         */
         explicit DatagramSession(Options OptionsValue);
 
         /** @brief 在会话执行域创建状态并提交根任务；已启动或关闭时不操作。 */
@@ -198,13 +201,22 @@ namespace Prism::Hysteria2
          */
         auto RecordAsyncDrop(std::size_t Count = 1U) noexcept
             -> void;
-        /** @brief 原子累计异步上行字节。 @param Bytes 发送路径报告的实际字节数，可含部分发送。 */
+        /**
+         * @brief 原子累计异步上行字节。
+         * @param Bytes 发送路径报告的实际字节数，可含部分发送。
+         */
         auto RecordAsyncUploaded(std::uint64_t Bytes) noexcept
             -> void;
-        /** @brief 原子累计异步下行字节。 @param Bytes 所有 QUIC 片段成功发送后的回复载荷字节数。 */
+        /**
+         * @brief 原子累计异步下行字节。
+         * @param Bytes 所有 QUIC 片段成功发送后的回复载荷字节数。
+         */
         auto RecordAsyncDownloaded(std::uint64_t Bytes) noexcept
             -> void;
-        /** @brief 保留报告中的首个失败。 @param Failure 待记录的失败；成功值被忽略。 */
+        /**
+         * @brief 保留报告中的首个失败。
+         * @param Failure 待记录的失败；成功值被忽略。
+         */
         auto RecordFailure(Prism::Fault::Failure Failure) noexcept
             -> void;
         /**

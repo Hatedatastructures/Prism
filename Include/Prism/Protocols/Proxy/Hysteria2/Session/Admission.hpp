@@ -356,6 +356,8 @@ namespace Prism::Hysteria2
         std::atomic<bool> CloseQueued_{false};
         /** @brief 认证请求处理是否已成功。 */
         bool Authenticated_{false};
+        /** @brief 认证完成前是否已有首个 HTTP/3 认证流占用读循环。 */
+        bool AuthStreamSeen_{false};
         /** @brief 准入关闭动作是否已在执行域执行。 */
         bool Closed_{false};
         /** @brief owner 关闭请求已受理，或未设置关闭回调。 */

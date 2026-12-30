@@ -1,4 +1,7 @@
-/** @file Lifetime.hpp @brief 配置代次的材料保活与唯一活动预约。 */
+/**
+ * @file Lifetime.hpp
+ * @brief 配置代次的材料保活与唯一活动预约。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/EntityId.hpp>

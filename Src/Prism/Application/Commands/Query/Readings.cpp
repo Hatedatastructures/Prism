@@ -1,4 +1,7 @@
-/** @file Readings.cpp @brief 按当前发布目录读取资源窗口、账户账本和可导航资源。 */
+/**
+ * @file Readings.cpp
+ * @brief 按当前发布目录读取资源窗口、账户账本和可导航资源。
+ */
 #include <Prism/Application/Commands/Query/Admin.hpp>
 
 #include <Prism/Account/Policy/TransferBudget.hpp>

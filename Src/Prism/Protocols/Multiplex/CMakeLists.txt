@@ -42,6 +42,8 @@ PrismAddStaticTarget(PrismProtocolMux
         H2Mux/StreamControl.cpp
         RootChild.cpp
         RootLife.cpp
+        RootState.cpp
+        RootReg.cpp
         Wire/SingRequest.cpp
         SingMux/ServerStream.cpp
         StreamTransfer.cpp

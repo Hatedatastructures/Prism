@@ -1,4 +1,7 @@
-/** @file PreviewIo.cpp @brief 预读前缀、粘滞终态与 child drain 的 owning transport 实现。 */
+/**
+ * @file PreviewIo.cpp
+ * @brief 预读前缀、粘滞终态与 child drain 的 owning transport 实现。
+ */
 #include <Prism/Network/Transport/Detail/IoLease.hpp>
 #include <Prism/Network/Transport/Detail/PrefixRelayStream.hpp>
 #include <Prism/Network/Transport/Detail/Tls/Direct.hpp>

@@ -70,6 +70,11 @@ namespace Prism::Vmess
 
         if (!UseAuthenticatedLength())
         {
+            if (NonceCount_ > 0xFFFFU)
+            {
+                Finished_ = true;
+                return 0;
+            }
             const auto CipherLength = N + 16;
             if (CipherLength > 0xFFFF)
             {
@@ -79,7 +84,7 @@ namespace Prism::Vmess
             WireLength ^= NextMask();
             Out[0] = static_cast<std::uint8_t>(WireLength >> 8);
             Out[1] = static_cast<std::uint8_t>(WireLength & 0xFF);
-            const auto Nonce = detail::MakeNonce(NonceCount_, NonceSeed_);
+            const auto Nonce = detail::MakeNonce(static_cast<std::uint16_t>(NonceCount_), NonceSeed_);
             if (!SealChunk(Nonce, Plain, Out.subspan(2)))
             {
                 return 0;
@@ -213,6 +218,11 @@ namespace Prism::Vmess
                 Finished_ = true;
                 return 0;
             }
+            if (NonceCount_ > 0xFFFFU)
+            {
+                Finished_ = true;
+                return std::unexpected(Error::ProtocolError);
+            }
             return Length;
         }
         if (Head.size() < 18)
@@ -258,7 +268,12 @@ namespace Prism::Vmess
             detail::IncNonce(LegacyNonce_);
             return Error::None;
         }
-        const auto Nonce = detail::MakeNonce(NonceCount_, NonceSeed_);
+        if (NonceCount_ > 0xFFFFU)
+        {
+            Finished_ = true;
+            return Error::ProtocolError;
+        }
+        const auto Nonce = detail::MakeNonce(static_cast<std::uint16_t>(NonceCount_), NonceSeed_);
         if (!OpenChunk(Nonce, Data, Out.first(Data.size() - 16)))
         {
             return Error::BadAuth;

@@ -1,4 +1,7 @@
-/** @file YamuxAux.hpp @brief Yamux 多流性能测试的载荷校验辅助。 */
+/**
+ * @file YamuxAux.hpp
+ * @brief Yamux 多流性能测试的载荷校验辅助。
+ */
 #pragma once
 
 #include <algorithm>

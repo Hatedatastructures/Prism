@@ -27,7 +27,7 @@ namespace Prism::Application::Startup::ProcessServices
 
     /**
      * @brief 解析本机 relay 缓冲大小的环境覆盖值。
-     * @return 合法覆盖值的字节数；未提供或无效时返回八个池块大小。
+     * @return 合法覆盖值的字节数；未提供或无效时返回一个池块的字节数。
      */
     [[nodiscard]] inline auto NativeRelayBufferSize() noexcept
         -> std::size_t

@@ -1,4 +1,7 @@
-/** @file ProvBind.hpp @brief 现存协议测试直接建立正式 Prepared/Binding；测试材料不进入生产。 */
+/**
+ * @file ProvBind.hpp
+ * @brief 现存协议测试直接建立正式 Prepared/Binding；测试材料不进入生产。
+ */
 #pragma once
 #include <Prism/Account/Account.hpp>
 #include <Prism/Protocols/Http/V1/Binding.hpp>

@@ -1,4 +1,7 @@
-/** @file Fragments.hpp @brief Hysteria2 UDP QUIC datagram 分片与有界重组。 */
+/**
+ * @file Fragments.hpp
+ * @brief Hysteria2 UDP QUIC datagram 分片与有界重组。
+ */
 #pragma once
 
 #include <Prism/Infra/Error.hpp>

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -59,10 +60,12 @@ namespace DnsPerf
         std::shared_ptr<ReadySignal> Ready;
         /** @brief 报告轮次执行结果的信号。 */
         std::shared_ptr<ReadySignal> Done;
-        /** @brief 轮次路径或完成回调发布的退出信号。 */
-        std::shared_ptr<ReadySignal> Retired;
+        /** @brief 启动失败或轮次协程退出后发布一次的回执。 */
+        ReadySignal Retired;
+        /** @brief 预检和停止流程共享的退出回执，只从同一承诺取得一次。 */
+        const std::shared_future<bool> Retirement{Retired.Promise.get_future().share()};
         /** @brief 当前查询批次的共享句柄；未运行批次时为空。 */
-        std::shared_ptr<CoalescerBatch> ActiveBatch;
+        std::atomic<std::shared_ptr<CoalescerBatch>> ActiveBatch;
         /** @brief 是否已请求停止当前轮次。 */
         std::atomic<bool> StopRequested{false};
         /** @brief 本轮首个记录的错误信息。 */
@@ -100,7 +103,10 @@ namespace DnsPerf
         [[nodiscard]] virtual auto MakeRoundSignals()
             -> std::shared_ptr<CoalescerRoundSignals> = 0;
 
-        /** @brief @brief 清零延迟数组并记录查询、响应计数基线。 */
+        /**
+         * @brief
+         * @brief 清零延迟数组并记录查询、响应计数基线。
+         */
         virtual auto PrepareRound()
             -> void = 0;
 

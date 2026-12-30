@@ -1,4 +1,7 @@
-/** @file EventRead.cpp @brief 测量管理查询在不同筛选密度与详情长度下的分页开销。 */
+/**
+ * @file EventRead.cpp
+ * @brief 测量管理查询在不同筛选密度与详情长度下的分页开销。
+ */
 #include <Prism/Application/Commands/Query/Admin.hpp>
 
 #include <benchmark/benchmark.h>

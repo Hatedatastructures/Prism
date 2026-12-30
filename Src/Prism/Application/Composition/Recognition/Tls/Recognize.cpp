@@ -1,4 +1,7 @@
-/** @file Recognize.cpp @brief TLS probe prepare 与 传输 commit 实现。 */
+/**
+ * @file Recognize.cpp
+ * @brief TLS probe prepare 与 传输 commit 实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/TlsProbe.hpp>
 

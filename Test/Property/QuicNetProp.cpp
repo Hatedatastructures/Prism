@@ -4,6 +4,7 @@
  */
 
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 #include <Prism/Network/Boundary/QuicInitial.hpp>
 #include <Prism/Network/Boundary/QuicRegistry.hpp>
 #include <Prism/Network/Packet/Classifier.hpp>
@@ -703,25 +704,33 @@ namespace
                 }});
         ASSERT_TRUE(Snapshot->IsValid());
 
-        Boundary::QuicRegistry Registry({.AdmissionBudget = std::make_shared<Boundary::QuicBudget>()});
+        const auto Guard = Foundation::IngressGuard::Create({.MaxConcurrentPerIp = 1U});
+        Boundary::QuicRegistry Registry({.AdmissionBudget = std::make_shared<Boundary::QuicBudget>(),
+            .Ingress = Guard});
         const Net::ip::udp::endpoint PeerTuic(Net::ip::make_address("198.51.100.10"), 41001);
         const Net::ip::udp::endpoint PeerHy2(Net::ip::make_address("198.51.100.11"), 41002);
-        EXPECT_EQ(Registry.Handle({TuicPkt1, PeerTuic, TuicClass1}, Snapshot),
-            Boundary::QuicAdmissionDisposition::Accepted);
+        using enum Boundary::QuicAdmissionDisposition;
+        const auto Before = std::chrono::steady_clock::now();
+        ASSERT_EQ(Registry.Handle({TuicPkt1, PeerTuic, TuicClass1}, Snapshot), Accepted);
+        Registry.ReclaimIdle(Before + std::chrono::seconds{5});
+        EXPECT_FALSE(Guard->TryAdmit(PeerTuic.address()).has_value());
+        const auto After = std::chrono::steady_clock::now() + std::chrono::seconds{6};
+        Registry.ReclaimIdle(After);
+        Registry.ReclaimIdle(After);
+        EXPECT_TRUE(Guard->TryAdmit(PeerTuic.address()).has_value());
+        ASSERT_EQ(Registry.Handle({Hy2Pkt1, PeerHy2, Hy2Class1}, Snapshot), Accepted);
+        ASSERT_EQ(Registry.Handle({TuicPkt1, PeerTuic, TuicClass1}, Snapshot), Accepted);
         EXPECT_EQ(Hy2Factory->Owners.size(), 0U);
         EXPECT_EQ(TuicFactory->Owners.size(), 0U);
-        EXPECT_EQ(Registry.Handle({TuicPkt2, PeerTuic, TuicClass2}, Snapshot),
-            Boundary::QuicAdmissionDisposition::Accepted);
+        EXPECT_EQ(Registry.Handle({TuicPkt2, PeerTuic, TuicClass2}, Snapshot), Accepted);
         EXPECT_EQ(TuicFactory->Owners.size(), 1U);
         EXPECT_EQ(Hy2Factory->Owners.size(), 0U);
         EXPECT_EQ(Registry.ActiveConnectionCountByBinding("tuic"), 1U);
         EXPECT_EQ(Registry.ActiveConnectionCountByBinding("hysteria2"), 0U);
 
-        EXPECT_EQ(Registry.Handle({Hy2Pkt1, PeerHy2, Hy2Class1}, Snapshot),
-            Boundary::QuicAdmissionDisposition::Accepted);
-        EXPECT_EQ(Registry.Handle({Hy2Pkt2, PeerHy2, Hy2Class2}, Snapshot),
-            Boundary::QuicAdmissionDisposition::Accepted);
+        EXPECT_EQ(Registry.Handle({Hy2Pkt2, PeerHy2, Hy2Class2}, Snapshot), Accepted);
         EXPECT_EQ(Hy2Factory->Owners.size(), 1U);
+        Registry.ReclaimIdle(std::chrono::steady_clock::now() + std::chrono::seconds{6});
         EXPECT_EQ(Registry.ActiveConnectionCountByBinding("tuic"), 1U);
         EXPECT_EQ(Registry.ActiveConnectionCountByBinding("hysteria2"), 1U);
         EXPECT_TRUE(Registry.Close().has_value());

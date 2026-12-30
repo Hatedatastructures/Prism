@@ -1,4 +1,7 @@
-/** @file Model.cpp @brief TLS candidate policy 的规范化与匹配实现。 */
+/**
+ * @file Model.cpp
+ * @brief TLS candidate policy 的规范化与匹配实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Transport/TlsModel.hpp>
 #include <Prism/Infra/Text/Ascii.hpp>

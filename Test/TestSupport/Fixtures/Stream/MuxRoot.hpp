@@ -1,4 +1,7 @@
-/** @file MuxRoot.hpp @brief 正式 Trojan factory、generic mux 和本地 TCP echo 的行为设施。 */
+/**
+ * @file MuxRoot.hpp
+ * @brief 正式 Trojan factory、generic mux 和本地 TCP echo 的行为设施。
+ */
 #pragma once
 #include <Prism/Account/Auth/Port.hpp>
 #include <Prism/Contracts/Services/Auth.hpp>

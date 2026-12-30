@@ -1,4 +1,7 @@
-/** @file EndptHash.hpp @brief 测试 endpoint 身份的直接散列。 */
+/**
+ * @file EndptHash.hpp
+ * @brief 测试 endpoint 身份的直接散列。
+ */
 #pragma once
 
 #include <boost/asio/ip/udp.hpp>

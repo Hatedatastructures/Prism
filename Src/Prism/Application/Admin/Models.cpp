@@ -1,4 +1,7 @@
-/** @file Models.cpp @brief Operations 命令目标身份映射实现。 */
+/**
+ * @file Models.cpp
+ * @brief Operations 命令目标身份映射实现。
+ */
 #include <Prism/Application/Admin/Models.hpp>
 
 #include <variant>

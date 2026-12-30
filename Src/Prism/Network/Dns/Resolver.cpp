@@ -1,4 +1,7 @@
-/** @file Resolver.cpp @brief DNS resolver 公开门面的非模板实现。 */
+/**
+ * @file Resolver.cpp
+ * @brief DNS resolver 公开门面的非模板实现。
+ */
 #include <Prism/Network/Dns/Detail/ResolveOwner.hpp>
 #include <Prism/Network/Dns/Resolver.hpp>
 

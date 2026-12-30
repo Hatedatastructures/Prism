@@ -1,4 +1,7 @@
-/** @file State.cpp @brief VLESS XUDP 根状态生命周期与停机处置实现。 */
+/**
+ * @file State.cpp
+ * @brief VLESS XUDP 根状态生命周期与停机处置实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Proxy/Vless/Packet/Xudp.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/Assoc.hpp>

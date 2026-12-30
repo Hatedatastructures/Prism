@@ -1,4 +1,7 @@
-/** @file Connector.hpp @brief Asio唯一ABI适配；拥有描述符、关联属性和一次有界scatter缓冲。 */
+/**
+ * @file Connector.hpp
+ * @brief Asio唯一ABI适配；拥有描述符、关联属性和一次有界scatter缓冲。
+ */
 #pragma once
 #include <Prism/Network/Transport/Io/Callback.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>

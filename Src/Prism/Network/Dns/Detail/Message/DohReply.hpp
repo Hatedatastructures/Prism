@@ -1,4 +1,7 @@
-/** @file DohReply.hpp @brief DoH 响应分块读取与 HTTP framing。 */
+/**
+ * @file DohReply.hpp
+ * @brief DoH 响应分块读取与 HTTP framing。
+ */
 #pragma once
 
 #include <Prism/Infra/Error.hpp>

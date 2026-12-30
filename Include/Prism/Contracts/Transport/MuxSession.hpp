@@ -1,4 +1,7 @@
-/** @file MuxSession.hpp @brief 唯一多路复用根的协议执行和最终关闭契约。 */
+/**
+ * @file MuxSession.hpp
+ * @brief 唯一多路复用根的协议执行和最终关闭契约。
+ */
 #pragma once
 #include <Prism/Account/Auth/Lease.hpp>
 #include <Prism/Contracts/Io/TransportAction.hpp>

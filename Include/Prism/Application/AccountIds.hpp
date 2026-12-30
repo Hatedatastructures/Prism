@@ -1,4 +1,7 @@
-/** @file AccountIds.hpp @brief 进程内账户身份注册和候选身份预留。 */
+/**
+ * @file AccountIds.hpp
+ * @brief 进程内账户身份注册和候选身份预留。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/CredentialScope.hpp>
@@ -101,6 +104,10 @@ namespace Prism::Application
         auto Commit() noexcept
             -> std::expected<void, Failure>;
 
+        /** @brief 幂等回退未提交的计数并立即释放准备独占权。 */
+        auto Rollback() noexcept
+            -> void;
+
     private:
         friend class AccountIdRegistry;
         /**
@@ -108,10 +115,6 @@ namespace Prism::Application
          * @param OwnerValue 提供独占准备权的注册表。
          */
         explicit AccountIdentityPreparation(std::shared_ptr<AccountIdRegistry> OwnerValue) noexcept;
-
-        /** @brief 回退未提交的计数并释放准备独占权。 */
-        auto Rollback() noexcept
-            -> void;
 
         /** @brief 本次准备所属的注册表。 */
         std::shared_ptr<AccountIdRegistry> Owner_;

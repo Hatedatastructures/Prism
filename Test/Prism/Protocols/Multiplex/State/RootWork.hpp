@@ -1,4 +1,7 @@
-/** @file RootWork.hpp @brief 真实 Mux root 测量场景的固定负载契约。 */
+/**
+ * @file RootWork.hpp
+ * @brief 真实 Mux root 测量场景的固定负载契约。
+ */
 #pragma once
 
 #include <cstddef>

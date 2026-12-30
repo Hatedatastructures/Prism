@@ -1,4 +1,7 @@
-/** @file RootBind.hpp @brief Mux root 的正式注册 binding 与 nested-child factory。 */
+/**
+ * @file RootBind.hpp
+ * @brief Mux root 的正式注册 binding 与 nested-child factory。
+ */
 #pragma once
 #include <Prism/Contracts/Transport/MuxRootTicket.hpp>
 #include <Prism/Contracts/Transport/MuxSession.hpp>

@@ -10,11 +10,12 @@
 
 #include <boost/asio.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/dispatch.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
-#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
@@ -36,7 +37,6 @@ namespace Net = boost::asio;
 namespace
 {
     using Clock = std::chrono::steady_clock;
-    using Error = Prism::Error;
     using Reliable = Prism::Transport::Reliable;
     using VmessAddress = Prism::Vmess::Address;
     using VmessAddressType = Prism::Vmess::AddressType;
@@ -44,21 +44,25 @@ namespace
     using VmessServerConfig = Prism::Vmess::ServerConfig;
     using ExecutorType = Net::any_io_executor;
     using ServerDoneChannel = Net::experimental::concurrent_channel<void(boost::system::error_code, bool)>;
-    using ServerExitedChannel = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
-    using ClientExitedChannel = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
+    using ExitedChannel = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
 
-    /** @brief 共享多线程 VMess 基准中需要关闭的服务端资源。 */
+    /** @brief 保存各自执行域内可安全关闭的服务端与客户端资源。 */
     struct BenchResources
     {
-        std::atomic<std::shared_ptr<Net::ip::tcp::socket>> ServerSocket;
-        std::atomic<Prism::SharedIoTransport> ServerTransport;
-        std::atomic<Prism::SharedIoTransport> ServerConnection;
+        std::atomic_bool StopRequested{false};
+        std::shared_ptr<Net::ip::tcp::socket> ServerSocket;
+        Prism::SharedIoTransport ServerTransport;
+        Prism::SharedIoTransport ServerConnection;
+        Prism::SharedIoTransport ClientTransport;
+        Prism::SharedIoTransport ClientConnection;
     };
 
     /** @brief 保存多线程 VMess 基准状态；借用的事件循环须覆盖相关协程及回调。 */
     struct BenchState
     {
         ExecutorType Executor;
+        ExecutorType ServerStrand;
+        ExecutorType ClientStrand;
         std::shared_ptr<Net::ip::tcp::acceptor> Acceptor;
         Net::io_context* IoContext{nullptr};
         std::size_t Total;
@@ -66,11 +70,11 @@ namespace
         std::array<std::uint8_t, 16> Uuid;
         std::shared_ptr<std::atomic_bool> Completed;
         std::shared_ptr<ServerDoneChannel> ServerDone;
-        std::shared_ptr<ServerExitedChannel> ServerExited;
-        std::shared_ptr<ClientExitedChannel> ClientExited;
+        std::shared_ptr<ExitedChannel> ServerExited;
+        std::shared_ptr<ExitedChannel> AllExited;
         std::shared_ptr<BenchResources> Resources;
         std::shared_ptr<std::atomic_bool> ServerReported;
-        std::shared_ptr<std::atomic_bool> ClientFinished;
+        std::shared_ptr<std::atomic_int> ActiveWorkers;
         std::shared_ptr<std::atomic_bool> TimedOut;
     };
 
@@ -80,25 +84,25 @@ namespace
         return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
     }
 
-    auto CloseBenchResources(const BenchState& State)
+    auto CloseServerResourcesInDomain(const BenchState& State)
         -> void
     {
         if (!State.Resources)
         {
             return;
         }
-        const auto ServerConnection = State.Resources->ServerConnection.load(std::memory_order_acquire);
-        const auto ServerTransport = State.Resources->ServerTransport.load(std::memory_order_acquire);
-        const auto ServerSocket = State.Resources->ServerSocket.load(std::memory_order_acquire);
+        auto ServerConnection = std::move(State.Resources->ServerConnection);
+        auto ServerTransport = std::move(State.Resources->ServerTransport);
+        auto ServerSocket = std::move(State.Resources->ServerSocket);
         if (ServerConnection)
         {
-            ServerConnection->Cancel();
-            ServerConnection->Close();
+            (void)ServerConnection->Cancel();
+            (void)ServerConnection->Close();
         }
         if (ServerTransport)
         {
-            ServerTransport->Cancel();
-            ServerTransport->Close();
+            (void)ServerTransport->Cancel();
+            (void)ServerTransport->Close();
         }
         if (ServerSocket)
         {
@@ -114,7 +118,51 @@ namespace
         }
     }
 
-    auto SignalServer(BenchState State, const bool Completed)
+    auto CloseClientResourcesInDomain(const BenchState& State)
+        -> void
+    {
+        if (!State.Resources)
+        {
+            return;
+        }
+        auto ClientConnection = std::move(State.Resources->ClientConnection);
+        auto ClientTransport = std::move(State.Resources->ClientTransport);
+        if (ClientConnection)
+        {
+            (void)ClientConnection->Cancel();
+            (void)ClientConnection->Close();
+        }
+        if (ClientTransport)
+        {
+            (void)ClientTransport->Cancel();
+            (void)ClientTransport->Close();
+        }
+    }
+
+    auto RequestCloseServer(const BenchState& State)
+        -> void
+    {
+        if (!State.Resources)
+        {
+            return;
+        }
+        State.Resources->StopRequested.store(true, std::memory_order_release);
+        Net::dispatch(State.ServerStrand, [State]() -> void { CloseServerResourcesInDomain(State); });
+    }
+
+    auto RequestCloseAll(const BenchState& State)
+        -> void
+    {
+        if (!State.Resources)
+        {
+            return;
+        }
+        State.Resources->StopRequested.store(true, std::memory_order_release);
+        Net::dispatch(State.ServerStrand, [State]() -> void { CloseServerResourcesInDomain(State); });
+        Net::dispatch(State.ClientStrand, [State]() -> void { CloseClientResourcesInDomain(State); });
+    }
+
+    auto SignalServer(const BenchState& State, const bool Completed)
         -> void
     {
         if (State.ServerReported->exchange(true, std::memory_order_acq_rel))
@@ -124,16 +172,26 @@ namespace
         (void)State.ServerDone->try_send(boost::system::error_code{}, Completed);
     }
 
+    auto NotifyWorkerExited(const BenchState& State)
+        -> void
+    {
+        if (State.ActiveWorkers->fetch_sub(1, std::memory_order_acq_rel) == 1)
+        {
+            (void)State.AllExited->try_send(boost::system::error_code{});
+        }
+    }
+
     auto CompleteVmessServer(BenchState State, std::exception_ptr Exception)
         -> void
     {
         if (Exception)
         {
             State.Completed->store(false, std::memory_order_release);
-            CloseBenchResources(State);
+            RequestCloseAll(State);
             SignalServer(State, false);
         }
         (void)State.ServerExited->try_send(boost::system::error_code{});
+        NotifyWorkerExited(State);
     }
 
     auto CompleteVmessClient(BenchState State, std::exception_ptr Exception)
@@ -142,12 +200,10 @@ namespace
         if (Exception)
         {
             State.Completed->store(false, std::memory_order_release);
-            CloseBenchResources(State);
+            RequestCloseAll(State);
             SignalServer(State, false);
-            (void)State.ServerExited->try_send(boost::system::error_code{});
         }
-        State.ClientFinished->store(true, std::memory_order_release);
-        (void)State.ClientExited->try_send(boost::system::error_code{});
+        NotifyWorkerExited(State);
     }
 
     auto CompleteVmessWatchdog(BenchState State, std::exception_ptr Exception)
@@ -159,25 +215,27 @@ namespace
         }
         State.TimedOut->store(true, std::memory_order_release);
         State.Completed->store(false, std::memory_order_release);
-        CloseBenchResources(State);
+        RequestCloseAll(State);
         SignalServer(State, false);
         (void)State.ServerExited->try_send(boost::system::error_code{});
-        (void)State.ClientExited->try_send(boost::system::error_code{});
+        (void)State.AllExited->try_send(boost::system::error_code{});
         if (State.IoContext)
+        {
             State.IoContext->stop();
+        }
     }
 
     [[nodiscard]] auto WaitForServer(BenchState State)
         -> Net::awaitable<bool>
     {
         using Net::experimental::awaitable_operators::operator||;
-        Net::steady_timer Watchdog(State.Executor);
+        Net::steady_timer Watchdog(State.ClientStrand);
         Watchdog.expires_after(std::chrono::seconds(5));
         auto DoneRace = co_await (
             State.ServerDone->async_receive(Net::use_awaitable) || Watchdog.async_wait(Net::use_awaitable));
         if (DoneRace.index() != 0U)
         {
-            CloseBenchResources(State);
+            RequestCloseServer(State);
             co_return false;
         }
 
@@ -187,7 +245,7 @@ namespace
             State.ServerExited->async_receive(Net::use_awaitable) || Watchdog.async_wait(Net::use_awaitable));
         if (ExitRace.index() != 0U)
         {
-            CloseBenchResources(State);
+            RequestCloseServer(State);
             co_return false;
         }
         co_return Completed;
@@ -196,20 +254,27 @@ namespace
     auto RunServer(BenchState State)
         -> Net::awaitable<void>
     {
-        auto Socket = std::make_shared<Net::ip::tcp::socket>(State.Executor);
-        State.Resources->ServerSocket.store(Socket, std::memory_order_release);
+        if (State.Resources->StopRequested.load(std::memory_order_acquire))
+        {
+            SignalServer(State, false);
+            CloseServerResourcesInDomain(State);
+            co_return;
+        }
+        auto Socket = std::make_shared<Net::ip::tcp::socket>(State.ServerStrand);
+        State.Resources->ServerSocket = Socket;
         boost::system::error_code AcceptError;
         auto AcceptToken = Net::redirect_error(Net::use_awaitable, AcceptError);
         co_await State.Acceptor->async_accept(*Socket, AcceptToken);
-        if (AcceptError)
+        if (AcceptError || State.Resources->StopRequested.load(std::memory_order_acquire))
         {
             SignalServer(State, false);
+            CloseServerResourcesInDomain(State);
             co_return;
         }
 
         auto Stream = std::make_shared<Reliable>(std::move(*Socket));
-        Prism::SharedIoTransport SharedStream = Stream;
-        State.Resources->ServerTransport.store(std::move(SharedStream), std::memory_order_release);
+        State.Resources->ServerSocket.reset();
+        State.Resources->ServerTransport = Stream;
         VmessServerConfig ServerConfig;
         ServerConfig.uuid = State.Uuid;
         auto AcceptResult = co_await Prism::Vmess::AcceptSession(std::move(Stream), ServerConfig);
@@ -218,15 +283,19 @@ namespace
         {
             Accepted = std::get_if<Prism::Vmess::AcceptedConnection>(&*AcceptResult);
         }
-        if (!AcceptResult || !Accepted || !Accepted->Connection)
+        if (!AcceptResult || !Accepted || !Accepted->Connection ||
+            State.Resources->StopRequested.load(std::memory_order_acquire))
         {
+            if (Accepted && Accepted->Connection)
+            {
+                (void)Accepted->Connection->Close();
+            }
             SignalServer(State, false);
-            CloseBenchResources(State);
+            CloseServerResourcesInDomain(State);
             co_return;
         }
-        const auto& Connection = Accepted->Connection;
-        Prism::SharedIoTransport SharedConnection = Connection;
-        State.Resources->ServerConnection.store(std::move(SharedConnection), std::memory_order_release);
+        const auto Connection = Accepted->Connection;
+        State.Resources->ServerConnection = Connection;
 
         std::vector<std::uint8_t> Buffer(State.Block);
         std::size_t Done = 0;
@@ -249,9 +318,7 @@ namespace
             }
         }
 
-        Connection->Close();
-        State.Resources->ServerConnection.store(Prism::SharedIoTransport{}, std::memory_order_release);
-        CloseBenchResources(State);
+        CloseServerResourcesInDomain(State);
         const bool Completed = !Failed && Done == State.Total;
         State.Completed->store(Completed, std::memory_order_release);
         SignalServer(State, Completed);
@@ -260,15 +327,14 @@ namespace
     auto RunClient(BenchState State, const std::uint16_t Port)
         -> Net::awaitable<void>
     {
-        Net::co_spawn(State.Executor, RunServer(State),
-            [State](std::exception_ptr Exception) { CompleteVmessServer(State, std::move(Exception)); });
-
-        auto Stream = std::make_shared<Reliable>(State.Executor);
+        auto Stream = std::make_shared<Reliable>(State.ClientStrand);
+        State.Resources->ClientTransport = Stream;
         const auto Endpoint = Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), Port);
         const auto ConnectError = co_await Stream->Connect(Endpoint);
-        if (!ConnectError)
+        if (!ConnectError || State.Resources->StopRequested.load(std::memory_order_acquire))
         {
-            CloseBenchResources(State);
+            CloseClientResourcesInDomain(State);
+            RequestCloseServer(State);
             (void)co_await WaitForServer(State);
             co_return;
         }
@@ -278,14 +344,21 @@ namespace
         const auto Target = VmessAddress{VmessAddressType::Domain, "t.internal", 443};
         auto ConnectResult = co_await Prism::Vmess::Connect(
             Prism::Vmess::ConnectParameters{std::move(Stream), ClientConfig, Target});
-        if (!ConnectResult || !*ConnectResult)
+        if (!ConnectResult || !*ConnectResult ||
+            State.Resources->StopRequested.load(std::memory_order_acquire))
         {
-            CloseBenchResources(State);
+            if (ConnectResult && *ConnectResult)
+            {
+                (void)(*ConnectResult)->Close();
+            }
+            CloseClientResourcesInDomain(State);
+            RequestCloseServer(State);
             const auto ServerCompleted = co_await WaitForServer(State);
             State.Completed->store(ServerCompleted, std::memory_order_release);
             co_return;
         }
         auto Connection = std::move(*ConnectResult);
+        State.Resources->ClientConnection = Connection;
 
         const std::vector<std::uint8_t> Chunk(State.Block, 0x5A);
         std::size_t Done = 0;
@@ -319,8 +392,13 @@ namespace
             }
         }
 
-        Connection->Close();
+        if (Failed)
+        {
+            CloseClientResourcesInDomain(State);
+            RequestCloseServer(State);
+        }
         const auto ServerCompleted = co_await WaitForServer(State);
+        CloseClientResourcesInDomain(State);
         State.Completed->store(!Failed && Done == State.Total && ServerCompleted, std::memory_order_release);
     }
 
@@ -331,20 +409,20 @@ namespace
         Net::steady_timer Timer(State.Executor);
         Timer.expires_after(std::chrono::seconds(30));
         auto Race = co_await (
-            State.ClientExited->async_receive(Net::use_awaitable) || Timer.async_wait(Net::use_awaitable));
-        if (Race.index() == 0U || State.ClientFinished->load(std::memory_order_acquire))
+            State.AllExited->async_receive(Net::use_awaitable) || Timer.async_wait(Net::use_awaitable));
+        if (Race.index() == 0U || State.ActiveWorkers->load(std::memory_order_acquire) <= 0)
         {
             co_return;
         }
         State.TimedOut->store(true, std::memory_order_release);
         State.Completed->store(false, std::memory_order_release);
-        CloseBenchResources(State);
+        RequestCloseAll(State);
         SignalServer(State, false);
         (void)State.ServerExited->try_send(boost::system::error_code{});
         Timer.expires_after(std::chrono::seconds(1));
-        boost::system::error_code Error;
-        co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
-        if (!State.ClientFinished->load(std::memory_order_acquire) && State.IoContext)
+        (void)co_await (
+            State.AllExited->async_receive(Net::use_awaitable) || Timer.async_wait(Net::use_awaitable));
+        if (State.ActiveWorkers->load(std::memory_order_acquire) > 0 && State.IoContext)
         {
             State.IoContext->stop();
         }
@@ -355,27 +433,30 @@ namespace
     {
         Net::io_context IoContext;
         const auto Executor = IoContext.get_executor();
-        auto Acceptor = std::make_shared<Net::ip::tcp::acceptor>(IoContext,
+        const ExecutorType ServerStrand = Net::make_strand(IoContext);
+        const ExecutorType ClientStrand = Net::make_strand(IoContext);
+        auto Acceptor = std::make_shared<Net::ip::tcp::acceptor>(ServerStrand,
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         const auto Port = Acceptor->local_endpoint().port();
         const auto Uuid = std::array<std::uint8_t, 16>{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
             0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00};
         const auto Completed = std::make_shared<std::atomic_bool>(false);
         const auto ServerDone = std::make_shared<ServerDoneChannel>(Executor, 1);
-        const auto ServerExited = std::make_shared<ServerExitedChannel>(Executor, 1);
-        const auto ClientExited = std::make_shared<ClientExitedChannel>(Executor, 1);
-        BenchState State{Executor, Acceptor, &IoContext, Total, Block, Uuid, Completed, ServerDone,
-            ServerExited, ClientExited};
+        const auto ServerExited = std::make_shared<ExitedChannel>(Executor, 1);
+        const auto AllExited = std::make_shared<ExitedChannel>(Executor, 1);
+        BenchState State{Executor, ServerStrand, ClientStrand, Acceptor, &IoContext, Total, Block, Uuid,
+            Completed, ServerDone, ServerExited, AllExited};
         State.Resources = std::make_shared<BenchResources>();
         State.ServerReported = std::make_shared<std::atomic_bool>(false);
-        State.ClientFinished = std::make_shared<std::atomic_bool>(false);
+        State.ActiveWorkers = std::make_shared<std::atomic_int>(2);
         State.TimedOut = std::make_shared<std::atomic_bool>(false);
         const auto Start = NowNs();
         Net::co_spawn(Executor, RunVmessWatchdog(State),
             [State](std::exception_ptr Exception) { CompleteVmessWatchdog(State, std::move(Exception)); });
-        auto ClientCompletion = [State](std::exception_ptr Exception)
-        { CompleteVmessClient(State, std::move(Exception)); };
-        Net::co_spawn(Executor, RunClient(State, Port), std::move(ClientCompletion));
+        Net::co_spawn(ServerStrand, RunServer(State),
+            [State](std::exception_ptr Exception) { CompleteVmessServer(State, std::move(Exception)); });
+        Net::co_spawn(ClientStrand, RunClient(State, Port),
+            [State](std::exception_ptr Exception) { CompleteVmessClient(State, std::move(Exception)); });
 
         std::vector<std::thread> WorkerThreads;
         WorkerThreads.reserve(static_cast<std::size_t>(std::max(ThreadCount, 1)));
@@ -390,7 +471,7 @@ namespace
             {
                 State.TimedOut->store(true, std::memory_order_release);
                 State.Completed->store(false, std::memory_order_release);
-                CloseBenchResources(State);
+                RequestCloseAll(State);
                 IoContext.stop();
                 Launching = false;
             }
@@ -399,15 +480,12 @@ namespace
         {
             WorkerThread.join();
         }
-        if (!State.ClientFinished->load(std::memory_order_acquire))
+        if (State.ActiveWorkers->load(std::memory_order_acquire) > 0)
         {
-            CloseBenchResources(State);
+            CloseServerResourcesInDomain(State);
+            CloseClientResourcesInDomain(State);
         }
-        if (State.TimedOut->load(std::memory_order_acquire))
-        {
-            return 0;
-        }
-        if (!Completed->load(std::memory_order_acquire))
+        if (State.TimedOut->load(std::memory_order_acquire) || !Completed->load(std::memory_order_acquire))
         {
             return 0;
         }

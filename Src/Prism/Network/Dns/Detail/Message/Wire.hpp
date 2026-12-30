@@ -1,4 +1,7 @@
-/** @file Wire.hpp @brief DNS 传输 wire frame 的私有界限与构造声明。 */
+/**
+ * @file Wire.hpp
+ * @brief DNS 传输 wire frame 的私有界限与构造声明。
+ */
 #pragma once
 
 #include <Prism/Network/Dns/Upstream/Transport.hpp>

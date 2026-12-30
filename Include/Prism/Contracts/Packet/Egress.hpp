@@ -1,4 +1,7 @@
-/** @file Egress.hpp @brief 解析/交换和回包的独立包服务端口。 */
+/**
+ * @file Egress.hpp
+ * @brief 解析/交换和回包的独立包服务端口。
+ */
 #pragma once
 #include <Prism/Contracts/Packet/Raw.hpp>
 #include <Prism/Contracts/Packet/Service.hpp>

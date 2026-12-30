@@ -1,7 +1,7 @@
 /**
  * @file FastAllocator.cpp
- * @brief Windows 生产可执行程序专用的每线程无锁 8 KiB VirtualAlloc Slab 分配器。
- * @details 为小对象提供无锁Slab分配，大对象回退系统堆。
+ * @brief Windows 生产可执行程序专用的每线程无锁 32 KiB VirtualAlloc Slab 分配器。
+ * @details 为小对象提供无锁 Slab 分配，大对象回退系统堆。
  */
 #if defined(_WIN32) && !defined(__SANITIZE_ADDRESS__)
 
@@ -94,7 +94,7 @@ namespace
 
     struct ThreadHeap;
 
-    /** @brief 位于每个 8 KiB 对齐 Slab 首页的 64 字节元数据头。 */
+    /** @brief 位于每个 32 KiB 对齐 Slab 首页的 64 字节元数据头。 */
     struct alignas(64) SlabHeader final
     {
         ThreadHeap* Owner{nullptr};
@@ -119,6 +119,7 @@ namespace
         std::atomic<bool> InUse{false};
         std::array<SlabHeader*, NumClasses> Head{};
         std::array<SlabHeader*, NumClasses> FullHead{};
+        std::array<SlabHeader*, NumClasses> FullScanCursor{};
         std::array<std::uint16_t, NumClasses> IdleCount{};
     };
 
@@ -309,6 +310,10 @@ namespace
     {
         if (Slab->InFullList != 0U)
         {
+            if (Heap->FullScanCursor[Class] == Slab)
+            {
+                Heap->FullScanCursor[Class] = Slab->Next;
+            }
             UnlinkSlabFromList(Heap->FullHead[Class], Slab);
             Slab->InFullList = 0U;
         }
@@ -437,6 +442,44 @@ namespace
         return Slab;
     }
 
+    /** @brief 按游标轮转扫描满链，回收已有远端归还块的满页。 */
+    [[nodiscard]] auto ReclaimFromFullList(ThreadHeap* Heap, const std::size_t Class) noexcept
+        -> SlabHeader*
+    {
+        constexpr std::size_t MaxFullScan = 16U;
+        auto* FullCur = Heap->FullScanCursor[Class];
+        if (!FullCur)
+        {
+            FullCur = Heap->FullHead[Class];
+        }
+        auto* const Start = FullCur;
+        for (std::size_t Scanned = 0U; FullCur && Scanned < MaxFullScan; ++Scanned)
+        {
+            auto* Next = FullCur->Next;
+            if (!Next)
+            {
+                Next = Heap->FullHead[Class];
+            }
+            if (FullCur->RemoteFree.load(std::memory_order_relaxed) != nullptr)
+            {
+                DrainRemote(FullCur);
+                if (FullCur->LocalFree)
+                {
+                    UnlinkSlab(Heap, Class, FullCur);
+                    LinkSlabFront(Heap, Class, FullCur);
+                    return FullCur;
+                }
+            }
+            Heap->FullScanCursor[Class] = Next;
+            if (Next == Start)
+            {
+                break;
+            }
+            FullCur = Next;
+        }
+        return nullptr;
+    }
+
     /** @brief 从线程本地 Slab 分配小块；不可用或虚拟空间耗尽时返回 nullptr（不回退 malloc，避免对齐释放错配）。 */
     [[nodiscard]] auto SlabAllocRaw(const std::size_t Size) noexcept -> void*
     {
@@ -501,29 +544,9 @@ namespace
             LinkSlabFull(Heap, Class, Cur);
             Cur = Next;
         }
-        if (!Chosen)
+        if (!Chosen && Heap->FullHead[Class] != nullptr)
         {
-            // 仅扫描有限步满链回收跨线程归还，避免 O(S) 遍历全表
-            constexpr std::size_t MaxFullScan = 16U;
-            std::size_t Scanned = 0U;
-            auto* FullCur = Heap->FullHead[Class];
-            while (FullCur && Scanned < MaxFullScan)
-            {
-                auto* Next = FullCur->Next;
-                ++Scanned;
-                if (FullCur->RemoteFree.load(std::memory_order_relaxed) != nullptr)
-                {
-                    DrainRemote(FullCur);
-                    if (FullCur->LocalFree)
-                    {
-                        UnlinkSlab(Heap, Class, FullCur);
-                        LinkSlabFront(Heap, Class, FullCur);
-                        Chosen = FullCur;
-                        break;
-                    }
-                }
-                FullCur = Next;
-            }
+            Chosen = ReclaimFromFullList(Heap, Class);
         }
         if (!Chosen)
         {
@@ -573,6 +596,11 @@ namespace
                 {
                     if (ThisHeap->IdleCount[Class] >= MaxIdleSlabsPerClass)
                     {
+                        if (Slab->InIdleCount != 0U)
+                        {
+                            Slab->InIdleCount = 0U;
+                            --ThisHeap->IdleCount[Class];
+                        }
                         UnlinkSlab(ThisHeap, Class, Slab);
                         GlobalArena.DecommitSlab(Slab);
                     }
@@ -600,7 +628,12 @@ namespace
             if (void* Ptr = SlabAllocRaw(Size)) [[likely]]
                 return Ptr;
         }
-        return std::malloc(Size == 0U ? 1U : Size);
+        std::size_t SafeSize = Size;
+        if (SafeSize == 0U)
+        {
+            SafeSize = 1U;
+        }
+        return std::malloc(SafeSize);
     }
 
     auto FreeImpl(void* Ptr) noexcept -> void
@@ -676,7 +709,11 @@ auto operator new(const std::size_t Size, const std::align_val_t Align) -> void*
         if (void* Ptr = SlabAllocRaw(Size)) [[likely]]
             return Ptr;
     }
-    const auto SafeSize = Size == 0U ? Alignment : Size;
+    std::size_t SafeSize = Size;
+    if (SafeSize == 0U)
+    {
+        SafeSize = Alignment;
+    }
     if (void* Ptr = ::_aligned_malloc(SafeSize, Alignment))
         return Ptr;
     throw std::bad_alloc{};
@@ -696,7 +733,11 @@ auto operator new(const std::size_t Size, const std::align_val_t Align, const st
         if (void* Ptr = SlabAllocRaw(Size)) [[likely]]
             return Ptr;
     }
-    const auto SafeSize = Size == 0U ? Alignment : Size;
+    std::size_t SafeSize = Size;
+    if (SafeSize == 0U)
+    {
+        SafeSize = Alignment;
+    }
     return ::_aligned_malloc(SafeSize, Alignment);
 }
 

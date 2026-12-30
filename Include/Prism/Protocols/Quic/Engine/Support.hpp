@@ -1,4 +1,7 @@
-/** @file Support.hpp @brief 原生 QUIC 使用的错误转换与时钟。 */
+/**
+ * @file Support.hpp
+ * @brief 原生 QUIC 使用的错误转换与时钟。
+ */
 #pragma once
 
 #include <Prism/Infra/Error.hpp>

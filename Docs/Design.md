@@ -12,7 +12,7 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 
 ## 启动路径
 
-进程入口是 `Src/Prism/Application/PrismMain.cpp`。入口从命令行第一个参数取得配置路径；没有参数时，读取可执行文件同目录的 `Prism.json`。入口还设置环境变量密钥解析器。
+进程入口是 `Src/Prism/Application/PrismMain.cpp`。入口从命令行第一个位置参数取得配置路径；没有参数时，读取可执行文件同目录的 `Prism.json`；传入 `--hash-admin-password` 时进入管理员口令 `scrypt` 哈希生成辅助入口。入口还设置环境变量密钥解析器。
 
 公开的 `App::Start()` 声明位于 `Include/Prism/Application/App.hpp`，实现位于 `Src/Prism/Application/Startup/Start.cpp`。启动流程构造并校验配置代次，准备进程服务、协议 provider 与承载绑定，启动网络入口和 Operations 服务，最后发布 readiness。`StartTxn` 位于 `Src/Prism/Application/Startup/StartTransaction.hpp`，是 Application 的私有启动回滚实现；启动中途失败时由该事务回滚已创建的资源。
 
@@ -34,11 +34,11 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 | `Account/` | 账户认证租约、生效限制、带宽及流量信用。 |
 | `Contracts/` | 跨模块共享的 typed I/O、流/数据报、准入与服务表面契约。 |
 | `Network/` | `Boundary/`（UDP/QUIC 入口、CID 分发）、`Packet/`（数据报分类与出站关联）、`Dns/`（DNS 解析与缓存）、`Dialer.cpp`（出站拨号）与 `Transport/`（typed I/O、转发与 TLS 激活）。 |
-| `Protocols/` | 按 `Common/`、`Http/{V1,V2,V3}/`、`Transport/`、`Proxy/` 四家族组织的协议 wire、认证、状态机与会话行为。 |
+| `Protocols/` | 按 `Common/`、`Http/{V1,V2,V3}/`、`Proxy/`、`Multiplex/`、`Quic/`、`Tls/` 及载体协议（`Reality/`、`Restls/`、`ShadowTls/`、`WebSocket/`、`Xhttp/`、`Gun/`）组织的协议 wire、认证、状态机与会话行为。 |
 | `Runtime/` | worker、listener、session 调度与协议识别分发。 |
 | `Application/` | `Configuration/`（配置校验）、`Composition/`（冷路径装配与协议目录）、`Startup/` 与 `Shutdown/`（启停与重载）及 `Admin/`（管理 API）。 |
 
-Composition 的 [`ProtocolCatalog`](../Include/Prism/Application/Composition/ProtocolCatalog.hpp) 是内建协议和承载的静态身份及能力目录；启动注册表从该目录派生。目录负责描述和查找，实际准备、绑定与协议行为仍由各自的 provider 和协议模块完成。
+Composition 的 [`ProtocolCatalog`](../Include/Prism/Application/Composition/ProtocolCatalog.hpp) 是内建协议和承载的静态身份及能力目录，单独封装在轻量 target `PrismBuiltinCatalog` 中供 `PrismConfiguration` 与启动注册表复用，避免配置校验传递依赖 `Runtime/` 与各具体协议实现；实际准备、绑定与协议行为仍由 `PrismComposition` 装配各协议模块完成。同理，`Infra/` 将密码学原语（`PrismCrypto`）与 SQLite 存储执行器（`PrismStorageExec`）从基础 target `PrismFoundation` 拆出，使各消费方按需链接最小闭包。
 
 运行统计由数据面按数值身份提交，控制线程聚合并维护当前代次有界的资源历史。管理 API 仅查询已归集的窗口。额度执行由传输前的账户授权与实际写入后的结算负责，独立于观察队列。持久化请求交给存储执行域。[管理 API 与统计口径](Tutorial/Operations.md)
 
@@ -47,6 +47,8 @@ Composition 的 [`ProtocolCatalog`](../Include/Prism/Application/Composition/Pro
 监听入口接收连接或数据报后，Runtime/Boundary 将工作交给已编译的识别与协议绑定。协议模块处理自己的 wire 与认证；成功识别后交付唯一 typed data-plane，Runtime 和 Net 负责通用调度及出站传输。
 
 每个资源需要有清楚的 owner、executor、取消路径、半关闭语义、最终关闭者和 drain 行为。协议代码不负责 Application 启停或跨协议 registry；Runtime 与 Boundary 不实现具体协议装配。
+
+控制线程安排维护，持有资源的执行器负责实际回收。工作线程处理自身的根会话、任务和拨号资源。多协议共用 QUIC 入口时，[应用维护回调](../Src/Prism/Application/Shutdown/Shutdown.hpp)通过弱引用向 UDP 监听执行器投递清理请求。[入口注册表](../Src/Prism/Network/Boundary/Quic/Admission.cpp)释放过期的重组数据和相应准入租约。已交付的连接由协议模块继续管理。
 
 可以用这条简化路径理解一次代理请求：
 

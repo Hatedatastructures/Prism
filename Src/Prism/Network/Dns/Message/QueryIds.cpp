@@ -1,4 +1,7 @@
-/** @file QueryIds.cpp @brief DNS 在途 ID 预约与无分配归还实现。 */
+/**
+ * @file QueryIds.cpp
+ * @brief DNS 在途 ID 预约与无分配归还实现。
+ */
 #include <Prism/Infra/Crypto/Random.hpp>
 #include <Prism/Infra/Deviant.hpp>
 #include <Prism/Network/Dns/Detail/Resolve/QueryIds.hpp>

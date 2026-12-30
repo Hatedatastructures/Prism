@@ -1,4 +1,7 @@
-/** @file MuxRootTicket.cpp @brief mux 根创建资源交接实现。 */
+/**
+ * @file MuxRootTicket.cpp
+ * @brief mux 根创建资源交接实现。
+ */
 #include <Prism/Contracts/Transport/MuxRootTicket.hpp>
 
 #include <expected>

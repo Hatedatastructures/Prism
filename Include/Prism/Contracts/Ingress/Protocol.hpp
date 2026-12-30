@@ -1,4 +1,7 @@
-/** @file Protocol.hpp @brief 稳定协议身份及诊断名称。 */
+/**
+ * @file Protocol.hpp
+ * @brief 稳定协议身份及诊断名称。
+ */
 #pragma once
 #include <cstdint>
 #include <string_view>

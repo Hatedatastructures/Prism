@@ -1,4 +1,7 @@
-/** @file AssociationGate.cpp @brief SOCKS5 UDP_ASSOCIATE BND 应答实现。 */
+/**
+ * @file AssociationGate.cpp
+ * @brief SOCKS5 UDP_ASSOCIATE BND 应答实现。
+ */
 #include <Prism/Protocols/Proxy/Socks5/Packet/AssociationGate.hpp>
 
 #include <boost/system/error_code.hpp>

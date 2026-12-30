@@ -1,4 +1,7 @@
-/** @file JsonWriter.cpp @brief 有界 JSON 文本写入实现。 */
+/**
+ * @file JsonWriter.cpp
+ * @brief 有界 JSON 文本写入实现。
+ */
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>
 #include <Prism/Infra/Text/Hex.hpp>
 

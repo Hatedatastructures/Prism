@@ -91,10 +91,16 @@ namespace Prism::Account::Detail
         {
             const auto Word = (Start + Offset) % WordCount_;
             const std::size_t WordBase = Word * 64U;
-            const std::size_t ValidBits =
-                (WordBase + 64U <= Capacity_) ? 64U : (Capacity_ - WordBase);
-            const std::uint64_t ValidMask =
-                (ValidBits >= 64U) ? UINT64_MAX : ((std::uint64_t{1U} << ValidBits) - 1U);
+            std::size_t ValidBits = Capacity_ - WordBase;
+            if (WordBase + 64U <= Capacity_)
+            {
+                ValidBits = 64U;
+            }
+            std::uint64_t ValidMask = UINT64_MAX;
+            if (ValidBits < 64U)
+            {
+                ValidMask = (std::uint64_t{1U} << ValidBits) - 1U;
+            }
             auto Used = Words_[Word].load(std::memory_order_relaxed);
             while ((Used & ValidMask) != ValidMask)
             {

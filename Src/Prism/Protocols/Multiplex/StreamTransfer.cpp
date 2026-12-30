@@ -1,4 +1,7 @@
-/** @file StreamTransfer.cpp @brief Mux 虚拟流传输适配器实现。 */
+/**
+ * @file StreamTransfer.cpp
+ * @brief Mux 虚拟流传输适配器实现。
+ */
 #include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>

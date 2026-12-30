@@ -29,10 +29,17 @@ namespace Prism::Crypto
         {
         }
 
-        /** @brief 禁止复制擦除责任。 @param 1 被禁止复制的作用域。 */
+        /**
+         * @brief 禁止复制擦除责任。
+         * @param 1 被禁止复制的作用域。
+         */
         SecretWipe(const SecretWipe&) = delete;
 
-        /** @brief 禁止复制赋值。 @param 1 被禁止复制的作用域。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 被禁止复制的作用域。
+         * @return 此操作已禁用。
+         */
         auto operator=(const SecretWipe&) -> SecretWipe& = delete;
 
         /** @brief 使用 OPENSSL_cleanse 擦除借用的字节。 */

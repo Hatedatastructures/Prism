@@ -33,7 +33,7 @@ namespace Prism::Xhttp::Detail
             if (const auto Owner = WeakState.lock())
                 HandleSplitServerClose(Owner, Closure);
         };
-        State->Session->SendSettings();
+        State->Session->SendSettings(h2::WideDataSettings);
     }
 
     auto CompleteSplitServerDriver(const std::shared_ptr<SplitSrv>& State, std::exception_ptr Exception)

@@ -1,4 +1,7 @@
-/** @file PublishReceipt.hpp @brief 操作终态已提交后的独立通知回执。 */
+/**
+ * @file PublishReceipt.hpp
+ * @brief 操作终态已提交后的独立通知回执。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

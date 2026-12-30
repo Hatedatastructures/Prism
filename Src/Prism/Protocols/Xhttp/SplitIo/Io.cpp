@@ -24,7 +24,7 @@ namespace Prism::Xhttp::Detail
 {
     SplitIo::SplitIo(Net::any_io_executor Executor, WriteCb WriteFunction, CloseCb CloseFunction)
         : IoTransport(Executor), Ex_(std::move(Executor)), WriteFn_(std::move(WriteFunction)),
-          CloseFn_(std::move(CloseFunction)), Notify_(Ex_, 64)
+          CloseFn_(std::move(CloseFunction)), Notify_(Ex_, 64), WriterDone_(Ex_, 1)
     {
     }
 
@@ -144,6 +144,27 @@ namespace Prism::Xhttp::Detail
         -> bool
     {
         return DrainTerminal_;
+    }
+
+    auto SplitIo::DrainWriter()
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        while (WriterRunning_)
+        {
+            boost::system::error_code Error;
+            co_await WriterDone_.async_receive(Net::redirect_error(Net::use_awaitable, Error));
+            if (Error)
+            {
+                co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+            }
+        }
+        co_return std::expected<void, Prism::Fault::Failure>{};
+    }
+
+    auto SplitIo::WriterIsRetired() const noexcept
+        -> bool
+    {
+        return Closed_ && !WriterRunning_ && WriteQueue_.empty() && !ActiveWriteRequest_;
     }
 
     [[nodiscard]] auto SplitIo::Owner()
@@ -272,10 +293,12 @@ namespace Prism::Xhttp::Detail
             Failure = Prism::Fault::FromNative(std::make_error_code(std::errc::not_connected));
             co_return 0;
         }
+        constexpr std::size_t MaxWriteChunkBytes = 1024U * 1024U;
+        const auto Slice = Buffer.first((std::min)(Buffer.size(), MaxWriteChunkBytes));
         std::shared_ptr<WriteRequest> Request;
         try
         {
-            Request = std::make_shared<WriteRequest>(Ex_, Buffer);
+            Request = std::make_shared<WriteRequest>(Ex_, Slice);
             WriteQueue_.push_back(Request);
             StartWriter();
         }
@@ -415,5 +438,25 @@ namespace Prism::Xhttp::Detail
             NotifyClose();
         }
         WriterRunning_ = false;
+        if (!Closed_ && !WriteQueue_.empty())
+        {
+            try
+            {
+                StartWriter();
+                if (WriterRunning_)
+                {
+                    return;
+                }
+            }
+            catch (...)
+            {
+                const auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+                NotifyError(Prism::Fault::ToNative(Failure));
+                Closed_ = true;
+                FailQueued(Failure);
+                (void)NotifyClose();
+            }
+        }
+        (void)WriterDone_.try_send(boost::system::error_code{});
     }
 } // namespace Prism::Xhttp::Detail

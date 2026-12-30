@@ -282,6 +282,43 @@ namespace Prism::Quic::Detail
         return Accepted;
     }
 
+    auto QuicSession::ReceivePacketBatch(
+        const std::span<const Prism::Contract::QuicIngressPacketView> Packets)
+        -> std::size_t
+    {
+        if (Packets.empty())
+            return 0U;
+        ReceiveProducers_.fetch_add(1U, std::memory_order_acq_rel);
+        std::size_t Accepted = 0U;
+        try
+        {
+            if (!ExternalReceive_ || ClosedAtomic_.load(std::memory_order_acquire) || !Socket_ ||
+                !LocalEndpoint_)
+            {
+                LeaveReceiveProducer();
+                return 0U;
+            }
+            Accepted = ReceiveIngress_.PushBatch(Packets);
+            if (Accepted != 0U && !ReceiveWakePending_.exchange(true, std::memory_order_seq_cst))
+            {
+                try
+                {
+                    (void)ReceiveNotify_.try_send(boost::system::error_code{});
+                }
+                catch (...)
+                {
+                    ReceiveWakePending_.store(false, std::memory_order_release);
+                }
+            }
+        }
+        catch (...)
+        {
+            Accepted = 0U;
+        }
+        LeaveReceiveProducer();
+        return Accepted;
+    }
+
     auto QuicCore::LeaveReceiveProducer() noexcept
         -> void
     {
@@ -305,15 +342,19 @@ namespace Prism::Quic::Detail
         while (!Closed_)
         {
             // 每轮先清空 queue 再等待 buffered token；空检查与等待之间的 produce 仍会留下唤醒。
-            constexpr std::size_t BurstLimit = 32U;
+            constexpr std::size_t BurstLimit = 128U;
             std::size_t BurstCount = 0U;
             bool HasDeferredFlush = false;
+            ngtcp2_tstamp BurstTime = 0;
             while (!Closed_ && ReceiveIngress_.Pop(Packet))
             {
                 EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketReceived,
                     static_cast<std::int64_t>(Packet.Payload.size()));
                 const bool DeferFlush = HandshakeSignaled_;
-                const auto Result = DecodeAndRead(Packet.Peer, Packet.Payload, DeferFlush);
+                if (BurstTime == 0)
+                    BurstTime = Now();
+                const auto Result =
+                    DecodeAndRead(Packet.Peer, Packet.Payload, DecodeReadOptions{DeferFlush, BurstTime});
                 if (Result == DecodeResult::Fatal)
                 {
                     SignalHandshake(false);
@@ -329,6 +370,7 @@ namespace Prism::Quic::Detail
                         FlushAfterReceiveBurst();
                         HasDeferredFlush = false;
                         BurstCount = 0U;
+                        BurstTime = 0;
                     }
                 }
             }
@@ -611,6 +653,7 @@ namespace Prism::Quic::Detail
             ReleaseSocketToken(Socket_, SocketToken_);
             SocketToken_.reset();
         }
+        std::vector<std::byte>{}.swap(ClientUsoStaging_);
         PumpTimer_.Cancel();
         IncomingNotify_.cancel();
         IncomingUnidirectionalNotify_.cancel();
@@ -618,6 +661,7 @@ namespace Prism::Quic::Detail
         WritePermit_.cancel();
         ReceiptPermit_.cancel();
         WriteProgressNotify_.cancel();
+        SendWake_.cancel();
         SendNotify_.cancel();
         FlowNotify_.cancel();
         OutboundSpaceNotify_.cancel();
@@ -664,6 +708,8 @@ namespace Prism::Quic::Detail
             if (State)
             {
                 State->SentBuffers.clear();
+                std::vector<std::vector<std::byte>>{}.swap(State->SpareReceived);
+                std::vector<std::shared_ptr<SentStreamData>>{}.swap(State->SpareSent);
             }
         }
         if (Ssl_)

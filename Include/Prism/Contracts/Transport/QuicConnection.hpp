@@ -49,6 +49,15 @@ namespace Prism::Contract
     using QuicPeerChangeHandler = std::function<std::expected<void, Prism::Fault::Failure>(
         const boost::asio::ip::udp::endpoint& Current, const boost::asio::ip::udp::endpoint& Candidate)>;
 
+    /** @brief 同步批量投递给 QUIC 连接外部入口的单包视图。 */
+    struct QuicIngressPacketView final
+    {
+        /** @brief 本次调用期间借用的 UDP 载荷。 */
+        std::span<const std::byte> Payload;
+        /** @brief 对端 UDP 地址。 */
+        boost::asio::ip::udp::endpoint Peer;
+    };
+
     /**
      * @brief 单条协议 QUIC 连接的真实 owner 端口。
      * @details 控制与协议处理使用各自的 executor。
@@ -78,6 +87,14 @@ namespace Prism::Contract
         [[nodiscard]] virtual auto ReceivePacket(std::span<const std::byte> Payload,
             const boost::asio::ip::udp::endpoint& Peer)
             -> bool = 0;
+
+        /**
+         * @brief 批量将同连接 UDP 包复制到有界 ingress queue。
+         * @param Packets 同步借用的包视图切片。
+         * @return 成功接纳的前缀包数。
+         */
+        [[nodiscard]] virtual auto ReceivePacketBatch(std::span<const QuicIngressPacketView> Packets)
+            -> std::size_t;
 
         /**
          * @brief 原子读取握手与关闭状态。
@@ -308,6 +325,14 @@ namespace Prism::Contract
             -> bool;
 
         /**
+         * @brief 批量向协议 owner 投递同连接 UDP 包；空租约返回零。
+         * @param Packets 调用期间借用的包视图切片。
+         * @return 成功接纳的前缀包数。
+         */
+        [[nodiscard]] auto ReceivePacketBatch(std::span<const QuicIngressPacketView> Packets) const
+            -> std::size_t;
+
+        /**
          * @brief 读取中立状态；空租约视为已关闭。
          * @return owner 的状态快照；空租约返回握手未就绪且已关闭。
          */
@@ -516,13 +541,10 @@ namespace Prism::Contract
          * @param Index 从零开始的下标。
          * @return 越界返回空指针，否则返回借用指针，有效期不超过本快照。
          */
-        [[nodiscard]] auto BindingAt(const std::size_t Index) const noexcept
-            -> const Binding*
+        [[nodiscard]] auto BindingAt(const std::size_t Index) const noexcept -> const Binding*
         {
             if (Index >= Listeners_.size())
-            {
                 return nullptr;
-            }
             return &Listeners_[Index];
         }
 
@@ -540,13 +562,10 @@ namespace Prism::Contract
          * @brief 获取首个监听绑定持有的连接工厂。
          * @return 存在监听绑定时返回其共享工厂，否则返回空指针。
          */
-        [[nodiscard]] auto Factory() const noexcept
-            -> std::shared_ptr<QuicConnectionFactory>
+        [[nodiscard]] auto Factory() const noexcept -> std::shared_ptr<QuicConnectionFactory>
         {
             if (Listeners_.empty())
-            {
                 return {};
-            }
             return Listeners_.front().Factory;
         }
 

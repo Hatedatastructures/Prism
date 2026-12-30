@@ -1,4 +1,7 @@
-/** @file Ring.hpp @brief Worker-local 固定容量会话轨迹及 writer。 */
+/**
+ * @file Ring.hpp
+ * @brief Worker-local 固定容量会话轨迹及 writer。
+ */
 #pragma once
 
 #include <Prism/Contracts/Services/Stream.hpp>

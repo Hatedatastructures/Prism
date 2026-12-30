@@ -1,4 +1,7 @@
-/** @file FrameIo.hpp @brief ReSTLS 数据帧处理与明文读写实现。 */
+/**
+ * @file FrameIo.hpp
+ * @brief ReSTLS 数据帧处理与明文读写实现。
+ */
 #pragma once
 
 #include <Prism/Protocols/Restls/Detail/Session.hpp>
@@ -63,6 +66,12 @@ namespace Prism::Restls::Detail
             co_return Prism::IoResult{};
         }
 
+        auto WriteTurn = co_await AcquireWriteTurn();
+        if (!WriteTurn)
+        {
+            co_return Prism::IoResult{0, ToFaultFailure(WriteTurn.error())};
+        }
+
         const auto Count = (std::min)(Buffer.size(), MaxDataLength);
         const std::span<const std::uint8_t> Data(reinterpret_cast<const std::uint8_t*>(Buffer.data()), Count);
         std::span<const std::uint8_t> ClientFinished;
@@ -119,22 +128,14 @@ namespace Prism::Restls::Detail
             Output);
         if (DecodeError == Error::BadAuth)
         {
-            // Restls clients may advance a direction counter for an empty/control write.
-            for (int Delta = -5; Delta <= 5; ++Delta)
+            // 仅允许向前跳过至多 5 个空/控制帧，绝不回退读计数器以免打开重放窗口。
+            for (std::uint64_t Delta = 1U; Delta <= 5U; ++Delta)
             {
-                if (Delta == 0 || (Delta < 0 && ReadCounter_ < static_cast<std::uint64_t>(-Delta)))
+                if (ReadCounter_ > (std::numeric_limits<std::uint64_t>::max)() - Delta)
                 {
-                    continue;
+                    break;
                 }
-                std::uint64_t CandidateCounter;
-                if (Delta < 0)
-                {
-                    CandidateCounter = ReadCounter_ - static_cast<std::uint64_t>(-Delta);
-                }
-                else
-                {
-                    CandidateCounter = ReadCounter_ + static_cast<std::uint64_t>(Delta);
-                }
+                const auto CandidateCounter = ReadCounter_ + Delta;
                 DecodedFrameView Candidate;
                 const auto CandidateError = DecodeFrameView(Wire,
                     DecodeOptions{.Secret = Secret_,

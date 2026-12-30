@@ -1,4 +1,7 @@
-/** @file SparseCounter.cpp @brief 稀疏计数表容量、探测与退休实现。 */
+/**
+ * @file SparseCounter.cpp
+ * @brief 稀疏计数表容量、探测与退休实现。
+ */
 #include <Prism/Infra/Deviant.hpp>
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Telemetry/Statistics/SparseCounter.hpp>

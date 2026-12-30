@@ -1,4 +1,7 @@
-/** @file QuicInput.cpp @brief QUIC provider 准备输入验证实现。 */
+/**
+ * @file QuicInput.cpp
+ * @brief QUIC provider 准备输入验证实现。
+ */
 
 #include <Prism/Account/Material.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>

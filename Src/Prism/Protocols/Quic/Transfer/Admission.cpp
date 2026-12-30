@@ -313,6 +313,13 @@ namespace Prism::Quic::Detail
             {
                 auto State = std::move(IncomingStreams_.front());
                 IncomingStreams_.pop_front();
+                State->PendingAccept = false;
+                if (State->PeerInitiated && State->Closed && !State->StreamCreditReturned && Conn_)
+                {
+                    ngtcp2_conn_extend_max_streams_bidi(Conn_, 1);
+                    State->StreamCreditReturned = true;
+                    QueueFlush();
+                }
                 const auto StreamId = State->Id;
                 try
                 {
@@ -370,6 +377,13 @@ namespace Prism::Quic::Detail
             {
                 auto State = std::move(IncomingUnidirectionalStreams_.front());
                 IncomingUnidirectionalStreams_.pop_front();
+                State->PendingAccept = false;
+                if (State->PeerInitiated && State->Closed && !State->StreamCreditReturned && Conn_)
+                {
+                    ngtcp2_conn_extend_max_streams_uni(Conn_, 1);
+                    State->StreamCreditReturned = true;
+                    QueueFlush();
+                }
                 const auto StreamId = State->Id;
                 try
                 {

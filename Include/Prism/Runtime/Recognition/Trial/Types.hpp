@@ -20,7 +20,10 @@
 namespace Prism::Recognition
 {
 
-    /** @struct MixedTrialInspection @brief 一次结构检查产生的候选计划。 */
+    /**
+     * @struct MixedTrialInspection
+     * @brief 一次结构检查产生的候选计划。
+     */
     struct MixedTrialInspection
     {
         /** @brief 尚未被结构检查拒绝的候选。 */
@@ -33,7 +36,10 @@ namespace Prism::Recognition
         bool NeedMore{false};
     };
 
-    /** @struct MixedTrialAttemptResult @brief 一轮候选试探结果。 */
+    /**
+     * @struct MixedTrialAttemptResult
+     * @brief 一轮候选试探结果。
+     */
     struct MixedTrialAttemptResult
     {
         /** @brief 本轮已接受的准备结果。 */
@@ -56,7 +62,10 @@ namespace Prism::Recognition
         std::size_t Required{0};
     };
 
-    /** @struct MixedTrialAttemptContext @brief 试探 owner 的稳定输入。 */
+    /**
+     * @struct MixedTrialAttemptContext
+     * @brief 试探 owner 的稳定输入。
+     */
     struct MixedTrialAttemptContext
     {
         /** @brief 共享持有的识别 Profile。 */
@@ -69,7 +78,10 @@ namespace Prism::Recognition
         RecognitionControl::Clock::time_point Deadline{};
     };
 
-    /** @struct MixedTrialTerminalRequest @brief 终态检查和回放清理所需的借用输入；调用检查时各指针须非空。 */
+    /**
+     * @struct MixedTrialTerminalRequest
+     * @brief 终态检查和回放清理所需的借用输入；调用检查时各指针须非空。
+     */
     struct MixedTrialTerminalRequest
     {
         /** @brief 接收终态的借用结果。 */
@@ -86,7 +98,10 @@ namespace Prism::Recognition
         bool InvokeCancel{true};
     };
 
-    /** @struct MixedTrialCommitRequest @brief 已准备候选提交所需的输入。 */
+    /**
+     * @struct MixedTrialCommitRequest
+     * @brief 已准备候选提交所需的输入。
+     */
     struct MixedTrialCommitRequest
     {
         /** @brief 按值持有的识别结果。 */
@@ -105,7 +120,10 @@ namespace Prism::Recognition
         RecognitionControl::Clock::time_point Deadline{};
     };
 
-    /** @struct MixedTrialWinner @brief 最高优先级候选的胜者及歧义决策。 */
+    /**
+     * @struct MixedTrialWinner
+     * @brief 最高优先级候选的胜者及歧义决策。
+     */
     struct MixedTrialWinner
     {
         /** @brief 胜出候选；没有候选时为 InvalidCandidate。 */

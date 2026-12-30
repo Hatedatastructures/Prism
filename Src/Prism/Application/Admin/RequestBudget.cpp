@@ -1,4 +1,7 @@
-/** @file RequestBudget.cpp @brief HTTP 请求字节预算与租约实现。 */
+/**
+ * @file RequestBudget.cpp
+ * @brief HTTP 请求字节预算与租约实现。
+ */
 #include <Prism/Application/Admin/RequestBudget.hpp>
 
 #include <algorithm>

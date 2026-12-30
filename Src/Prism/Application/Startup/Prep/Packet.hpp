@@ -185,6 +185,23 @@ namespace Prism::Application::Startup::DatagramServices
     }
 
     /**
+     * @brief 批量将连续同连接 QUIC 数据包交给注册表中的既有 owner。
+     * @param Registry 弱持有的 QUIC 连接注册表。
+     * @param Packets 调用期间有效的 Boundary 数据包视图切片。
+     * @return 成功接纳的连续前缀包数。
+     */
+    [[nodiscard]] inline auto DispatchKnownQuicBatch(
+        const std::weak_ptr<Prism::Boundary::QuicRegistry>& Registry,
+        const std::span<const Prism::Boundary::BoundaryPacketView> Packets)
+        -> std::size_t
+    {
+        const auto Owner = Registry.lock();
+        if (Owner)
+            return Owner->TryHandleKnownBatch(Packets);
+        return 0U;
+    }
+
+    /**
      * @brief 创建 datagram classifier、准入预算和未监听入口。
      * @param Runtime 调用期间有效的启动事务运行时状态。
      * @param 2 当前启动阶段结果；本函数不读取。
@@ -228,10 +245,14 @@ namespace Prism::Application::Startup::DatagramServices
         { return DispatchQuicAdmission(Registry, QuicAdmissionRequest{Packet, Ingress}); };
         const auto QuicKnown = [Registry](const Prism::Boundary::BoundaryPacketView& Packet)
         { return DispatchKnownQuic(Registry, Packet); };
+        const auto QuicKnownBatch =
+            [Registry](const std::span<const Prism::Boundary::BoundaryPacketView> Packets)
+        { return DispatchKnownQuicBatch(Registry, Packets); };
         Runtime->BoundaryDispatcher = std::make_shared<Prism::Boundary::DatagramDispatch>(
             Prism::Boundary::DatagramDispatch::Options{.Quic = Runtime->QuicPacketGateway,
                 .Datagram = [](Prism::Boundary::BoundaryPacket) {},
                 .QuicAdmission = QuicAdmission,
-                .QuicKnown = QuicKnown});
+                .QuicKnown = QuicKnown,
+                .QuicKnownBatch = QuicKnownBatch});
     }
 } // namespace Prism::Application::Startup::DatagramServices

@@ -1,4 +1,7 @@
-/** @file SqliteUsage.cpp @brief 将账户持久请求调度到 SQLite owner 执行域。 */
+/**
+ * @file SqliteUsage.cpp
+ * @brief 将账户持久请求调度到 SQLite owner 执行域。
+ */
 
 #include <Prism/Application/Storage/Store/SqliteUsage.hpp>
 #include <Prism/Application/Storage/StoreRun.hpp>

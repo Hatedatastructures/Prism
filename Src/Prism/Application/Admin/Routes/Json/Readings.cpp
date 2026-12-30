@@ -1,4 +1,7 @@
-/** @file Readings.cpp @brief 只输出资源历史、账本和目录结果的公开字段。 */
+/**
+ * @file Readings.cpp
+ * @brief 只输出资源历史、账本和目录结果的公开字段。
+ */
 #include <Prism/Application/Admin/Routes/Json/Admin.hpp>
 #include <Prism/Application/Admin/Routes/Json/Flow.hpp>
 

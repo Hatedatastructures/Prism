@@ -1,4 +1,7 @@
-/** @file InstancePrepare.cpp @brief 协议 provider typed Prepare 分派。 */
+/**
+ * @file InstancePrepare.cpp
+ * @brief 协议 provider typed Prepare 分派。
+ */
 
 #include <Prism/Application/Composition/InstancePrepare.hpp>
 

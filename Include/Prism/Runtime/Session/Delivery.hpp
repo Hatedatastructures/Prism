@@ -1,4 +1,7 @@
-/** @file Delivery.hpp @brief 单次前序命令水位确认，不等待共享 executor 静默。 */
+/**
+ * @file Delivery.hpp
+ * @brief 单次前序命令水位确认，不等待共享 executor 静默。
+ */
 #pragma once
 #include <Prism/Infra/Executor/Reaper.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief SOCKS5 唯一工厂与活动 association owner。 */
+/**
+ * @file Binding.hpp
+ * @brief SOCKS5 唯一工厂与活动 association owner。
+ */
 #pragma once
 #include <Prism/Account/Auth/Credential.hpp>
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>

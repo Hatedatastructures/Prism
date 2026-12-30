@@ -176,8 +176,12 @@ namespace Prism::Shadowsocks2022::detail
                 EncodedEnd_ = 0U;
             }
             EnsureWindowCapacity(MinBytes);
-            const auto MinFree = (std::max)(MinBytes > Available() ? (MinBytes - Available()) : std::size_t{0U},
-                std::size_t{32768U});
+            std::size_t Deficit = 0U;
+            if (MinBytes > Available())
+            {
+                Deficit = MinBytes - Available();
+            }
+            const auto MinFree = (std::max)(Deficit, std::size_t{32768U});
             if (EncodedBegin_ != 0U && Encoded_.size() - EncodedEnd_ < MinFree)
             {
                 Compact();
@@ -276,8 +280,7 @@ namespace Prism::Shadowsocks2022::detail
             (static_cast<std::size_t>(ss::MaxChunkSize) + ss::LenBlockSize + ss::AeadTagLen) *
             WindowRecordCount;
         /** @brief 短连接按需起始窗口大小，避免每连接立即分配 128 KiB。 */
-        static constexpr auto InitialWindowSize =
-            ReceiveWindowSize < 4096U ? ReceiveWindowSize : std::size_t{4096U};
+        static constexpr auto InitialWindowSize = (std::min)(ReceiveWindowSize, std::size_t{4096U});
 
         auto EnsureWindowCapacity(const std::size_t MinBytes)
             -> void
@@ -291,9 +294,14 @@ namespace Prism::Shadowsocks2022::detail
             {
                 // 两步直达大流量窗口：4 KiB -> 64 KiB -> ReceiveWindowSize (128 KiB)，消除多次重分配与拷贝。
                 constexpr std::size_t MidWindowSize = 65536U;
-                Desired = (Desired < MidWindowSize)
-                    ? (std::min)(ReceiveWindowSize, MidWindowSize)
-                    : ReceiveWindowSize;
+                if (Desired < MidWindowSize)
+                {
+                    Desired = (std::min)(ReceiveWindowSize, MidWindowSize);
+                }
+                else
+                {
+                    Desired = ReceiveWindowSize;
+                }
             }
             GrowNext_ = false;
             const auto Needed = (std::min)(ReceiveWindowSize, MinBytes);

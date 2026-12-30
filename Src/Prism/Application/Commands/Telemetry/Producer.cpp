@@ -1,4 +1,7 @@
-/** @file Producer.cpp @brief Operations 接受与终态事件构造实现。 */
+/**
+ * @file Producer.cpp
+ * @brief Operations 接受与终态事件构造实现。
+ */
 #include <Prism/Application/Commands/Telemetry/Producer.hpp>
 
 #include <atomic>

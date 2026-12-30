@@ -1,4 +1,7 @@
-/** @file Registry.cpp @brief QUIC CID 注册、退役与关闭状态实现。 */
+/**
+ * @file Registry.cpp
+ * @brief QUIC CID 注册、退役与关闭状态实现。
+ */
 #include <Prism/Infra/Crypto/Random.hpp>
 #include <Prism/Network/Boundary/Quic/ConnectionState.hpp>
 
@@ -431,6 +434,21 @@ namespace Prism::Boundary
             }
         }
     }
+
+    /** @brief 保存对端迁移所需的执行器、弱引用和地址。 */
+    struct QuicRegistry::State::PeerChangeRequest final
+    {
+        /** @brief 用于投递迁移操作的执行器。 */
+        Net::any_io_executor Executor;
+        /** @brief 待更新注册表的弱引用。 */
+        std::weak_ptr<QuicRegistry> Registry;
+        /** @brief 待迁移连接租约的弱引用。 */
+        std::weak_ptr<Prism::Contract::QuicConnectionLease> Lease;
+        /** @brief 迁移前的对端地址。 */
+        Udp::endpoint OldPeer;
+        /** @brief 迁移后的对端地址。 */
+        Udp::endpoint NewPeer;
+    };
 
     auto QuicRegistry::State::InstallPeerChange(
         const std::shared_ptr<QuicConnectionRegistryCloseOwner::Owner>& Owner, QuicRegistry& Registry)

@@ -1,4 +1,7 @@
-/** @file PayPermit.cpp @brief 逻辑有效载荷 permit 的 move 与结算实现。 */
+/**
+ * @file PayPermit.cpp
+ * @brief 逻辑有效载荷 permit 的 move 与结算实现。
+ */
 #include <Prism/Contracts/Services/PayloadBudget.hpp>
 
 #include <algorithm>

@@ -159,7 +159,7 @@ namespace TransferPerf
         co_await Request.Start->async_receive(Net::redirect_error(Net::use_awaitable, StartError));
         if (StartError)
         {
-            Endpoint.Carrier->Close();
+            (void)Endpoint.Carrier->Close();
             ++Result.Errors;
             co_return Result;
         }
@@ -218,10 +218,10 @@ namespace TransferPerf
         {
             AddAllocationStats(Result, Allocation);
             ++Result.Errors;
-            Endpoint.Carrier->Close();
+            (void)Endpoint.Carrier->Close();
             co_return Result;
         }
-        Endpoint.Carrier->Close();
+        (void)Endpoint.Carrier->Close();
         AddAllocationStats(Result, Allocation);
         Result.Completed = Result.ServerInputHash == Result.ExpectedInputHash;
         co_return Result;
@@ -248,7 +248,7 @@ namespace TransferPerf
         co_await Request.StartGate->async_receive(Net::redirect_error(Net::use_awaitable, StartError));
         if (StartError)
         {
-            Endpoint.Carrier->Close();
+            (void)Endpoint.Carrier->Close();
             IoCompareResult Result;
             ++Result.Errors;
             co_return Result;
@@ -336,7 +336,7 @@ namespace TransferPerf
         {
             ++Result.Errors;
         }
-        Endpoint.Carrier->Close();
+        (void)Endpoint.Carrier->Close();
         AddAllocationStats(Result, Allocation);
         co_return Result;
     }

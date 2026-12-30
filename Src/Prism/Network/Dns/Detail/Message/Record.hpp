@@ -1,4 +1,7 @@
-/** @file Record.hpp @brief DNS 完整报文中的有界 header、question 和记录游标。 */
+/**
+ * @file Record.hpp
+ * @brief DNS 完整报文中的有界 header、question 和记录游标。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

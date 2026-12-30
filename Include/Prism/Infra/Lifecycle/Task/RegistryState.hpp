@@ -22,6 +22,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 namespace Prism::Lifecycle
@@ -75,11 +76,13 @@ namespace Prism::Lifecycle
                 std::function<void()> Quarantine;
             };
 
-            /** @brief 保存一段任务槽及其空闲位图。 */
+            /** @brief 保存一段任务槽及其空闲位图和槽位状态锁。 */
             struct Segment final
             {
                 /** @brief 1 表示可预约；清除旧 slot 后才归还对应位。 */
                 std::atomic<std::uint64_t> Available{~std::uint64_t{0}};
+                /** @brief 保护本段槽位内 Task 与 Quarantine 并发读写的互斥锁。 */
+                mutable std::mutex Mutex;
                 /** @brief 由本段持有的任务槽。 */
                 std::array<Slot, SegmentSize> Slots;
             };

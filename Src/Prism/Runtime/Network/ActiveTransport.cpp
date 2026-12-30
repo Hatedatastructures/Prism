@@ -1,4 +1,7 @@
-/** @file ActiveTransport.cpp @brief 传输 view 与真实退休 owner 实现。 */
+/**
+ * @file ActiveTransport.cpp
+ * @brief 传输 view 与真实退休 owner 实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Network/ActiveTransport.hpp>
 #include <Prism/Telemetry/Diagnostic/Logger.hpp>

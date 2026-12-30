@@ -1,10 +1,14 @@
-/** @file Admission.cpp @brief QUIC 包分类、预约与协议接纳实现。 */
+/**
+ * @file Admission.cpp
+ * @brief QUIC 包分类、预约与协议接纳实现。
+ */
 #include <Prism/Infra/Support/EntityId.hpp>
 #include <Prism/Network/Boundary/Quic/ConnectionState.hpp>
 #include <Prism/Network/Boundary/QuicInitial.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -20,6 +24,7 @@ namespace Prism::Boundary
     namespace
     {
         constexpr std::size_t MaxPendingInitials{512U};
+        constexpr std::size_t MaxPendingInitialsPerIp{8U};
         constexpr std::size_t MaxPendingInitialPackets{8U};
         constexpr auto PendingInitialLifetime = std::chrono::seconds{5};
 
@@ -72,49 +77,33 @@ namespace Prism::Boundary
                 std::span<const std::string_view>(Alpns.data(), Hello.AlpnCount));
         }
 
-        struct PendingInitialExpiry final
-        {
-            std::chrono::steady_clock::time_point Now;
-            std::chrono::seconds Lifetime;
-        };
-
+        /**
+         * @brief 按创建顺序删除超过存活期的暂存，不触碰已转交的租约。
+         * @tparam MapT 按 CID 保存暂存的表类型。
+         * @tparam QueueT 保存到期顺序的队列类型。
+         * @param[in,out] PendingInitials 与队列一一对应的暂存表。
+         * @param[in,out] PendingInitialOrder 存活条目的入队顺序。
+         * @param Now 当前单调时钟时刻。
+         */
         template <class MapT, class QueueT>
         auto PruneExpiredPendingInitials(MapT& PendingInitials, QueueT& PendingInitialOrder,
-            const PendingInitialExpiry& Expiry)
+            const std::chrono::steady_clock::time_point Now) noexcept
             -> void
         {
             while (!PendingInitialOrder.empty())
             {
-                const auto& [Sequence, ClientCid] = PendingInitialOrder.front();
-                const auto It = PendingInitials.find(ClientCid);
-                if (It == PendingInitials.end() || It->second.Sequence != Sequence)
+                const auto It = PendingInitials.find(PendingInitialOrder.front());
+                if (It == PendingInitials.end())
                 {
                     PendingInitialOrder.pop_front();
                     continue;
                 }
-                if (Expiry.Now - It->second.CreatedAt <= Expiry.Lifetime)
+                if (Now <= It->second.CreatedAt || Now - It->second.CreatedAt <= PendingInitialLifetime)
                 {
                     break;
                 }
                 PendingInitials.erase(It);
                 PendingInitialOrder.pop_front();
-            }
-        }
-
-        template <class MapT, class QueueT>
-        auto EvictPendingInitialCapacity(MapT& PendingInitials, QueueT& PendingInitialOrder,
-            const std::size_t MaxEntries)
-            -> void
-        {
-            while (PendingInitials.size() >= MaxEntries && !PendingInitialOrder.empty())
-            {
-                const auto Front = std::move(PendingInitialOrder.front());
-                PendingInitialOrder.pop_front();
-                const auto It = PendingInitials.find(Front.second);
-                if (It != PendingInitials.end() && It->second.Sequence == Front.first)
-                {
-                    PendingInitials.erase(It);
-                }
             }
         }
 
@@ -154,56 +143,139 @@ namespace Prism::Boundary
             std::optional<QuicAdmissionDisposition> Immediate;
         };
 
-        template <class MapT, class QueueT, class PendingItT>
-        [[nodiscard]] auto SelectInitialBinding(MapT& PendingInitials, QueueT& PendingInitialOrder,
-            auto& Context)
+        /**
+         * @brief 识别首包或登记暂存和到期节点，分配失败时回滚新条目。
+         * @tparam MapT 按 CID 保存暂存的表类型。
+         * @tparam QueueT 维护创建顺序的队列类型。
+         * @tparam ContextT 本次多包接纳的上下文类型。
+         * @param[in,out] PendingInitials 存活的暂存条目。
+         * @param[in,out] PendingInitialOrder 与暂存一一对应的到期队列。
+         * @param[in,out] Context 提供首包和可转移的准入租约。
+         * @return 匹配的绑定或暂存处置结果，分配失败由调用方映射。
+         */
+        template <class MapT, class QueueT, class ContextT>
+        [[nodiscard]] auto SelectFirstInitial(MapT& PendingInitials, QueueT& PendingInitialOrder,
+            ContextT& Context)
             -> BindingSelectionResult
         {
             BindingSelectionResult Output;
-            if (Context.PendingIt == PendingInitials.end())
+            QuicInitialAssembler FirstAssembler;
+            if (!FirstAssembler.Feed(Context.Packet.Payload))
             {
-                QuicInitialAssembler FirstAssembler;
-                if (!FirstAssembler.Feed(Context.Packet.Payload))
+                Output.Immediate = QuicAdmissionDisposition::Rejected;
+                return Output;
+            }
+            QuicInitialHello Hello{};
+            if (FirstAssembler.TryParseHello(Hello))
+            {
+                Output.Binding = SelectBindingFromHello(Context.Ingress, Hello);
+                if (Output.Binding)
+                {
+                    return Output;
+                }
+                if (Hello.Complete)
                 {
                     Output.Immediate = QuicAdmissionDisposition::Rejected;
                     return Output;
                 }
-                QuicInitialHello Hello{};
-                if (FirstAssembler.TryParseHello(Hello))
-                    Output.Binding = SelectBindingFromHello(Context.Ingress, Hello);
-                if (Output.Binding == nullptr)
+            }
+            std::size_t SameIpCount = 0U;
+            const auto PeerAddress = Context.Packet.Peer.address();
+            for (const auto& Entry : PendingInitials)
+            {
+                if (Entry.second.Peer.address() == PeerAddress)
                 {
-                    EvictPendingInitialCapacity(PendingInitials, PendingInitialOrder, Context.MaxPending);
-                    const auto Sequence = ++Context.NextSequence;
-                    typename MapT::mapped_type Fresh{};
-                    Fresh.Sequence = Sequence;
-                    Fresh.CreatedAt = Context.Now;
-                    Fresh.Peer = Context.Packet.Peer;
-                    Fresh.Assembler = std::move(FirstAssembler);
-                    Fresh.Packets.reserve(Context.MaxPackets);
-                    Fresh.Packets.emplace_back(Context.Packet.Payload.begin(), Context.Packet.Payload.end());
-                    Fresh.IpLease = std::move(Context.IpLease);
-                    PendingInitials.emplace(Context.ClientCid, std::move(Fresh));
-                    PendingInitialOrder.emplace_back(Sequence, Context.ClientCid);
-                    Output.Immediate = QuicAdmissionDisposition::Accepted;
+                    ++SameIpCount;
+                    if (SameIpCount >= MaxPendingInitialsPerIp)
+                    {
+                        Output.Immediate = QuicAdmissionDisposition::CapacityExceeded;
+                        return Output;
+                    }
                 }
+            }
+            if (PendingInitials.size() >= Context.MaxPending)
+            {
+                PendingInitials.erase(PendingInitialOrder.front());
+                PendingInitialOrder.pop_front();
+            }
+            const auto [It, Inserted] = PendingInitials.try_emplace(Context.ClientCid);
+            if (!Inserted)
+            {
+                Output.Immediate = QuicAdmissionDisposition::Rejected;
                 return Output;
             }
+            try
+            {
+                auto& Fresh = It->second;
+                Fresh.CreatedAt = Context.Now;
+                Fresh.Peer = Context.Packet.Peer;
+                Fresh.Assembler = std::move(FirstAssembler);
+                Fresh.Packets.reserve(Context.MaxPackets);
+                Fresh.Packets.emplace_back(Context.Packet.Payload.begin(), Context.Packet.Payload.end());
+                Fresh.Order = PendingInitialOrder.insert(PendingInitialOrder.end(), Context.ClientCid);
+                Fresh.IpLease = std::move(Context.IpLease);
+            }
+            catch (...)
+            {
+                PendingInitials.erase(It);
+                throw;
+            }
+            Output.Immediate = QuicAdmissionDisposition::Accepted;
+            return Output;
+        }
+
+        /**
+         * @brief 继续暂存重组，交付或丢弃时同步解除到期登记。
+         * @tparam MapT 按 CID 保存暂存的表类型。
+         * @tparam QueueT 维护创建顺序的队列类型。
+         * @tparam ContextT 本次多包接纳的上下文类型。
+         * @param[in,out] PendingInitials 存活的暂存条目。
+         * @param[in,out] PendingInitialOrder 与暂存一一对应的到期队列。
+         * @param[in,out] Context 提供当前报文，成功时接回准入租约。
+         * @return 匹配的绑定和按到达顺序交付的报文，或本次包的处置结果。
+         */
+        template <class MapT, class QueueT, class ContextT>
+        [[nodiscard]] auto SelectInitialBinding(MapT& PendingInitials, QueueT& PendingInitialOrder,
+            ContextT& Context)
+            -> BindingSelectionResult
+        {
+            if (Context.PendingIt == PendingInitials.end())
+                return SelectFirstInitial(PendingInitials, PendingInitialOrder, Context);
+            BindingSelectionResult Output;
             auto& Pending = Context.PendingIt->second;
             if (!Pending.Assembler.Feed(Context.Packet.Payload))
             {
                 Output.Immediate = QuicAdmissionDisposition::Rejected;
                 return Output;
             }
-            if (Pending.Packets.size() < Context.MaxPackets)
+            try
+            {
                 Pending.Packets.emplace_back(Context.Packet.Payload.begin(), Context.Packet.Payload.end());
+            }
+            catch (...)
+            {
+                // 重组器已消费本包，无法保留回放副本时不能继续使用该记录。
+                PendingInitialOrder.erase(Pending.Order);
+                PendingInitials.erase(Context.PendingIt);
+                throw;
+            }
             QuicInitialHello Hello{};
             if (Pending.Assembler.TryParseHello(Hello))
+            {
                 Output.Binding = SelectBindingFromHello(Context.Ingress, Hello);
+                if (Output.Binding == nullptr && Hello.Complete)
+                {
+                    PendingInitialOrder.erase(Pending.Order);
+                    PendingInitials.erase(Context.PendingIt);
+                    Output.Immediate = QuicAdmissionDisposition::Rejected;
+                    return Output;
+                }
+            }
             if (Output.Binding == nullptr)
             {
                 if (Pending.Packets.size() >= Context.MaxPackets)
                 {
+                    PendingInitialOrder.erase(Pending.Order);
                     PendingInitials.erase(Context.PendingIt);
                     Output.Immediate = QuicAdmissionDisposition::Rejected;
                     return Output;
@@ -214,6 +286,7 @@ namespace Prism::Boundary
             Output.ReplayedPackets = std::move(Pending.Packets);
             if (Pending.IpLease.Active())
                 Context.IpLease = std::move(Pending.IpLease);
+            PendingInitialOrder.erase(Pending.Order);
             PendingInitials.erase(Context.PendingIt);
             return Output;
         }
@@ -261,7 +334,6 @@ namespace Prism::Boundary
             const CidValue& ClientCid;
             PendingItT PendingIt;
             std::chrono::steady_clock::time_point Now;
-            std::uint64_t& NextSequence;
             Prism::Foundation::IngressLease& IpLease;
             std::size_t MaxPending;
             std::size_t MaxPackets;
@@ -272,7 +344,6 @@ namespace Prism::Boundary
         {
             MapT& PendingInitials;
             QueueT& PendingInitialOrder;
-            std::uint64_t& NextSequence;
             const std::shared_ptr<Prism::Foundation::IngressGuard>& Guard;
             const BoundaryPacketView& Packet;
             const Prism::Contract::QuicIngressBindingSnapshot& Ingress;
@@ -291,8 +362,7 @@ namespace Prism::Boundary
             if (HasMultipleBindings)
             {
                 Now = std::chrono::steady_clock::now();
-                PruneExpiredPendingInitials(Input.PendingInitials, Input.PendingInitialOrder,
-                    PendingInitialExpiry{Now, PendingInitialLifetime});
+                PruneExpiredPendingInitials(Input.PendingInitials, Input.PendingInitialOrder, Now);
                 PendingIt = Input.PendingInitials.find(Input.ClientCid);
                 if (PendingIt != Input.PendingInitials.end() && PendingIt->second.Peer != Input.Packet.Peer)
                 {
@@ -313,12 +383,30 @@ namespace Prism::Boundary
                 return Output;
             }
             InitialSelectionContext<CidValue, decltype(PendingIt)> Context{Input.Packet, Input.Ingress,
-                Input.ClientCid, PendingIt, Now, Input.NextSequence, Input.IpLease, MaxPendingInitials,
-                MaxPendingInitialPackets};
-            return SelectInitialBinding<MapT, QueueT, decltype(PendingIt)>(
-                Input.PendingInitials, Input.PendingInitialOrder, Context);
+                Input.ClientCid, PendingIt, Now, Input.IpLease, MaxPendingInitials, MaxPendingInitialPackets};
+            try
+            {
+                return SelectInitialBinding(Input.PendingInitials, Input.PendingInitialOrder, Context);
+            }
+            catch (const std::bad_alloc&)
+            {
+                Output.Immediate = QuicAdmissionDisposition::CapacityExceeded;
+                return Output;
+            }
         }
     } // namespace
+
+    auto QuicRegistry::ReclaimIdle(const std::chrono::steady_clock::time_point Now) noexcept
+        -> void
+    {
+        State_->ReclaimIdle(Now);
+    }
+
+    auto QuicRegistry::State::ReclaimIdle(const std::chrono::steady_clock::time_point Now) noexcept
+        -> void
+    {
+        PruneExpiredPendingInitials(PendingInitials_, PendingInitialOrder_, Now);
+    }
 
     auto QuicRegistry::State::ClearPendingInitials() noexcept
         -> void
@@ -342,6 +430,66 @@ namespace Prism::Boundary
             return QuicAdmissionDisposition::NotHandled;
         }
         return State_->Handle(Packet, {}, *this);
+    }
+
+    auto QuicRegistry::TryHandleKnownBatch(const std::span<const BoundaryPacketView> Packets)
+        -> std::size_t
+    {
+        if (Packets.size() < 2U || Packets.front().Classification.Kind != DatagramKind::Quic)
+            return 0U;
+        return State_->TryHandleKnownBatch(Packets, *this);
+    }
+
+    auto QuicRegistry::State::TryHandleKnownBatch(const std::span<const BoundaryPacketView> Packets,
+        QuicRegistry& Registry)
+        -> std::size_t
+    {
+        if (Packets.size() < 2U || Closed_.load(std::memory_order_acquire) ||
+            Draining_.load(std::memory_order_acquire))
+            return 0U;
+        RetryRegistry_ = Registry.weak_from_this();
+        RetryPendingClose(false);
+
+        const auto& First = Packets.front();
+        if (First.Classification.Kind != DatagramKind::Quic ||
+            First.Classification.ConnectionIdBytes.empty())
+            return 0U;
+        const auto It = Entries_.find(First.Classification.ConnectionIdBytes);
+        if (It == Entries_.end() || It->second.Peer != First.Peer)
+            return 0U;
+        const auto Owner = It->second.Owner;
+        const auto Lease = Owner->LeaseValue;
+        if (Lease->State().Closed)
+            return 0U;
+
+        constexpr std::size_t MaxBatch = 64U;
+        std::array<Prism::Contract::QuicIngressPacketView, MaxBatch> Batch{};
+        std::size_t Count = 0U;
+        const auto Limit = (std::min)(Packets.size(), MaxBatch);
+        for (; Count < Limit; ++Count)
+        {
+            const auto& Item = Packets[Count];
+            if (Item.Classification.Kind != DatagramKind::Quic || Item.Peer != First.Peer ||
+                Item.Classification.ConnectionIdBytes.empty() ||
+                !QuicConnectionIdEqual{}(It->first, Item.Classification.ConnectionIdBytes))
+            {
+                break;
+            }
+            Batch[Count] = Prism::Contract::QuicIngressPacketView{Item.Payload, Item.Peer};
+        }
+        if (Count < 2U)
+            return 0U;
+
+        const auto Accepted =
+            Lease->ReceivePacketBatch(std::span<const Prism::Contract::QuicIngressPacketView>(Batch.data(), Count));
+        for (std::size_t Index = 0U; Index < Accepted; ++Index)
+            Owner->Admission->RecordAcceptedPacket();
+        if (Lease->State().Closed)
+        {
+            if (RequestOwnerClose(Owner))
+                EraseAliases(Lease->Identity());
+        }
+        return Accepted;
     }
 
     auto QuicRegistry::State::Handle(const BoundaryPacketView& Packet,
@@ -405,8 +553,7 @@ namespace Prism::Boundary
             Packet.Classification.ConnectionIdBytes.end());
         Prism::Foundation::IngressLease IpLease;
         InitialAdmitInput<decltype(PendingInitials_), decltype(PendingInitialOrder_), Cid> AdmitInput{
-            PendingInitials_, PendingInitialOrder_, NextPendingInitialSequence_, Options_.Ingress, Packet,
-            *Ingress, ClientCid, IpLease};
+            PendingInitials_, PendingInitialOrder_, Options_.Ingress, Packet, *Ingress, ClientCid, IpLease};
         auto Selection = AdmitAndSelectInitialBinding(AdmitInput);
         if (Selection.Immediate)
             return *Selection.Immediate;
@@ -459,6 +606,7 @@ namespace Prism::Boundary
             Selection.Binding->Id});
         if (!Owner)
         {
+            Reservation->Complete();
             (void)Lease->RequestClose();
             return QuicAdmissionDisposition::Rejected;
         }

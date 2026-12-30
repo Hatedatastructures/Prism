@@ -1,4 +1,7 @@
-/** @file Provider.hpp @brief Application 到 Composition 的 provider 装配接口。 */
+/**
+ * @file Provider.hpp
+ * @brief Application 到 Composition 的 provider 装配接口。
+ */
 #pragma once
 
 #include <Prism/Application/App.hpp>

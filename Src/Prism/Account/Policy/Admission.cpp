@@ -1,4 +1,7 @@
-/** @file Admission.cpp @brief admission/publication 并发预约与许可实现。 */
+/**
+ * @file Admission.cpp
+ * @brief admission/publication 并发预约与许可实现。
+ */
 #include <Prism/Contracts/Services/AdmissionAuth.hpp>
 
 #include <atomic>

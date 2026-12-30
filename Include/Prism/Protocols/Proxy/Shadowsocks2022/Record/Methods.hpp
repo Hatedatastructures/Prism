@@ -1,4 +1,7 @@
-/** @file Methods.hpp @brief Shadowsocks 2022 记录分块收发实现。 */
+/**
+ * @file Methods.hpp
+ * @brief Shadowsocks 2022 记录分块收发实现。
+ */
 #pragma once
 
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Record/Session.hpp>

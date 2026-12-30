@@ -1,4 +1,7 @@
-/** @file Trojan.cpp @brief Trojan 连接工厂握手实现。 */
+/**
+ * @file Trojan.cpp
+ * @brief Trojan 连接工厂握手实现。
+ */
 #include <Prism/Protocols/Common/ClientConnect.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Trojan.hpp>
 

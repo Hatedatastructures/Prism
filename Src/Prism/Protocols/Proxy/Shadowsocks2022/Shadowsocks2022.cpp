@@ -1,4 +1,7 @@
-/** @file Shadowsocks2022.cpp @brief SS2022 协议工厂实现。 */
+/**
+ * @file Shadowsocks2022.cpp
+ * @brief SS2022 协议工厂实现。
+ */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Crypto/Base64.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Detail/Accept.hpp>

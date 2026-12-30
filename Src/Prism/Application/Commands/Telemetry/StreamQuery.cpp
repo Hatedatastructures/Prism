@@ -1,4 +1,7 @@
-/** @file StreamQuery.cpp @brief Operations stream 查询快照实现。 */
+/**
+ * @file StreamQuery.cpp
+ * @brief Operations stream 查询快照实现。
+ */
 #include <Prism/Application/Commands/Telemetry/StreamQuery.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 

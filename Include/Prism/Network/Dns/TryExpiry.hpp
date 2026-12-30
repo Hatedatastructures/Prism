@@ -1,4 +1,7 @@
-/** @file TryExpiry.hpp @brief DNS 单次上游尝试的绝对 deadline 值。 */
+/**
+ * @file TryExpiry.hpp
+ * @brief DNS 单次上游尝试的绝对 deadline 值。
+ */
 #pragma once
 
 #include <chrono>

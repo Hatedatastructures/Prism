@@ -82,8 +82,9 @@ namespace Prism::Mux
         } -> std::convertible_to<std::uint32_t>;
         { C::BuildOpen(std::uint32_t{}) } -> std::convertible_to<std::vector<std::uint8_t>>;
         {
-            C::BuildData(std::uint32_t{}, std::span<const std::uint8_t>{})
-        } -> std::convertible_to<std::vector<std::uint8_t>>;
+            C::BuildDataInto(std::uint32_t{}, std::span<const std::uint8_t>{},
+                std::declval<std::vector<std::uint8_t>&>())
+        } -> std::same_as<void>;
         { C::BuildFin(std::uint32_t{}) } -> std::convertible_to<std::vector<std::uint8_t>>;
         { C::BuildRst(std::uint32_t{}) } -> std::convertible_to<std::vector<std::uint8_t>>;
     };

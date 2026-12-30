@@ -1,4 +1,7 @@
-/** @file CloseAck.hpp @brief 装饰载体的独立真实关闭回执 owner。 */
+/**
+ * @file CloseAck.hpp
+ * @brief 装饰载体的独立真实关闭回执 owner。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 

@@ -1,4 +1,7 @@
-/** @file CatalogInputs.hpp @brief Provider prepare 的冷、typed 输入值。 */
+/**
+ * @file CatalogInputs.hpp
+ * @brief Provider prepare 的冷、typed 输入值。
+ */
 #pragma once
 
 #include <Prism/Contracts/Ingress/ProtocolConfig.hpp>

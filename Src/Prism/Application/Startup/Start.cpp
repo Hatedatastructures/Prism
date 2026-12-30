@@ -1,4 +1,7 @@
-/** @file Start.cpp @brief Prism 应用启动事务与就绪发布实现。 */
+/**
+ * @file Start.cpp
+ * @brief Prism 应用启动事务与就绪发布实现。
+ */
 
 #include <Prism/Application/Account/PublishPolicy.hpp>
 #include <Prism/Application/App.hpp>

@@ -1,4 +1,7 @@
-/** @file TlsRelay.cpp @brief 真实回环中继的 TLS 与明文组件成本。 */
+/**
+ * @file TlsRelay.cpp
+ * @brief 真实回环中继的 TLS 与明文组件成本。
+ */
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Network/Transport/Activity/ConnLifetime.hpp>
 #include <Prism/Network/Transport/Encrypted.hpp>

@@ -1,4 +1,7 @@
-/** @file CapabilitySet.hpp @brief 内建能力及其依赖闭包。 */
+/**
+ * @file CapabilitySet.hpp
+ * @brief 内建能力及其依赖闭包。
+ */
 #pragma once
 
 #include <cstdint>

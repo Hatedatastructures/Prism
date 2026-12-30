@@ -1,4 +1,7 @@
-/** @file State.cpp @brief TUIC UDP 会话共享状态控制、提交与报告实现。 */
+/**
+ * @file State.cpp
+ * @brief TUIC UDP 会话共享状态控制、提交与报告实现。
+ */
 #include <Prism/Protocols/Proxy/Tuic/Detail/PacketState.hpp>
 
 namespace Prism::Tuic

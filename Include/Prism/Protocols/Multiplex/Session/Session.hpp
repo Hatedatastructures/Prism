@@ -1,4 +1,7 @@
-/** @file Session.hpp @brief 多路复用会话的类型契约和共享状态。 */
+/**
+ * @file Session.hpp
+ * @brief 多路复用会话的类型契约和共享状态。
+ */
 
 #pragma once
 
@@ -154,6 +157,11 @@ namespace Prism::Mux
         auto OnStreamRxConsumed(std::uint32_t StreamId, std::size_t Bytes) noexcept
             -> void override;
 
+        /// @brief 回收流消费完毕的接收缓冲以供帧循环复用。
+        /// @param Buffer 已消费完毕的载荷缓冲。
+        auto RecycleRxBuffer(std::vector<std::uint8_t>&& Buffer) noexcept
+            -> void override;
+
         /// @brief 获取会话执行器。
         /// @return 执行器副本。
         [[nodiscard]] auto Executor() const
@@ -177,33 +185,17 @@ namespace Prism::Mux
             -> std::expected<void, Prism::Fault::Failure>;
 
         /// @brief 请求或重试会话退休。
-        /// @details 投递结果由关闭状态保存。
-        auto RequestRetirement() noexcept
-            -> void override;
-
+        auto RequestRetirement() noexcept -> void override;
         /// @brief 查询物理退休回执。
-        /// @return 已退休为 true，否则为 false。
-        [[nodiscard]] auto IsRetired() const noexcept
-            -> bool override;
-
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override;
         /// @brief 查询关闭任务是否已标记为不可投递。
-        /// @return 已标记为 true，否则为 false。
-        [[nodiscard]] auto IsDispatchUnavailable() const noexcept
-            -> bool override;
-
+        [[nodiscard]] auto IsDispatchUnavailable() const noexcept -> bool override;
         /// @brief 查询是否支持依赖资源重试。
-        /// @return 始终为 false。
-        [[nodiscard]] auto SupportsDependentRetry() const noexcept
-            -> bool override;
-
+        [[nodiscard]] auto SupportsDependentRetry() const noexcept -> bool override;
         /** @brief 标记一次 AcceptStream 取消，并请求取消底层挂起操作。 */
-        auto Cancel()
-            -> void;
-
+        auto Cancel() -> void;
         /// @brief 获取会话的任务登记器。
-        /// @return 登记器的共享所有权，供子流终止任务登记及外层排空使用。
-        [[nodiscard]] auto Tasks() const noexcept
-            -> std::shared_ptr<Prism::Lifecycle::TaskRegistry>;
+        [[nodiscard]] auto Tasks() const noexcept -> std::shared_ptr<Prism::Lifecycle::TaskRegistry>;
 
     private:
         /// @brief 检查构建与解析策略是否启用流控。
@@ -286,10 +278,10 @@ namespace Prism::Mux
         /// @brief 将帧加入唯一 writer 队列。
         /// @param Frame 移交的帧字节。
         /// @param[out] ErrorCode 接收拒绝原因或清零。
-        /// @param AllowControlSlack 为 true 时为控制/终止帧保留有界附加预算。
+        /// @param Options 控制预算余量及完成等待标记。
         /// @return 请求节点；会话关闭或预算不足时为空，并分别写入 BrokenPipe 或 BadLength。
         auto EnqueueWrite(std::vector<std::uint8_t> Frame, ProtocolEc& ErrorCode,
-            bool AllowControlSlack = false)
+            Detail::WriteOptions Options = {})
             -> std::shared_ptr<WriteRequest>;
 
         /// @brief 入队帧并等待写入结果。
@@ -541,12 +533,18 @@ namespace Prism::Mux
         Prism::Lifecycle::TaskIdentity Identity_{};
         /** @brief 新流通知。 */
         Net::experimental::channel<void(boost::system::error_code)> AcceptNotify_;
+        /** @brief 唤醒常驻 writer 协程的通知通道。 */
+        Net::experimental::channel<void(boost::system::error_code)> WriterWake_;
         /** @brief 流表。 */
         boost::unordered_flat_map<std::uint32_t, std::shared_ptr<StreamHandle<Memory>>> Streams_;
         /** @brief 入向流队列。 */
         std::deque<std::shared_ptr<StreamHandle<Memory>>> Incoming_;
         /** @brief 唯一 writer 队列。 */
         std::deque<std::shared_ptr<WriteRequest>> PendingWrites_;
+        /** @brief 可复用的写请求池。 */
+        std::vector<std::shared_ptr<WriteRequest>> FreeWriteRequests_;
+        /** @brief 可复用的收发帧缓冲池。 */
+        Detail::FrameBufferPool Pools_;
         /** @brief 每流发送和接收窗口。 */
         boost::unordered_flat_map<std::uint32_t, FlowState> Flow_;
         /** @brief 有界记录已拒绝流，丢弃 RST 在途前的数据。 */

@@ -1,4 +1,7 @@
-/** @file Valid.hpp @brief WebSocket 文本及关闭帧载荷校验。 */
+/**
+ * @file Valid.hpp
+ * @brief WebSocket 文本及关闭帧载荷校验。
+ */
 #pragma once
 
 #include <cstddef>

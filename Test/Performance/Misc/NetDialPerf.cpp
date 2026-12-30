@@ -1,4 +1,7 @@
-/** @file NetDialPerf.cpp @brief 对比原生、单候选拨号及流出站的回环连接延迟。 */
+/**
+ * @file NetDialPerf.cpp
+ * @brief 对比原生、单候选拨号及流出站的回环连接延迟。
+ */
 
 #include <Prism/Network/Dialer/Dialer.hpp>
 #include <Prism/Network/Dialer/Egress.hpp>

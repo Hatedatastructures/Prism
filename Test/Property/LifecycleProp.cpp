@@ -6,6 +6,7 @@
 #include <Prism/Infra/Executor/CloseStore.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Network/Dns/Cache.hpp>
 #include <Prism/Network/Dns/Rules.hpp>
@@ -16,6 +17,7 @@
 #include <Prism/Runtime/Network/ActiveTransport.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
+#include <Prism/Runtime/WorkGroup.hpp>
 
 #include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
 #include <TestSupport/Fixtures/Stream/MemStream.hpp>
@@ -36,6 +38,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -44,6 +47,125 @@
 namespace
 {
     namespace Net = boost::asio;
+
+    /** @brief 记录工作线程根任务注册表释放唯一统计引用的线程。 */
+    struct WorkerReleaseProbe final : Prism::Testing::TrafficRecorder
+    {
+        /** @brief 由测试在驱动线程退出后读取的析构线程标识。 */
+        std::shared_ptr<std::thread::id> ReleasedOn_{std::make_shared<std::thread::id>()};
+
+        /** @brief 在最后一个持有者释放统计对象时记录线程。 */
+        ~WorkerReleaseProbe() override
+        {
+            *ReleasedOn_ = std::this_thread::get_id();
+        }
+    };
+
+    TEST(LifecyclePropertyTest, DrainWorkerRetiresRootRegistryOnWorkerThread)
+    {
+        Prism::Runtime::WorkGroup::Options Options;
+        Options.Process = Prism::ProcessId{1U};
+        Options.Generation = Prism::GenerationId{1U};
+        Options.Storage = std::make_shared<Prism::Executor::CloseStore>();
+        Prism::Runtime::WorkGroup Group(Options);
+        const auto Id = Prism::WorkerId{1U};
+        auto* Worker = Group.Find(Id);
+        ASSERT_NE(Worker, nullptr);
+        auto Probe = std::make_shared<WorkerReleaseProbe>();
+        const std::weak_ptr<WorkerReleaseProbe> RegistrySink = Probe;
+        const auto ReleasedOn = Probe->ReleasedOn_;
+        ASSERT_TRUE(Worker->TaskRegistry().BindTrafficSink(std::move(Probe)).has_value());
+
+        Net::io_context Control;
+        std::jthread Driver([Worker, &Group](std::stop_token Token)
+            {
+                std::stop_callback Stop(Token, [&Group] { Group.Stop(); });
+                Worker->Run();
+            });
+        const auto WorkerThread = Driver.get_id();
+        Prism::Testing::RunCoro(Control,
+            [&]() -> Net::awaitable<void>
+            {
+                const auto Drained = co_await Group.DrainWorker(Id, Options.Generation);
+                EXPECT_TRUE(Drained.has_value());
+                EXPECT_TRUE(RegistrySink.expired());
+                EXPECT_FALSE(Group.IsStopping());
+                const auto Repeated = co_await Group.DrainWorker(Id, Options.Generation);
+                EXPECT_TRUE(Repeated.has_value());
+            });
+        Control.restart();
+        Prism::Testing::RunCoro(Control,
+            [&]() -> Net::awaitable<void>
+            {
+                const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+                const auto Shutdown = co_await Group.Shutdown(Deadline);
+                EXPECT_TRUE(Shutdown.has_value());
+            });
+        Driver.request_stop();
+        Driver.join();
+        EXPECT_EQ(*ReleasedOn, WorkerThread);
+        EXPECT_EQ(Options.Storage->Pending(), 0U);
+    }
+
+    TEST(LifecyclePropertyTest, DrainWorkerPreservesInvalidAndStoppedResults)
+    {
+        using Code = Prism::Fault::Code;
+        const auto ExpectFailure = [](const auto& Result, const Code Expected)
+        {
+            ASSERT_FALSE(Result.has_value());
+            EXPECT_EQ(Result.error().Code, Expected);
+        };
+        Prism::Runtime::WorkGroup::Options Options;
+        Options.Generation = Prism::GenerationId{1U};
+        Options.Storage = std::make_shared<Prism::Executor::CloseStore>();
+        Prism::Runtime::WorkGroup Group(Options);
+        const auto Id = Prism::WorkerId{1U};
+        auto* Worker = Group.Find(Id);
+        ASSERT_NE(Worker, nullptr);
+        Net::io_context Control;
+        Prism::Testing::RunCoro(Control,
+            [&]() -> Net::awaitable<void>
+            {
+                ExpectFailure(co_await Group.DrainWorker({}, Options.Generation), Code::InvalidArgument);
+                ExpectFailure(co_await Group.DrainWorker(Id, Prism::GenerationId{2U}), Code::InvalidArgument);
+                EXPECT_TRUE(Worker->IsAccepting());
+                Worker->Stop();
+                ExpectFailure(co_await Group.DrainWorker(Id, Options.Generation), Code::Blocked);
+                Group.Stop();
+                ExpectFailure(co_await Group.DrainWorker(Id, Options.Generation), Code::Canceled);
+            });
+        EXPECT_EQ(Options.Storage->Pending(), 0U);
+    }
+
+    TEST(LifecyclePropertyTest, DrainedWorkerKeepsReceiptAfterItsExecutorStops)
+    {
+        Prism::Runtime::WorkGroup::Options Options;
+        Options.Generation = Prism::GenerationId{1U};
+        Options.Storage = std::make_shared<Prism::Executor::CloseStore>();
+        Prism::Runtime::WorkGroup Group(Options);
+        const auto Id = Prism::WorkerId{1U};
+        auto* Worker = Group.Find(Id);
+        ASSERT_NE(Worker, nullptr);
+        Net::io_context Control;
+        std::jthread Driver([Worker](std::stop_token Token)
+            {
+                std::stop_callback Stop(Token, [Worker] { Worker->Stop(); });
+                Worker->Run();
+            });
+        Prism::Testing::RunCoro(Control,
+            [&]() -> Net::awaitable<void>
+            {
+                const auto First = co_await Group.DrainWorker(Id, Options.Generation);
+                EXPECT_TRUE(First.has_value());
+                Driver.request_stop();
+                Driver.join();
+                EXPECT_TRUE(Worker->IsShutdownDrained());
+                const auto Again = co_await Group.DrainWorker(Id, Options.Generation);
+                EXPECT_TRUE(Again.has_value());
+            });
+        Group.Stop();
+        EXPECT_EQ(Options.Storage->Pending(), 0U);
+    }
 
     TEST(LifecyclePropertyTest, SessionRegistryShardedConcurrencyAndUniqueness)
     {

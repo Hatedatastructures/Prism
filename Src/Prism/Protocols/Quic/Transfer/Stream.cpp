@@ -27,6 +27,7 @@
 
 namespace Prism::Quic::Detail
 {
+    constexpr std::size_t InitialReceiveBatchBytes = 4U * 1024U;
     constexpr std::size_t ReceiveBatchBytes = 64U * 1024U;
 
     /**
@@ -98,6 +99,7 @@ namespace Prism::Quic::Detail
                 {
                     std::erase(State_->SentBuffers, Data_);
                 }
+                State_->RecycleSentData(std::move(Data_));
             }
             while (!State_->SentBuffers.empty())
             {
@@ -107,7 +109,9 @@ namespace Prism::Quic::Detail
                 {
                     break;
                 }
+                auto Completed = std::move(State_->SentBuffers.front());
                 State_->SentBuffers.pop_front();
+                State_->RecycleSentData(std::move(Completed));
             }
         }
 
@@ -120,7 +124,8 @@ namespace Prism::Quic::Detail
     struct StreamWriteOperation final
     {
     public:
-        static auto Run(QuicSession& Owner, std::shared_ptr<StreamState> State, std::vector<std::byte> Data)
+        static auto Run(QuicSession& Owner, std::shared_ptr<StreamState> State,
+            std::shared_ptr<SentStreamData> Data)
             -> Net::awaitable<StreamWriteResult>;
 
     private:
@@ -161,6 +166,21 @@ namespace Prism::Quic::Detail
             std::size_t PacketsQueued{0};
         };
 
+        [[nodiscard]] static auto RecordAcceptedBytes(Context& Write, BurstState& State,
+            const ngtcp2_ssize Accepted) noexcept
+            -> std::optional<std::size_t>
+        {
+            if (Accepted <= 0 || static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - State.Offset)
+            {
+                return std::nullopt;
+            }
+            const auto Count = static_cast<std::size_t>(Accepted);
+            State.Offset += Count;
+            Write.State->SentOffset += static_cast<std::uint64_t>(Count);
+            Write.Data->EndOffset = Write.State->SentOffset;
+            return Count;
+        }
+
         [[nodiscard]] static auto TryWritePacket(Context& Write, BurstState& State, Attempt& Result)
             -> bool;
 
@@ -168,8 +188,12 @@ namespace Prism::Quic::Detail
             std::size_t Offset)
             -> Attempt;
 
+        [[nodiscard]] static auto TryAcquireAdmissionSync(Context& Write,
+            Net::cancellation_state Cancellation) noexcept
+            -> std::optional<std::error_code>;
+
         [[nodiscard]] static auto Finish(Context& Write, StreamWriteResult Result)
-            -> Net::awaitable<StreamWriteResult>;
+            -> StreamWriteResult;
     };
 
     auto QuicSession::WriteStream(const std::int64_t StreamId, std::vector<std::byte> Data,
@@ -258,23 +282,30 @@ namespace Prism::Quic::Detail
             ErrorCode = ToStdError(Prism::Error::Canceled);
             co_return 0;
         }
-        const auto Result = co_await StreamWriteOperation::Run(*this, State, std::move(Data));
+        auto Retained = std::make_shared<SentStreamData>();
+        Retained->Bytes = std::move(Data);
+        const auto Result = co_await StreamWriteOperation::Run(*this, State, std::move(Retained));
         ErrorCode = Result.Error;
         co_return Result.Bytes;
     }
 
+    auto QuicSession::WriteStreamOnExecutor(std::shared_ptr<StreamState> State,
+        std::shared_ptr<SentStreamData> Data)
+        -> Net::awaitable<StreamWriteResult>
+    {
+        return StreamWriteOperation::Run(*this, std::move(State), std::move(Data));
+    }
+
     /**
-     * @brief 将写入缓冲交给流状态，供确认或流关闭前保留。
+     * @brief 将已有发送缓冲登记到流状态，供确认或流关闭前保留。
      * @param State 共享持有的流状态。
-     * @param Data 按值移交的写入字节。
-     * @return 新建缓冲的共享句柄，同时登记到流状态。
+     * @param Retained 准备好的拥有型发送缓冲。
+     * @return 已登记的发送缓冲共享句柄。
      */
-    [[nodiscard]] static auto RetainStreamData(const std::shared_ptr<StreamState>& State,
-        std::vector<std::byte> Data)
+    [[nodiscard]] static auto RegisterStreamData(const std::shared_ptr<StreamState>& State,
+        std::shared_ptr<SentStreamData> Retained)
         -> std::shared_ptr<SentStreamData>
     {
-        auto Retained = std::make_shared<SentStreamData>();
-        Retained->Bytes = std::move(Data);
         Retained->BeginOffset = State->SentOffset;
         Retained->EndOffset = State->SentOffset;
         State->SentBuffers.push_back(Retained);
@@ -356,7 +387,16 @@ namespace Prism::Quic::Detail
             }
             return false;
         }
-        QuicCore::OutboundReservation Reservation{Write.Owner, false};
+        auto Reserved = QuicCore::OutboundReservation::TryReserve(Write.Owner, false);
+        if (!Reserved)
+        {
+            if (Result.Accepted == 0U && !Result.QueuedPacket)
+            {
+                Result.RetryAfterDelay = true;
+            }
+            return false;
+        }
+        auto& Reservation = *Reserved;
         auto& Packet = Reservation.Packet();
         ngtcp2_pkt_info PacketInfo{};
         ngtcp2_ssize Accepted = -1;
@@ -382,16 +422,14 @@ namespace Prism::Quic::Detail
         }
         if (PacketLength == NGTCP2_ERR_WRITE_MORE)
         {
-            if (Accepted <= 0 || static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - State.Offset)
+            const auto Recorded = RecordAcceptedBytes(Write, State, Accepted);
+            if (!Recorded)
             {
                 Result.Error = ToStdError(Prism::Error::IoError);
                 return false;
             }
-            Result.Accepted += static_cast<std::size_t>(Accepted);
-            State.Offset += static_cast<std::size_t>(Accepted);
+            Result.Accepted += *Recorded;
             Result.WriteMore = true;
-            Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
-            Write.Data->EndOffset = Write.State->SentOffset;
             return false;
         }
         if (PacketLength == NGTCP2_ERR_STREAM_DATA_BLOCKED)
@@ -414,15 +452,13 @@ namespace Prism::Quic::Detail
         }
         if (Accepted > 0)
         {
-            if (static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - State.Offset)
+            const auto Recorded = RecordAcceptedBytes(Write, State, Accepted);
+            if (!Recorded)
             {
                 Result.Error = ToStdError(Prism::Error::IoError);
                 return false;
             }
-            Result.Accepted += static_cast<std::size_t>(Accepted);
-            State.Offset += static_cast<std::size_t>(Accepted);
-            Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
-            Write.Data->EndOffset = Write.State->SentOffset;
+            Result.Accepted += *Recorded;
         }
         if (PacketLength > 0)
         {
@@ -476,7 +512,7 @@ namespace Prism::Quic::Detail
             Result.Error = StreamClosedWriteFailure(*Write.State);
             return Result;
         }
-        constexpr std::size_t MaxPacketsPerBurst = 16U;
+        constexpr std::size_t MaxPacketsPerBurst = 64U;
         ngtcp2_path_storage PathStorage{};
         const auto Local = Write.Owner.LocalEndpoint();
         BurstState State{MakePath(PathStorage, Local, Write.Owner.Peer_), Now(), Offset, 0U};
@@ -495,8 +531,28 @@ namespace Prism::Quic::Detail
         return Result;
     }
 
+    auto StreamWriteOperation::TryAcquireAdmissionSync(Context& Write,
+        const Net::cancellation_state Cancellation) noexcept
+        -> std::optional<std::error_code>
+    {
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
+            return ToStdError(Prism::Error::Canceled);
+        if (Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed || Write.State->PeerStopSending)
+            return StreamClosedWriteFailure(*Write.State);
+        if (Write.Owner.NativeCallbackDepth_ != 0U || !Write.Owner.HasOutboundSpace())
+            return std::nullopt;
+        boost::system::error_code PermitError;
+        const bool Acquired = Write.Owner.WritePermit_.try_receive(
+            [&PermitError](const boost::system::error_code Value) { PermitError = Value; });
+        if (!Acquired)
+            return std::nullopt;
+        if (!PermitError)
+            return std::error_code{};
+        return static_cast<std::error_code>(PermitError);
+    }
+
     auto StreamWriteOperation::Finish(Context& Write, const StreamWriteResult Result)
-        -> Net::awaitable<StreamWriteResult>
+        -> StreamWriteResult
     {
         if (Write.Owner.Conn_)
         {
@@ -505,22 +561,25 @@ namespace Prism::Quic::Detail
         }
         // 已提交的数据由连接保留至确认或流关闭；后续 UDP 发送由连接级循环推进。
         // 发送失败通过连接关闭、后续写入或最终排空交付。
-        co_return Result;
+        return Result;
     }
 
     auto StreamWriteOperation::Run(QuicSession& Owner, std::shared_ptr<StreamState> State,
-        std::vector<std::byte> Data)
+        std::shared_ptr<SentStreamData> Data)
         -> Net::awaitable<StreamWriteResult>
     {
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
-        Context Write{Owner, State, RetainStreamData(State, std::move(Data))};
+        Context Write{Owner, State, RegisterStreamData(State, std::move(Data))};
         StreamDataSubmission Submission{Write.State, Write.Data};
         std::size_t Offset = 0;
         std::error_code ErrorCode;
         while (Offset < Write.Data->Bytes.size() && !Owner.Closed_ && Owner.Conn_ && !Write.State->Closed &&
             !Write.State->PeerStopSending)
         {
-            ErrorCode = co_await WaitForAdmission(Write, Cancellation);
+            if (const auto Immediate = TryAcquireAdmissionSync(Write, Cancellation))
+                ErrorCode = *Immediate;
+            else
+                ErrorCode = co_await WaitForAdmission(Write, Cancellation);
             if (ErrorCode)
                 break;
             const auto AttemptResult = TryWrite(Write, Cancellation, Offset);
@@ -550,7 +609,32 @@ namespace Prism::Quic::Detail
                     break;
             }
         }
-        co_return co_await Finish(Write, StreamWriteResult{Offset, ErrorCode});
+        co_return Finish(Write, StreamWriteResult{Offset, ErrorCode});
+    }
+
+    auto QuicCore::ScheduleReadFlush() noexcept
+        -> void
+    {
+        if (Closed_ || ReadFlushPosted_)
+            return;
+        ReadFlushPosted_ = true;
+        try
+        {
+            Net::post(Executor_,
+                [Weak = WeakOwner()]()
+                {
+                    if (const auto Owner = Weak.lock())
+                    {
+                        Owner->ReadFlushPosted_ = false;
+                        if (!Owner->Closed_)
+                            Owner->QueueFlush();
+                    }
+                });
+        }
+        catch (...)
+        {
+            ReadFlushPosted_ = false;
+        }
     }
 
     auto QuicSession::OnStreamReadConsumed(const std::int64_t StreamId, const std::size_t Bytes)
@@ -568,7 +652,7 @@ namespace Prism::Quic::Detail
             return;
         }
         ngtcp2_conn_extend_max_offset(Conn_, Bytes);
-        QueueFlush();
+        ScheduleReadFlush();
     }
 
     auto QuicCore::OnTerminalStreamReadConsumed(const std::size_t Bytes)
@@ -579,7 +663,7 @@ namespace Prism::Quic::Detail
             return;
         }
         ngtcp2_conn_extend_max_offset(Conn_, Bytes);
-        QueueFlush();
+        ScheduleReadFlush();
     }
 
     auto QuicCore::MakeStream(const std::int64_t StreamId, const bool Incoming, const bool Unidirectional)
@@ -617,6 +701,12 @@ namespace Prism::Quic::Detail
             }
             else
             {
+                if (IncomingUnidirectionalStreams_.size() >= QuicLimits::MaxPendingIncomingStreams)
+                {
+                    Streams_.erase(StreamId);
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+                }
+                State->PendingAccept = true;
                 IncomingUnidirectionalStreams_.push_back(State);
                 (void)IncomingUnidirectionalNotify_.try_send(boost::system::error_code{});
             }
@@ -631,6 +721,12 @@ namespace Prism::Quic::Detail
             }
             else
             {
+                if (IncomingStreams_.size() >= QuicLimits::MaxPendingIncomingStreams)
+                {
+                    Streams_.erase(StreamId);
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+                }
+                State->PendingAccept = true;
                 IncomingStreams_.push_back(State);
                 (void)IncomingNotify_.try_send(boost::system::error_code{});
             }
@@ -716,10 +812,28 @@ namespace Prism::Quic::Detail
     {
         if (Data.empty())
             return;
+        const bool FirstBatch = State.Received.empty();
         if (ShouldStartReceiveBatch(State, Data.size()))
         {
-            State.Received.emplace_back();
-            State.Received.back().reserve((std::max)(ReceiveBatchBytes, Data.size()));
+            std::size_t TargetBatchBytes = ReceiveBatchBytes;
+            if (FirstBatch && State.SpareReceived.empty())
+            {
+                TargetBatchBytes = InitialReceiveBatchBytes;
+            }
+            if (!State.SpareReceived.empty())
+            {
+                auto Recycled = std::move(State.SpareReceived.back());
+                State.SpareReceived.pop_back();
+                Recycled.clear();
+                if (Recycled.capacity() < Data.size())
+                    Recycled.reserve((std::max)(TargetBatchBytes, Data.size()));
+                State.Received.push_back(std::move(Recycled));
+            }
+            else
+            {
+                State.Received.emplace_back();
+                State.Received.back().reserve((std::max)(TargetBatchBytes, Data.size()));
+            }
         }
         State.Received.back().insert(State.Received.back().end(), Data.begin(), Data.end());
     }
@@ -735,6 +849,8 @@ namespace Prism::Quic::Detail
         }
         const auto State = StreamIterator->second;
         State->SentBuffers.clear();
+        std::vector<std::vector<std::byte>>{}.swap(State->SpareReceived);
+        std::vector<std::shared_ptr<SentStreamData>>{}.swap(State->SpareSent);
         if (!State->Closed && !State->PeerStopSending &&
             (Flags & NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET) != 0U)
         {
@@ -747,7 +863,7 @@ namespace Prism::Quic::Detail
             State->PeerFin = true;
         }
         State->Closed = true;
-        if (State->PeerInitiated && !State->StreamCreditReturned && Conn_)
+        if (State->PeerInitiated && !State->StreamCreditReturned && !State->PendingAccept && Conn_)
         {
             if (State->Unidirectional)
             {

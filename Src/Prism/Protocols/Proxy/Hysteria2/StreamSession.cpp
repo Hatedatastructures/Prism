@@ -301,14 +301,28 @@ namespace Prism::Hysteria2
                     }
                     if (Parsed != StreamDetail::ParseResult::Ready)
                     {
-                        Out.Status = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
+                        if (AnyBytes)
+                        {
+                            Out.Status = Prism::Fault::Code::BadMessage;
+                        }
+                        else
+                        {
+                            Out.Status = Prism::Fault::Code::Eof;
+                        }
                         co_return Out;
                     }
                     Out.Terminal = Failure;
                 }
                 if (Count == 0)
                 {
-                    Out.Status = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
+                    if (AnyBytes)
+                    {
+                        Out.Status = Prism::Fault::Code::BadMessage;
+                    }
+                    else
+                    {
+                        Out.Status = Prism::Fault::Code::Eof;
+                    }
                     co_return Out;
                 }
             }

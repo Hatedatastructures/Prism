@@ -243,6 +243,15 @@ namespace Prism::Quic
             -> bool;
 
         /**
+         * @brief 批量将同连接 UDP 包复制到有界 ingress queue 并单次唤醒消费者。
+         * @param Packets 同步借用的包视图切片。
+         * @return 成功接纳的前缀包数。
+         */
+        [[nodiscard]] auto ReceivePacketBatch(
+            std::span<const Prism::Contract::QuicIngressPacketView> Packets)
+            -> std::size_t;
+
+        /**
          * @brief 等待 QUIC 握手结果。
          * @return 握手成功返回 true；连接关闭、预约失败或握手失败返回 false。
          */

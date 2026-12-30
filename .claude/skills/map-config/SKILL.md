@@ -1,6 +1,6 @@
 ---
 name: map-config
-description: 新增或修改 Prism 配置字段、Glaze 映射、默认值、校验或 configuration.json 时，审查配置闭环。
+description: 新增或修改 Prism 配置字段、Glaze 映射、默认值、校验或 Prism.json 时，审查配置闭环。
 ---
 
 # 配置映射审计（Claude Code 适配层）

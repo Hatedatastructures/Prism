@@ -15,7 +15,6 @@
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/experimental/channel.hpp>
-#include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
@@ -343,6 +342,14 @@ namespace Prism::Trusttunnel::Detail
 
     public:
         /**
+         * @brief 同步读取已缓冲的流数据并归还接收信用，无数据时返回空值。
+         * @param[out] Buffer 接收数据。
+         * @return 命中同步读取或终态时返回结果，否则返回 std::nullopt。
+         */
+        [[nodiscard]] auto TryReadPartialSync(std::span<std::byte> Buffer) noexcept
+            -> std::optional<Prism::IoResult>;
+
+        /**
          * @brief 读取已接收的流数据。
          * @param[out] Buffer 接收数据，须保持有效至协程结束。
          * @param[out] Error 接收读取错误，须保持有效至协程结束。
@@ -505,20 +512,27 @@ namespace Prism::Trusttunnel::Detail
         /** @brief 未读数据信用丢弃回调。 */
         DiscardCb DiscardFunction_;
 
-        /** @brief 接收队列使用的一帧字节通道。 */
-        using Channel =
-            Net::experimental::concurrent_channel<void(boost::system::error_code, std::vector<std::byte>)>;
+        /** @brief 从已缓冲队列复制字节并回收空块，返回实际复制字节数。 */
+        [[nodiscard]] auto DrainRxInto(std::span<std::byte> Buffer) noexcept
+            -> std::size_t;
 
-        /** @brief 容量 64 的接收块通知队列。 */
+        /** @brief 归还已读取字节的接收信用；优先走同步路径。 */
+        [[nodiscard]] auto ReturnReadCreditSync(std::size_t Bytes) noexcept
+            -> std::expected<void, Prism::Fault::Failure>;
+
+        /** @brief 单执行域唤醒读取等待者的轻量通道。 */
+        using Channel = Net::experimental::channel<void(boost::system::error_code)>;
+
+        /** @brief 单槽接收通知信号。 */
         Channel Notify_;
 
-        /** @brief 当前正在消费的接收块。 */
-        std::vector<std::byte> ReadCurrent_;
+        /** @brief 已接收、尚未消费的合并数据块队列。 */
+        std::deque<std::vector<std::byte>> Rx_;
 
-        /** @brief 通道满时保存的接收块。 */
-        std::vector<std::byte> ReadOverflow_;
+        /** @brief 复用的接收块池（最多保留 4 块），关闭时释放。 */
+        std::vector<std::vector<std::byte>> SpareRxPool_;
 
-        /** @brief ReadCurrent 中已交付的偏移。 */
+        /** @brief 队首接收块中已交付的偏移。 */
         std::size_t ReadOffset_{0};
 
         /** @brief 尚未消费的接收字节总数。 */

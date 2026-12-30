@@ -1,4 +1,7 @@
-/** @file SqliteUsage.hpp @brief 专属 SQLite 执行域的账户持久端口适配接口。 */
+/**
+ * @file SqliteUsage.hpp
+ * @brief 专属 SQLite 执行域的账户持久端口适配接口。
+ */
 #pragma once
 
 #include <Prism/Account/Usage/Port.hpp>

@@ -44,16 +44,30 @@ namespace Prism::Memory
         /** @brief 恢复进入作用域前的线程资源。 */
         ~ResourceScope() noexcept;
 
-        /** @brief 禁止复制作用域。 @param 1 被禁止复制的作用域。 */
+        /**
+         * @brief 禁止复制作用域。
+         * @param 1 被禁止复制的作用域。
+         */
         ResourceScope(const ResourceScope&) = delete;
 
-        /** @brief 禁止复制赋值。 @param 1 被禁止复制的作用域。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 被禁止复制的作用域。
+         * @return 此操作已禁用。
+         */
         auto operator=(const ResourceScope&) -> ResourceScope& = delete;
 
-        /** @brief 禁止移动作用域。 @param 1 被禁止移动的作用域。 */
+        /**
+         * @brief 禁止移动作用域。
+         * @param 1 被禁止移动的作用域。
+         */
         ResourceScope(ResourceScope&&) = delete;
 
-        /** @brief 禁止移动赋值。 @param 1 被禁止移动的作用域。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止移动赋值。
+         * @param 1 被禁止移动的作用域。
+         * @return 此操作已禁用。
+         */
         auto operator=(ResourceScope&&) -> ResourceScope& = delete;
 
     private:

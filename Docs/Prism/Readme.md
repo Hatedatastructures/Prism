@@ -6,6 +6,7 @@
 
 ## 入口
 
+- [调用链、资源回收与部署核查](Review.md)记录基线、变更证据及回环测量边界。
 - 进程入口：`Src/Prism/Application/PrismMain.cpp`
 - 公开启动声明：`Include/Prism/Application/App.hpp` 中的 `App::Start()`
 - 启动实现：`Src/Prism/Application/Startup/Start.cpp`
@@ -18,7 +19,7 @@
 
 ## 模块边界
 
-`Protocols/`（按 `Common/`、`Http/{V1,V2,V3}/`、`Transport/`、`Proxy/` 四家族组织）拥有协议行为；`Application/Composition/` 拥有配置到类型化 binding 的冷路径装配；`Network/Boundary/` 拥有数据报和 QUIC 入口；`Runtime/` 拥有 worker、listener、session 调度；`Application/` 拥有进程服务、管理接口与启动停机。
+`Protocols/`（按 `Common/`、`Http/{V1,V2,V3}/`、`Proxy/`、`Multiplex/`、`Quic/`、`Tls/` 及载体协议目录组织）拥有协议行为；`Application/Composition/` 拥有配置到类型化 binding 的冷路径装配；`Network/Boundary/` 拥有数据报和 QUIC 入口；`Runtime/` 拥有 worker、listener、session 调度；`Application/` 拥有进程服务、管理接口与启动停机。
 
 TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如实记录，不能通过文档或 CMake target 名称掩盖。
 
@@ -28,7 +29,7 @@ TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如�
 | --- | --- | --- |
 | JSON 字段、配置加载或配置报错 | `Application/Configuration/` | `Include/Prism/Application/Configuration/Check/` 校验逻辑和配置相关 CMake target |
 | 程序启动、失败回滚或正常停机 | `Application/Startup/`、`Application/Shutdown/` | `App::Start()` 调用路径及对应 Application 模块实现 |
-| SOCKS5、VLESS 等协议报文或认证 | `Protocols/<家族>/<协议名>/` | 同协议的 codec/session 源码及 `Test/Property/ProtocolCodecProp.cpp` |
+| SOCKS5、VLESS 等协议报文或认证 | `Protocols/Proxy/<协议名>/` | 同协议的 codec/session 源码及 `Test/Property/ProtocolCodecProp.cpp` |
 | TCP listener、worker 或 session 调度 | `Runtime/` | `Test/Property/LifecycleProp.cpp` 及 Runtime 相关性能/属性用例 |
 | UDP 或 QUIC 入口和准入 | `Network/Boundary/` | 对应 Boundary 与 QUIC 性能/协议测试 |
 | DNS、上游拨号或通用转发 | `Network/Dns/`、`Network/Transport/` | `Test/Property/TransportProp.cpp` 及拨号/DNS 相关性能测试 |

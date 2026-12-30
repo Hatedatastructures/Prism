@@ -1,4 +1,7 @@
-/** @file Tunnel.cpp @brief VLESS 普通 UDP 帧读写、目标解析与空闲超时实现。 */
+/**
+ * @file Tunnel.cpp
+ * @brief VLESS 普通 UDP 帧读写、目标解析与空闲超时实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <optional>
 #include <Prism/Network/Transport/IoTransport.hpp>

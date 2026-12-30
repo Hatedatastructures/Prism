@@ -62,10 +62,17 @@ namespace Prism::Memory
         {
         }
 
-        /** @brief 禁止复制竞技场。 @param 1 被禁止复制的竞技场。 */
+        /**
+         * @brief 禁止复制竞技场。
+         * @param 1 被禁止复制的竞技场。
+         */
         FrameArena(const FrameArena&) = delete;
 
-        /** @brief 禁止复制赋值。 @param 1 被禁止复制的竞技场。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 被禁止复制的竞技场。
+         * @return 此操作已禁用。
+         */
         auto operator=(const FrameArena&) -> FrameArena& = delete;
 
         /**
@@ -142,10 +149,17 @@ namespace Prism::Memory
          */
         SessionResource() = default;
 
-        /** @brief 禁止复制会话资源。 @param 1 被禁止复制的会话资源。 */
+        /**
+         * @brief 禁止复制会话资源。
+         * @param 1 被禁止复制的会话资源。
+         */
         SessionResource(const SessionResource&) = delete;
 
-        /** @brief 禁止复制赋值。 @param 1 被禁止复制的会话资源。 @return 此操作已禁用。 */
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 被禁止复制的会话资源。
+         * @return 此操作已禁用。
+         */
         auto operator=(const SessionResource&) -> SessionResource& = delete;
 
         /**

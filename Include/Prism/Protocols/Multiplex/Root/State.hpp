@@ -1,4 +1,7 @@
-/** @file State.hpp @brief generic mux 根持真实 lease、子流与独立 frame/child scopes。 */
+/**
+ * @file State.hpp
+ * @brief generic mux 根持真实 lease、子流与独立 frame/child scopes。
+ */
 #pragma once
 #include <Prism/Contracts/Plane/StreamCatalog.hpp>
 #include <Prism/Contracts/Services/Stream.hpp>

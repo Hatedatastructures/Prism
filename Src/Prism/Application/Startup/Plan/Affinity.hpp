@@ -1,4 +1,7 @@
-/** @file Affinity.hpp @brief 为专用 worker driver 选择稳定的逻辑处理器。 */
+/**
+ * @file Affinity.hpp
+ * @brief 为专用 worker driver 选择稳定的逻辑处理器。
+ */
 #pragma once
 
 #include <algorithm>

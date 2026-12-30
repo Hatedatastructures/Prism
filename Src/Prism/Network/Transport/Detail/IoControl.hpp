@@ -1,4 +1,7 @@
-/** @file IoControl.hpp @brief IoTransport 原 executor 控制 owner。 */
+/**
+ * @file IoControl.hpp
+ * @brief IoTransport 原 executor 控制 owner。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/CloseAck.hpp>
@@ -494,5 +497,17 @@ namespace Prism
             /** @brief 最终关闭路径保留的持久失败。 */
             Prism::Fault::FailState StickyCloseFailure;
         };
+
+        /**
+         * @brief 判断关闭故障是否属于可重试类别。
+         * @param Value 待检查的关闭失败。
+         * @return 故障码为 WouldBlock 或 Canceled 时为 true，否则为 false。
+         */
+        [[nodiscard]] inline auto IsReplayableCloseFailure(const Prism::Fault::Failure Value) noexcept
+            -> bool
+        {
+            return Value.Code == Prism::Fault::Code::WouldBlock ||
+                Value.Code == Prism::Fault::Code::Canceled;
+        }
     } // namespace Transport::Detail
 } // namespace Prism

@@ -68,6 +68,10 @@ namespace Prism::Application::Reload::PublicationTransaction
     {
         if (Candidate)
         {
+            if (Candidate->Accounts.IdentityPreparation)
+            {
+                Candidate->Accounts.IdentityPreparation->Rollback();
+            }
             if (Candidate->Accounts.RuntimeTransaction)
             {
                 Candidate->Accounts.RuntimeTransaction->Rollback();
@@ -96,6 +100,14 @@ namespace Prism::Application::Reload::PublicationTransaction
         if (!Candidate)
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::Blocked});
+        }
+        if (Candidate->Accounts.IdentityPreparation)
+        {
+            Candidate->Accounts.IdentityPreparation->Rollback();
+        }
+        if (Candidate->Accounts.RuntimeTransaction)
+        {
+            Candidate->Accounts.RuntimeTransaction->Rollback();
         }
         const auto Result = co_await Candidate->DrainOwnedServices();
         if (!Result && State)

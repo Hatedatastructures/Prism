@@ -380,7 +380,7 @@ namespace Prism::Http2::Detail
         if (StreamId <= 0 || Bytes == 0)
             return false;
         const auto StreamIterator = Streams_.find(StreamId);
-        if (CreditPolicy_ == ReceiveCreditPolicy::Automatic)
+        if (CreditPolicy_ == ReceiveCreditPolicy::Automatic && LocalInitialWindow_ <= DefaultInitialWindow)
         {
             if (StreamIterator == Streams_.end())
                 return false;
@@ -403,22 +403,32 @@ namespace Prism::Http2::Detail
             State = &StreamIterator->second;
             Outstanding = &State->OutstandingReceive;
         }
-        const auto Consumed = (std::min)(Bytes, *Outstanding);
-        if (Consumed == 0)
-            return false;
-        *Outstanding -= Consumed;
+        std::size_t Consumed = Bytes;
+        if (CreditPolicy_ == ReceiveCreditPolicy::Deferred)
+        {
+            Consumed = (std::min)(Bytes, *Outstanding);
+            if (Consumed == 0)
+                return false;
+            *Outstanding -= Consumed;
+        }
         ConsumedConnection_ += Consumed;
         if (HasOpenReceiveStream(State))
             State->ConsumedReceive += Consumed;
-        // 多流负载下合并信用更新，低并发仍及时归还，阈值始终低于默认接收窗口。
-        constexpr std::size_t BusyStreamCount = 16U;
-        constexpr std::size_t BusyCreditBatch = 32U * 1024U;
-        constexpr std::size_t IdleCreditBatch = 32U * 1024U;
-        static_assert(BusyCreditBatch < DefaultInitialWindow);
-        auto CreditBatch = IdleCreditBatch;
-        if (Streams_.size() >= BusyStreamCount)
+        // 批量归还阈值随有效窗口缩放：Deferred 连接窗口上限 1 MiB 按 256 KiB 批量归还，
+        // Automatic 大窗口按 512 KiB 批量归还，64 KiB 默认窗口保持 32 KiB。
+        auto EffectiveWindow = static_cast<std::size_t>(LocalInitialWindow_);
+        if (CreditPolicy_ == ReceiveCreditPolicy::Deferred)
         {
-            CreditBatch = BusyCreditBatch;
+            EffectiveWindow = (std::min)(EffectiveWindow, std::size_t{1024U * 1024U});
+        }
+        auto CreditBatch = (std::min)(EffectiveWindow / 4U, std::size_t{512U * 1024U});
+        if (CreditBatch < 32U * 1024U)
+        {
+            CreditBatch = (std::min)(EffectiveWindow / 2U, std::size_t{32U * 1024U});
+        }
+        if (CreditBatch == 0U)
+        {
+            CreditBatch = 1U;
         }
         bool Queued = RestoreExhaustedReceiveCredit(StreamId, State);
         if (ConsumedConnection_ >= CreditBatch)
@@ -513,19 +523,34 @@ namespace Prism::Http2::Detail
             {
                 LocalInitialWindow_ = Entry.Value;
             }
+            else if (Entry.Id == SettingsMaxConcurrentStreams)
+            {
+                constexpr std::size_t InFlightStreamHeadroom = 64U;
+                constexpr std::size_t HardMaxTrackedStreams = 4096U;
+                const auto Advertised = static_cast<std::size_t>(Entry.Value);
+                if (Advertised >= HardMaxTrackedStreams - InFlightStreamHeadroom)
+                {
+                    MaxTrackedStreams_ = HardMaxTrackedStreams;
+                }
+                else
+                {
+                    MaxTrackedStreams_ = Advertised + InFlightStreamHeadroom;
+                }
+            }
         }
         const auto Payload = EncodeSettings(Entries);
         Connection_.QueueFrame({FrameType::Settings, FlagNone, ConnectionStreamId, Payload});
-        if (CreditPolicy_ == ReceiveCreditPolicy::Deferred && !ReceiveWindowAdvertised_)
+        auto TargetConnectionWindow = LocalInitialWindow_;
+        if (CreditPolicy_ == ReceiveCreditPolicy::Deferred)
         {
-            constexpr std::uint32_t ConnectionWindow = 1024U * 1024U;
-            RestoreReceiveWindow(ConnectionStreamId, ConnectionWindow - DefaultInitialWindow,
-                Connection_.ConnectionReceiveWindow());
+            if (ReceiveWindowAdvertised_)
+                return;
+            TargetConnectionWindow = std::uint32_t{1024U * 1024U};
             ReceiveWindowAdvertised_ = true;
         }
-        else if (Connection_.ConnectionReceiveWindow() < LocalInitialWindow_)
+        if (Connection_.ConnectionReceiveWindow() < TargetConnectionWindow)
         {
-            const auto Increase = LocalInitialWindow_ - Connection_.ConnectionReceiveWindow();
+            const auto Increase = TargetConnectionWindow - Connection_.ConnectionReceiveWindow();
             RestoreReceiveWindow(ConnectionStreamId, Increase, Connection_.ConnectionReceiveWindow());
         }
     }
@@ -581,6 +606,11 @@ namespace Prism::Http2::Detail
         if (IsClosedStream(static_cast<std::int32_t>(StreamId)))
             return true;
         if (StreamId <= LastRxStream_)
+        {
+            ErrorCode = make_error_code(Error::ProtocolError);
+            return false;
+        }
+        if (Streams_.size() >= MaxTrackedStreams_)
         {
             ErrorCode = make_error_code(Error::ProtocolError);
             return false;

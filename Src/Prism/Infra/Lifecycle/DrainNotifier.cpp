@@ -1,4 +1,7 @@
-/** @file DrainNotifier.cpp @brief 执行域排空通知许可实现。 */
+/**
+ * @file DrainNotifier.cpp
+ * @brief 执行域排空通知许可实现。
+ */
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 
 #include <boost/asio/any_io_executor.hpp>

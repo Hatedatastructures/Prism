@@ -1,4 +1,7 @@
-/** @file Relay.hpp @brief Runtime 与协议共用的有界可靠中继契约。 */
+/**
+ * @file Relay.hpp
+ * @brief Runtime 与协议共用的有界可靠中继契约。
+ */
 #pragma once
 
 #include <Prism/Contracts/Services/PayloadBudget.hpp>

@@ -1,4 +1,7 @@
-/** @file Binding.cpp @brief Trojan provider 准备与共享绑定生命周期实现。 */
+/**
+ * @file Binding.cpp
+ * @brief Trojan provider 准备与共享绑定生命周期实现。
+ */
 #include <Prism/Protocols/Proxy/Trojan/Binding.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Wire/Credential.hpp>
 

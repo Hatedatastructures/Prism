@@ -1,4 +1,7 @@
-/** @file Binding.cpp @brief SOCKS5 prepared binding 与 service 接线实现。 */
+/**
+ * @file Binding.cpp
+ * @brief SOCKS5 prepared binding 与 service 接线实现。
+ */
 #include <Prism/Contracts/Packet/Service.hpp>
 #include <Prism/Contracts/Transport/MuxRootTicket.hpp>
 #include <Prism/Protocols/Common/Address.hpp>

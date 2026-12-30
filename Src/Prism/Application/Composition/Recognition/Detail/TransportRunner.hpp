@@ -1,4 +1,7 @@
-/** @file TransportRunner.hpp @brief TLS 传输 owner 的私有执行入口声明。 */
+/**
+ * @file TransportRunner.hpp
+ * @brief TLS 传输 owner 的私有执行入口声明。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/Recognition/Transport/TlsAdmission.hpp>

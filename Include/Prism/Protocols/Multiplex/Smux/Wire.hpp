@@ -54,6 +54,16 @@ namespace Prism::Mux::Smux::Detail
         -> std::vector<std::uint8_t>;
 
     /**
+     * @brief 将 PSH（数据）帧写入可复用缓冲，避免逐帧堆分配。
+     * @param StreamId 流标识符。
+     * @param Payload 调用期间借用的负载。
+     * @param[out] Output 接收完整帧的可复用缓冲；负载超限时清空。
+     */
+    auto BuildPushInto(std::uint32_t StreamId, std::span<const std::uint8_t> Payload,
+        std::vector<std::uint8_t>& Output)
+        -> void;
+
+    /**
      * @brief 解析输入开头的 8 字节帧头。
      * @param Data 待解析的字节；不足帧头长度时返回 NeedMore。
      * @param[out] Output 接收帧头；失败时可能已部分更新。
@@ -184,15 +194,16 @@ namespace Prism::Mux::Smux::Detail
         }
 
         /**
-         * @brief 构造数据帧（PSH）。
+         * @brief 将数据帧（PSH）写入可复用缓冲。
          * @param Id 流标识符。
          * @param Data 调用期间借用的负载。
-         * @return 拥有的完整帧；负载超限时返回空缓冲。
+         * @param[out] Output 接收完整帧的可复用缓冲。
          */
-        [[nodiscard]] static auto BuildData(std::uint32_t Id, std::span<const std::uint8_t> Data)
-            -> std::vector<std::uint8_t>
+        static auto BuildDataInto(std::uint32_t Id, std::span<const std::uint8_t> Data,
+            std::vector<std::uint8_t>& Output)
+            -> void
         {
-            return Prism::Mux::Smux::Detail::BuildPush(Id, Data);
+            Prism::Mux::Smux::Detail::BuildPushInto(Id, Data, Output);
         }
 
         /**

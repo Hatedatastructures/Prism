@@ -1,4 +1,7 @@
-/** @file IoInstall.hpp @brief 实际传输字段的原域验证和唯一pin-view移交。 */
+/**
+ * @file IoInstall.hpp
+ * @brief 实际传输字段的原域验证和唯一pin-view移交。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/TransportAction.hpp>

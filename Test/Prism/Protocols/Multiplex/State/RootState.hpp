@@ -1,4 +1,7 @@
-/** @file RootState.hpp @brief 真实 Mux Root 的测量与生命周期状态。 */
+/**
+ * @file RootState.hpp
+ * @brief 真实 Mux Root 的测量与生命周期状态。
+ */
 #pragma once
 
 #include <boost/asio/any_io_executor.hpp>

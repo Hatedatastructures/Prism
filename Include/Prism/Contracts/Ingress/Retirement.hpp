@@ -1,4 +1,7 @@
-/** @file Retirement.hpp @brief 单条入站传输的真实 close/drain 回执。 */
+/**
+ * @file Retirement.hpp
+ * @brief 单条入站传输的真实 close/drain 回执。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

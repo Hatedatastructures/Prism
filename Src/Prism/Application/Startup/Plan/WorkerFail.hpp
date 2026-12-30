@@ -1,4 +1,7 @@
-/** @file WorkerFail.hpp @brief worker 致命异常的安全诊断。 */
+/**
+ * @file WorkerFail.hpp
+ * @brief worker 致命异常的安全诊断。
+ */
 #pragma once
 
 #include <Prism/Application/App.hpp>

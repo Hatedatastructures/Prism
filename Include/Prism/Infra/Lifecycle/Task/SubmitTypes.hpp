@@ -1,4 +1,7 @@
-/** @file SubmitTypes.hpp @brief 任务槽预约与任务提交 owner 的类型和契约。 */
+/**
+ * @file SubmitTypes.hpp
+ * @brief 任务槽预约与任务提交 owner 的类型和契约。
+ */
 #pragma once
 #include <Prism/Infra/Executor/CloseStore.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>

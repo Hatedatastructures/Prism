@@ -1,4 +1,7 @@
-/** @file Credentials.hpp @brief VMess 冷 credential trial 的 owning UUID 候选材料。 */
+/**
+ * @file Credentials.hpp
+ * @brief VMess 冷 credential trial 的 owning UUID 候选材料。
+ */
 #pragma once
 #include <Prism/Account/Auth/Credential.hpp>
 #include <Prism/Account/Usage/Index.hpp>

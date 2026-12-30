@@ -1,4 +1,7 @@
-/** @file AddrList.hpp @brief DNS 地址摘要的独占存储与只读范围接口。 */
+/**
+ * @file AddrList.hpp
+ * @brief DNS 地址摘要的独占存储与只读范围接口。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

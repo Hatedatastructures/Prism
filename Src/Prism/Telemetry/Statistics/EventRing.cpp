@@ -1,4 +1,7 @@
-/** @file EventRing.cpp @brief 有界事件环的保存、驱逐与查询实现。 */
+/**
+ * @file EventRing.cpp
+ * @brief 有界事件环的保存、驱逐与查询实现。
+ */
 #include <Prism/Infra/Text/Redaction.hpp>
 #include <Prism/Infra/Text/View.hpp>
 #include <Prism/Telemetry/Statistics/EventRing.hpp>

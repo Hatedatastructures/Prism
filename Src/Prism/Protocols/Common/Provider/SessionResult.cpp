@@ -1,4 +1,7 @@
-/** @file SessionResult.cpp @brief Provider ticket 传输 与 root drain 实现。 */
+/**
+ * @file SessionResult.cpp
+ * @brief Provider ticket 传输 与 root drain 实现。
+ */
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Protocols/Common/Provider/Lifecycle/SessionResult.hpp>

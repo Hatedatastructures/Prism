@@ -7,6 +7,7 @@ set(PrismProtocolQuicHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/Hooks.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/Types.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/Providers.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/IngressQueue.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/State.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/PathState.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Endpoints.hpp"
@@ -36,6 +37,9 @@ PrismAddStaticTarget(PrismProtocolQuicNative
         Transfer/Admission.cpp
         Transfer/Stream.cpp
         Transfer/Transport.cpp
+        Transfer/Loop/PumpTimer.cpp
+        Transfer/Loop/SendLoop.cpp
+        Transfer/Loop/PumpLoop.cpp
         Endpoints.cpp
         Transfer/Action.cpp
         Lifecycle.cpp
@@ -44,5 +48,6 @@ PrismAddStaticTarget(PrismProtocolQuicNative
     PRIVATE_HEADERS
         Session/Reservation.hpp
         Transfer/Admission.hpp
+        Transfer/UdpUro.hpp
         Registry.hpp
 )

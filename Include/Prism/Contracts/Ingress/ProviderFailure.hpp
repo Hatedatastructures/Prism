@@ -1,4 +1,7 @@
-/** @file ProviderFailure.hpp @brief 实例准备和绑定失败；错误路径不得包含凭据。 */
+/**
+ * @file ProviderFailure.hpp
+ * @brief 实例准备和绑定失败；错误路径不得包含凭据。
+ */
 #pragma once
 
 #include <string>

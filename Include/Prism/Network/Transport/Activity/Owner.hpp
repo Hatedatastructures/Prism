@@ -1,4 +1,7 @@
-/** @file Owner.hpp @brief TLS、Pad 与载体装饰层的活动组合工厂。 */
+/**
+ * @file Owner.hpp
+ * @brief TLS、Pad 与载体装饰层的活动组合工厂。
+ */
 #pragma once
 
 #include <Prism/Contracts/Io/TransportAction.hpp>

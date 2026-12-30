@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief VLESS 冷 UUID、认证、generation 与接入退休 owner。 */
+/**
+ * @file Binding.hpp
+ * @brief VLESS 冷 UUID、认证、generation 与接入退休 owner。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/Credential.hpp>

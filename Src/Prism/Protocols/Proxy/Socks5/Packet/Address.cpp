@@ -1,4 +1,7 @@
-/** @file Address.cpp @brief UDP endpoint 到 SOCKS5 wire 地址的转换。 */
+/**
+ * @file Address.cpp
+ * @brief UDP endpoint 到 SOCKS5 wire 地址的转换。
+ */
 #include "Address.hpp"
 
 namespace Prism::Socks5::Detail

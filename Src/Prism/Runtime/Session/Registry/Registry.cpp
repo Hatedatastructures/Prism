@@ -1,4 +1,7 @@
-/** @file Registry.cpp @brief registry 有界记录快照的 typed 更新入口。 */
+/**
+ * @file Registry.cpp
+ * @brief registry 有界记录快照的 typed 更新入口。
+ */
 #include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 #include <Prism/Runtime/Session/Registry/AccountRetire.hpp>
 #include <Prism/Runtime/Session/Registry/Retirement.hpp>

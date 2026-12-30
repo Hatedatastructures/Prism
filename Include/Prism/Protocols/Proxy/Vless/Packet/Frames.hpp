@@ -1,4 +1,7 @@
-/** @file Frames.hpp @brief VLESS 普通 UDP 的长度帧流读写 owner。 */
+/**
+ * @file Frames.hpp
+ * @brief VLESS 普通 UDP 的长度帧流读写 owner。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

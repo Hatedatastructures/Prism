@@ -1,4 +1,7 @@
-/** @file DataRelay.cpp @brief 会话数据面分派和 TCP 拨号交付。 */
+/**
+ * @file DataRelay.cpp
+ * @brief 会话数据面分派和 TCP 拨号交付。
+ */
 #include <Prism/Network/Relay.hpp>
 #include <Prism/Runtime/Session/DataRelay.hpp>
 #include <Prism/Runtime/Session/IoInstall.hpp>

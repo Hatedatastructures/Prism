@@ -1,4 +1,7 @@
-/** @file Flow.hpp @brief 管理响应中可复用的流量快照 JSON owner。 */
+/**
+ * @file Flow.hpp
+ * @brief 管理响应中可复用的流量快照 JSON owner。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>

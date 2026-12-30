@@ -1,4 +1,7 @@
-/** @file Snapshot.hpp @brief 不可变内建项快照及调用入口。 */
+/**
+ * @file Snapshot.hpp
+ * @brief 不可变内建项快照及调用入口。
+ */
 #pragma once
 
 #include <Prism/Application/Composition/Builtin/Descriptor.hpp>

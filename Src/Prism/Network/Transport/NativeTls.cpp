@@ -1,4 +1,7 @@
-/** @file NativeTls.cpp @brief 前缀识别、TLS 握手与移交实现。 */
+/**
+ * @file NativeTls.cpp
+ * @brief 前缀识别、TLS 握手与移交实现。
+ */
 #include <Prism/Network/Transport/NativeTls.hpp>
 #include <Prism/Network/Transport/Stream/PreviewIo.hpp>
 

@@ -1,4 +1,7 @@
-/** @file CloseFault.hpp @brief 进程关闭失败观察者接口。 */
+/**
+ * @file CloseFault.hpp
+ * @brief 进程关闭失败观察者接口。
+ */
 #pragma once
 
 #include <Prism/Application/Startup/State.hpp>

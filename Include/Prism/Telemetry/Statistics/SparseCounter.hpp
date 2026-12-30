@@ -1,4 +1,7 @@
-/** @file SparseCounter.hpp @brief 按需分配、值准入和按真实 scope 退休的唯一计数表。 */
+/**
+ * @file SparseCounter.hpp
+ * @brief 按需分配、值准入和按真实 scope 退休的唯一计数表。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Statistics/Types.hpp>

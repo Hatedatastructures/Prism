@@ -5,6 +5,7 @@
 #pragma once
 
 #include <Prism/Application/Shutdown/Coordinator/Controller.hpp>
+#include <Prism/Application/Shutdown/Coordinator/RunResource.hpp>
 #include <Prism/Application/Shutdown/Drain/Admin.hpp>
 #include <Prism/Application/Shutdown/Drain/BoundOperation.hpp>
 #include <Prism/Application/Shutdown/Drain/GenerationRetirement.hpp>
@@ -42,7 +43,7 @@ namespace Prism::Application::Shutdown
     namespace Net = boost::asio;
 
     /**
-     * @brief 在 root Asio 运行循环退出后 join worker 和管理 controller 并关闭 Diagnose backend。
+     * @brief 控制事件循环退出后补做信号清理，等待线程退出并释放进程资源。
      * @param State 已完成异步停机的应用状态。
      * @details 只能由应用控制线程调用。
      */
@@ -53,6 +54,13 @@ namespace Prism::Application::Shutdown
         {
             if (State->ResourcesFinalized.load(std::memory_order_acquire))
                 return;
+            // 致命错误可能先停掉事件循环，使关闭协程没有机会注销进程信号。
+            if (const auto Signals = Detail::DisarmSignals(*State); !Signals)
+            {
+                (void)State->RecordShutdownFailure(Signals.error());
+                State->FinalizeFailedShutdown();
+                return;
+            }
             const auto OperationsDrained =
                 State->OperationsShutdown.load(std::memory_order_acquire) == ShutdownStage::Completed;
             if (State->ManagementController && OperationsDrained)
@@ -185,14 +193,76 @@ namespace Prism::Application::Shutdown
             (!State->WorkerFatal.load(std::memory_order_acquire) &&
                 !State->ControlContext->Fatal->HasFailure()))
             return {};
-        if (State->ShutdownFailure)
-            return State->ShutdownFailure;
+        if (const auto Recorded = State->LoadShutdownFailure())
+            return Recorded;
         auto ExceptionValue = State->ControlContext->Fatal->Error();
         if (!ExceptionValue && State->WorkerFatal.load(std::memory_order_acquire))
             ExceptionValue = Startup::Detail::FindWorkerFailure(State);
         if (ExceptionValue)
             return ShutdownOperation::FailureFromException(ExceptionValue);
         return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+    }
+
+    /**
+     * @brief 封止新 scoped command，取消并等待在途命令退出后再排空数据面。
+     * @param State 按值保活的应用运行状态。
+     * @param Deadline 本次停机共享的绝对截止时刻。
+     * @return 在途命令在期限内全部退出返回成功，超时返回 Timeout。
+     */
+    [[nodiscard]] inline auto DrainScopedCommands(const std::shared_ptr<App::AppState>& State,
+        const ShutdownDeadline Deadline)
+        -> Net::awaitable<ShutdownOutcome>
+    {
+        auto Executor = co_await Net::this_coro::executor;
+        auto Signal =
+            std::make_shared<Net::experimental::concurrent_channel<void(boost::system::error_code)>>(
+                Executor, 1U);
+        std::vector<std::shared_ptr<Net::cancellation_signal>> Cancels;
+        bool Pending = false;
+        {
+            std::lock_guard Lock(State->ScopedCommandsMutex);
+            State->ScopedCommandsSealed = true;
+            Pending = State->ActiveScopedCommands > 0U;
+            if (Pending)
+            {
+                State->ScopedCommandDrainSignal = Signal;
+                Cancels = State->ScopedCommandCancels;
+            }
+        }
+        for (const auto& Cancel : Cancels)
+        {
+            if (Cancel)
+            {
+                Cancel->emit(Net::cancellation_type::all);
+            }
+        }
+        if (!Pending)
+        {
+            co_return ShutdownOutcome{};
+        }
+        Net::steady_timer Timer(Executor);
+        while (true)
+        {
+            {
+                std::lock_guard Lock(State->ScopedCommandsMutex);
+                if (State->ActiveScopedCommands == 0U)
+                {
+                    State->ScopedCommandDrainSignal.reset();
+                    co_return ShutdownOutcome{};
+                }
+            }
+            const auto Now = std::chrono::steady_clock::now();
+            if (Now >= Deadline)
+            {
+                std::lock_guard Lock(State->ScopedCommandsMutex);
+                State->ScopedCommandDrainSignal.reset();
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Timeout,
+                    std::make_error_code(std::errc::timed_out)});
+            }
+            Timer.expires_at((std::min)(Deadline, Now + std::chrono::milliseconds{10}));
+            boost::system::error_code TimerError;
+            co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
+        }
     }
 
     /**
@@ -213,6 +283,7 @@ namespace Prism::Application::Shutdown
             FatalCause = MarkShutdownDrainFailed(State, *Cause);
         }
         const ShutdownDeadline Deadline = std::chrono::steady_clock::now() + State->ShutdownTimeout;
+        const auto ScopedCommands = co_await DrainScopedCommands(State, Deadline);
         auto DataPlane = co_await DrainApplicationDataPlane(State, Deadline);
         const auto Operations = co_await DrainOperationsServer(State, Deadline);
         if (!DataPlane)
@@ -223,19 +294,23 @@ namespace Prism::Application::Shutdown
         {
             co_return std::unexpected(*FatalCause);
         }
+        if (!ScopedCommands)
+        {
+            co_return std::unexpected(State->LoadShutdownFailure().value_or(ScopedCommands.error()));
+        }
         if (!DataPlane)
         {
-            co_return std::unexpected(State->ShutdownFailure.value_or(DataPlane.error()));
+            co_return std::unexpected(State->LoadShutdownFailure().value_or(DataPlane.error()));
         }
         if (!Operations)
         {
-            co_return std::unexpected(State->ShutdownFailure.value_or(Operations.error()));
+            co_return std::unexpected(State->LoadShutdownFailure().value_or(Operations.error()));
         }
         co_return ShutdownOutcome{};
     }
 
     /**
-     * @brief 执行应用停机并尝试发布唯一终态。
+     * @brief 执行应用停机，撤销信号等待和注册后尝试发布唯一终态。
      * @param State 按值保活的非空运行时。
      * @return 等待停机与终态发布尝试结束；发布失败记录在运行时。
      */
@@ -253,6 +328,14 @@ namespace Prism::Application::Shutdown
             const auto Cause = ShutdownOperation::FailureFromException(ExceptionValue);
             Outcome = std::unexpected(State->RecordShutdownFailure(Cause));
             State->ControlContext->Fatal->Publish(ExceptionValue);
+        }
+        const auto Signals = Detail::DisarmSignals(*State);
+        if (!Signals)
+        {
+            if (Outcome)
+            {
+                Outcome = std::unexpected(Signals.error());
+            }
         }
         const auto Published = co_await PublishShutdownResult(State, std::move(Outcome));
         if (!Published)

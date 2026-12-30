@@ -1,4 +1,7 @@
-/** @file Binding.hpp @brief Trojan 冷认证、generation 与连接退休 owner。 */
+/**
+ * @file Binding.hpp
+ * @brief Trojan 冷认证、generation 与连接退休 owner。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/Credential.hpp>

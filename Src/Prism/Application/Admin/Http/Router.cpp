@@ -1,4 +1,7 @@
-/** @file Router.cpp @brief 类型化管理操作状态机的实现。 */
+/**
+ * @file Router.cpp
+ * @brief 类型化管理操作状态机的实现。
+ */
 #include <Prism/Application/Admin/Detail/QueryNormalize.hpp>
 #include <Prism/Application/Admin/Detail/RouteState.hpp>
 #include <Prism/Application/Admin/Http/Router.hpp>

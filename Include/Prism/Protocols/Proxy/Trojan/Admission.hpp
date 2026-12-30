@@ -1,4 +1,7 @@
-/** @file Admission.hpp @brief Trojan 唯一 bound owner 接入与 session 退休入口。 */
+/**
+ * @file Admission.hpp
+ * @brief Trojan 唯一 bound owner 接入与 session 退休入口。
+ */
 #pragma once
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>

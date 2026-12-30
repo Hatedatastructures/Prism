@@ -1,4 +1,7 @@
-/** @file TraceTiming.hpp @brief TCP listener 接入时钟和初始轨迹事件 owner。 */
+/**
+ * @file TraceTiming.hpp
+ * @brief TCP listener 接入时钟和初始轨迹事件 owner。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Code.hpp>

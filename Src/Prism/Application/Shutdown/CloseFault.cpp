@@ -1,4 +1,7 @@
-/** @file CloseFault.cpp @brief 将关闭失败通知交给 Application 控制 executor。 */
+/**
+ * @file CloseFault.cpp
+ * @brief 将关闭失败通知交给 Application 控制 executor。
+ */
 
 #include <Prism/Application/Shutdown/CloseFault.hpp>
 #include <Prism/Application/Shutdown/Shutdown.hpp>

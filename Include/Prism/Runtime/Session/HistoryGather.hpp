@@ -1,4 +1,7 @@
-/** @file HistoryGather.hpp @brief 在控制线程按资源和时间窗口收集观测。 */
+/**
+ * @file HistoryGather.hpp
+ * @brief 在控制线程按资源和时间窗口收集观测。
+ */
 #pragma once
 
 #include <Prism/Infra/Support/FlowSink.hpp>

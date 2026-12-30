@@ -6,6 +6,7 @@
 
 
 #include <Prism/Application/Admin/Models.hpp>
+#include <Prism/Application/Admin/SessionStore.hpp>
 #include <Prism/Application/Startup/Plan/Generation.hpp>
 #include <Prism/Application/Startup/State.hpp>
 #include <Prism/Application/Startup/Tasks/Errors.hpp>
@@ -16,6 +17,13 @@
 
 namespace Prism::Application::Startup::OperationsPhase
 {
+    /**
+     * @brief 创建管理线程使用的审计回调，事件按产生时的已发布代次归档。
+     * @param Runtime 仅由回调弱引用的运行时，销毁后丢弃待交付事件。
+     * @return 同步复制审计内容并向控制线程投递的回调。停机撤销发布后由控制线程补取最后代次。
+     */
+    [[nodiscard]] auto MakeAuditCallback(const std::shared_ptr<App::AppState>& Runtime)
+        -> Prism::Operations::SessionStore::AuditCallback;
 
     /**
      * @brief 使用存储 owner 的持久实例身份和进程 incarnation 创建管理身份。

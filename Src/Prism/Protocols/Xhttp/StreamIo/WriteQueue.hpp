@@ -285,6 +285,10 @@ namespace Prism::Xhttp::Detail::Detail
         auto NotifyIdle() noexcept
             -> void;
 
+        /** @brief 收尾一次直接写入，衔接后续队列或发布失败状态。 */
+        [[nodiscard]] auto CompleteDirectWrite(std::size_t Written, Prism::Fault::Failure PhysicalFailure)
+            -> Prism::IoResult;
+
         /** @brief 队列及写入任务使用的执行器。 */
         Net::any_io_executor Ex_;
 
@@ -299,6 +303,9 @@ namespace Prism::Xhttp::Detail::Detail
 
         /** @brief 退休状态变化时唤醒 Drain 的单槽通道。 */
         std::shared_ptr<IdleChannel> Idle_;
+
+        /** @brief 直接屏蔽写路径复用的单槽完成通道，关闭时释放。 */
+        std::shared_ptr<CompletionChannel> DirectCompletion_;
 
         /** @brief 流绑定前暂存的拥有型载荷。 */
         std::vector<std::byte> Pending_;

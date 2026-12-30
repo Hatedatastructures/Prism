@@ -42,7 +42,7 @@ namespace
         for (std::size_t Index = 0; Index < Iterations; ++Index)
         {
             Prism::Statistics::FlowDelta Delta(Prism::WorkerId{1});
-            Delta.Add(
+            (void)Delta.Add(
                 {Prism::Statistics::Scope::Account, static_cast<std::uint64_t>(Index % 64 + 1), 1024, 2048});
             if (Delta.Flush(Counters))
             {

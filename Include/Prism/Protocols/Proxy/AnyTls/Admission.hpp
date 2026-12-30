@@ -1,4 +1,7 @@
-/** @file Admission.hpp @brief AnyTLS 入站工厂公开接口。 */
+/**
+ * @file Admission.hpp
+ * @brief AnyTLS 入站工厂公开接口。
+ */
 #pragma once
 
 #include <Prism/Account/Auth/Port.hpp>

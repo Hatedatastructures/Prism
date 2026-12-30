@@ -1,4 +1,7 @@
-/** @file IoInstall.cpp @brief 会话实际载体所有权移交实现。 */
+/**
+ * @file IoInstall.cpp
+ * @brief 会话实际载体所有权移交实现。
+ */
 #include <Prism/Runtime/Session/IoInstall.hpp>
 
 #include <memory>

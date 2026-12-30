@@ -1,4 +1,7 @@
-/** @file UseLedger.hpp @brief 仅存储线程调用的账户预约、累计结算、异常恢复后的人工调整。 */
+/**
+ * @file UseLedger.hpp
+ * @brief 仅存储线程调用的账户预约、累计结算、异常恢复后的人工调整。
+ */
 #pragma once
 #include <Prism/Account/Policy/Calendar.hpp>
 #include <Prism/Account/Usage/Model.hpp>

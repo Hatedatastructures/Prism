@@ -1,4 +1,7 @@
-/** @file MuxClient.hpp @brief 真实 Mux 根会话客户端的连接与测量流程。 */
+/**
+ * @file MuxClient.hpp
+ * @brief 真实 Mux 根会话客户端的连接与测量流程。
+ */
 #pragma once
 
 #include <array>

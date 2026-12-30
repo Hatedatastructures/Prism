@@ -1,4 +1,7 @@
-/** @file Observer.cpp @brief Common 包观察与结束摘要实现。 */
+/**
+ * @file Observer.cpp
+ * @brief Common 包观察与结束摘要实现。
+ */
 
 #include <Prism/Infra/Text/FixedText.hpp>
 #include <Prism/Protocols/Common/Packet/Observer.hpp>

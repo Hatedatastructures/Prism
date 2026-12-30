@@ -207,11 +207,12 @@ namespace Prism::Runtime
             -> WorkerDispatchResult;
 
         /**
-         * @brief 封止指定 generation 的单一 worker admission，并等待其本地 owner 真实退休。
+         * @brief 封止单个工作线程的准入，在其执行器上排空任务、准入回执和拨号服务。
          * @param Id 待退休的 worker 身份。
          * @param Generation 所属的已保留代次。
-         * @return 等待本地任务、admission 和服务排空；组已停止时为 Canceled，身份无效或代次未保留时为 InvalidArgument，其他失败由 worker 返回。
-         * @note 等待期间屏蔽协程取消，调用方须保活本组；不改变全局 Stopping，也不停止其他 worker 或 context。
+         * @return 排空完成或已有排空回执时成功。组已停止返回 Canceled，身份或代次无效返回 InvalidArgument，
+         *         未排空且执行器已停止返回 Blocked，其他失败保留排空或投递错误。
+         * @note 等待期间屏蔽协程取消，调用方须保活本组并持续驱动目标执行器。本操作不停止线程组或执行器。
          */
         [[nodiscard]] auto DrainWorker(Prism::WorkerId Id, Prism::GenerationId Generation)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;

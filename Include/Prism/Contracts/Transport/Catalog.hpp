@@ -1,4 +1,7 @@
-/** @file Catalog.hpp @brief 类型化 传输 回调目录的最终关闭与退休契约。 */
+/**
+ * @file Catalog.hpp
+ * @brief 类型化 传输 回调目录的最终关闭与退休契约。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

@@ -1,4 +1,7 @@
-/** @file Readings.hpp @brief 运行历史、账户用量和目录查询的管理值类型。 */
+/**
+ * @file Readings.hpp
+ * @brief 运行历史、账户用量和目录查询的管理值类型。
+ */
 #pragma once
 
 #include <Prism/Telemetry/Statistics/Analysis/HistogramModels.hpp>

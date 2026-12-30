@@ -1,8 +1,14 @@
-/** @file SessionStore.cpp @brief 管理 API 会话管理与防暴力破解状态机实现。 */
+/**
+ * @file SessionStore.cpp
+ * @brief 管理 API 会话管理与防暴力破解状态机实现。
+ */
 
 #include <Prism/Application/Admin/SessionStore.hpp>
 #include <Prism/Infra/Crypto/Random.hpp>
 #include <Prism/Infra/Text/Hex.hpp>
+
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/use_awaitable.hpp>
 
 #include <openssl/crypto.h>
 #include <openssl/mem.h>
@@ -271,6 +277,11 @@ namespace Prism::Operations
 
     SessionStore::~SessionStore() noexcept
     {
+        if (KdfPool_)
+        {
+            KdfPool_->join();
+            KdfPool_.reset();
+        }
         std::lock_guard Lock(Mutex_);
         for (auto& Entry : Sessions_)
         {
@@ -288,6 +299,51 @@ namespace Prism::Operations
         -> LoginOutcome
     {
         return LoginAt(Password, Peer, std::chrono::steady_clock::now());
+    }
+
+    auto SessionStore::LoginAsync(std::string Password, const boost::asio::ip::address& Peer)
+        -> boost::asio::awaitable<LoginOutcome>
+    {
+        auto WipePassword = [&Password]() noexcept -> void
+        {
+            if (!Password.empty())
+            {
+                OPENSSL_cleanse(Password.data(), Password.size());
+                Password.clear();
+            }
+        };
+        if (KdfInFlight_.load(std::memory_order_acquire))
+        {
+            WipePassword();
+            LoginOutcome Busy;
+            Busy.Status = LoginStatus::Busy;
+            Busy.RetryAfterSeconds = 1ULL;
+            EmitAudit({AuthAuditKind::LoginBusy, Peer.to_string(), {}, 1ULL});
+            co_return Busy;
+        }
+        boost::asio::thread_pool* Pool = nullptr;
+        {
+            std::lock_guard Lock(KdfPoolMutex_);
+            if (!KdfPool_)
+            {
+                KdfPool_ = std::make_unique<boost::asio::thread_pool>(1U);
+            }
+            Pool = KdfPool_.get();
+        }
+        auto Outcome = co_await boost::asio::co_spawn(
+            Pool->get_executor(),
+            [this, Secret = std::move(Password), Peer]() mutable -> boost::asio::awaitable<LoginOutcome>
+            {
+                auto Result = Login(Secret, Peer);
+                if (!Secret.empty())
+                {
+                    OPENSSL_cleanse(Secret.data(), Secret.size());
+                    Secret.clear();
+                }
+                co_return Result;
+            },
+            boost::asio::use_awaitable);
+        co_return Outcome;
     }
 
     auto SessionStore::CheckThrottleLocked(const Prism::Foundation::IngressAddressKey& Key,

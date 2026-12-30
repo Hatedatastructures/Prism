@@ -1,4 +1,7 @@
-/** @file CancelTree.hpp @brief 绑定单一 executor 的侵入式取消树。 */
+/**
+ * @file CancelTree.hpp
+ * @brief 绑定单一 executor 的侵入式取消树。
+ */
 #pragma once
 
 #include <Prism/Infra/Executor/Reaper.hpp>

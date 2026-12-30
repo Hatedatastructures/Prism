@@ -1,4 +1,7 @@
-/** @file Admin.cpp @brief Operations 管理面查询快照构造实现。 */
+/**
+ * @file Admin.cpp
+ * @brief Operations 管理面查询快照构造实现。
+ */
 #include <Prism/Application/Commands/Query/Admin.hpp>
 #include <Prism/Application/Commands/Query/SnapshotBuilder.hpp>
 #include <Prism/Application/Composition/ProtocolCatalog.hpp>
@@ -180,7 +183,11 @@ namespace Prism::Application::OperationsManagementQueries
         if (!State || !State->Events)
             return QueryRes::Unavailable(Correlation);
         using Projection = Prism::Statistics::EventRing::Projection;
-        const auto Fields = Read.IncludeDetails ? Projection::Full : Projection::Metadata;
+        auto Fields = Projection::Metadata;
+        if (Read.IncludeDetails)
+        {
+            Fields = Projection::Full;
+        }
         const auto Choose = [&Read, Fields](const Prism::Statistics::DetailedEvent& Event)
         { return MatchEventProjection(Read, Fields, Event); };
         auto Page = State->Events->Select(Read.Page.Cursor, Read.Page.BoundedLimit(), Choose);

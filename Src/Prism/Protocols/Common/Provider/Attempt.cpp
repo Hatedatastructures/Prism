@@ -1,4 +1,7 @@
-/** @file Attempt.cpp @brief Provider drain attempt 并发回执实现。 */
+/**
+ * @file Attempt.cpp
+ * @brief Provider drain attempt 并发回执实现。
+ */
 
 #include <Prism/Protocols/Common/Provider/Attempt.hpp>
 

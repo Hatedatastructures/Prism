@@ -270,9 +270,16 @@ namespace Prism::Account
 
         ~Gate()
         {
+            Release();
+        }
+
+        auto Release() noexcept
+            -> void
+        {
             if (Value_)
             {
                 Value_->clear(std::memory_order_release);
+                Value_ = nullptr;
             }
         }
 
@@ -627,6 +634,7 @@ namespace Prism::Account
             Credit->Close();
             if (!Credit->Idle())
             {
+                Guard.Release();
                 co_return co_await Delay(std::chrono::milliseconds{1});
             }
             const auto Settled = co_await CheckpointCredit(true);

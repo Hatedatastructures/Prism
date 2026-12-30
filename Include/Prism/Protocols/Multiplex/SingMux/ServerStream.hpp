@@ -1,4 +1,7 @@
-/** @file ServerStream.hpp @brief sing-mux typed target 与首次响应的可靠 child owner。 */
+/**
+ * @file ServerStream.hpp
+ * @brief sing-mux typed target 与首次响应的可靠 child owner。
+ */
 #pragma once
 #include <Prism/Contracts/Io/Result.hpp>
 #include <Prism/Infra/Fault/Code.hpp>

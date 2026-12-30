@@ -1,4 +1,7 @@
-/** @file Metric.hpp @brief 真实采样与观察计数的有界 JSON 序列化接口。 */
+/**
+ * @file Metric.hpp
+ * @brief 真实采样与观察计数的有界 JSON 序列化接口。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Http/JsonWriter.hpp>

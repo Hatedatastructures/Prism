@@ -1,4 +1,7 @@
-/** @file Admission.cpp @brief VMess 入站数据面投影实现。 */
+/**
+ * @file Admission.cpp
+ * @brief VMess 入站数据面投影实现。
+ */
 #include <Prism/Contracts/Transport/MuxRootTicket.hpp>
 #include <Prism/Network/Transport/Stream/ReplayIo.hpp>
 #include <Prism/Protocols/Common/Address.hpp>

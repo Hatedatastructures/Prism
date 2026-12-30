@@ -1,4 +1,7 @@
-/** @file IoAdapter.hpp @brief 明确选定普通 IoTransport 的有主字节流。 */
+/**
+ * @file IoAdapter.hpp
+ * @brief 明确选定普通 IoTransport 的有主字节流。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Io/Traits.hpp>
@@ -73,8 +76,7 @@ namespace Prism::Transport
          * @param Upstream 共享持有的下层载体；为空时回退默认构造执行器。
          */
         explicit LayeredTransport(SharedIoTransport Upstream)
-            : Prism::IoTransport(Upstream ? Upstream->Executor() : Net::any_io_executor{}),
-              NextLayer_(std::move(Upstream))
+            : Prism::IoTransport(ResolveExecutor(Upstream)), NextLayer_(std::move(Upstream))
         {
         }
 
@@ -159,5 +161,21 @@ namespace Prism::Transport
     protected:
         /** @brief 共享持有的下层载体。 */
         SharedIoTransport NextLayer_{};
+
+    private:
+        /**
+         * @brief 提取下层载体的执行器。
+         * @param Upstream 调用期间借用的下层载体指针。
+         * @return 下层非空时返回其执行器，否则返回默认构造执行器。
+         */
+        [[nodiscard]] static auto ResolveExecutor(const SharedIoTransport& Upstream)
+            -> Net::any_io_executor
+        {
+            if (Upstream)
+            {
+                return Upstream->Executor();
+            }
+            return Net::any_io_executor{};
+        }
     };
 } // namespace Prism::Transport

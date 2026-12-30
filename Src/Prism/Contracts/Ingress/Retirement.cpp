@@ -1,4 +1,7 @@
-/** @file Retirement.cpp @brief 单条入站传输的真实 close/drain 实现。 */
+/**
+ * @file Retirement.cpp
+ * @brief 单条入站传输的真实 close/drain 实现。
+ */
 #include <Prism/Contracts/Ingress/Retirement.hpp>
 #include <Prism/Contracts/Io/TransportAction.hpp>
 

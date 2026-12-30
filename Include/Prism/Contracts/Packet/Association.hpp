@@ -1,4 +1,7 @@
-/** @file Association.hpp @brief 可复用 UDP 出站 association 的类型化契约。 */
+/**
+ * @file Association.hpp
+ * @brief 可复用 UDP 出站 association 的类型化契约。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

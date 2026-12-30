@@ -31,7 +31,7 @@ namespace Prism::Trusttunnel::Detail
         if (!Wire)
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
         if (Queued)
-            co_return co_await Wire->FlushControl();
+            co_return Wire->PostControl();
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
@@ -61,6 +61,12 @@ namespace Prism::Trusttunnel::Detail
             explicit Http2RelayByteStream(std::shared_ptr<H2Carrier> Owner) noexcept
                 : Owner_(std::move(Owner))
             {
+            }
+
+            [[nodiscard]] auto TryReadSomeSync(std::span<std::byte> Buffer) noexcept
+                -> std::optional<Prism::IoResult> override
+            {
+                return Owner_->TryReadPartialSync(Buffer);
             }
 
             [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
@@ -201,15 +207,36 @@ namespace Prism::Trusttunnel::Detail
             CloseLocal();
             return;
         }
-        if (!ReadOverflow_.empty())
-            ReadOverflow_.insert(ReadOverflow_.end(), Data.begin(), Data.end());
-        else
+        constexpr std::size_t ChunkLimit = 64U * 1024U;
+        constexpr std::size_t InitialReserve = 16U * 1024U;
+        std::size_t Offset = 0U;
+        while (Offset < Data.size())
         {
-            std::vector<std::byte> Copy(Data.begin(), Data.end());
-            if (!Notify_.try_send(boost::system::error_code{}, std::move(Copy)))
-                ReadOverflow_.insert(ReadOverflow_.end(), Data.begin(), Data.end());
+            if (Rx_.empty() || Rx_.back().size() >= ChunkLimit)
+            {
+                if (!SpareRxPool_.empty())
+                {
+                    auto Recycled = std::move(SpareRxPool_.back());
+                    SpareRxPool_.pop_back();
+                    Recycled.clear();
+                    Rx_.push_back(std::move(Recycled));
+                }
+                else
+                {
+                    Rx_.emplace_back();
+                    const auto Initial =
+                        (std::min)(ChunkLimit, (std::max)(InitialReserve, Data.size() - Offset));
+                    Rx_.back().reserve(Initial);
+                }
+            }
+            auto& Chunk = Rx_.back();
+            const auto Count = (std::min)(ChunkLimit - Chunk.size(), Data.size() - Offset);
+            const auto Part = Data.subspan(Offset, Count);
+            Chunk.insert(Chunk.end(), Part.begin(), Part.end());
+            Offset += Count;
         }
         BufferedBytes_ += Data.size();
+        (void)Notify_.try_send(boost::system::error_code{});
     }
 
     void H2Carrier::NotifyEof()
@@ -217,11 +244,8 @@ namespace Prism::Trusttunnel::Detail
         RemoteEnded_ = true;
         if (!Closed_ && !TerminalError_ && !DrainTerminal_ && !Eof_)
         {
-            if (!ReadOverflow_.empty() ||
-                !Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{}))
-            {
-                EofPending_ = true;
-            }
+            EofPending_ = true;
+            (void)Notify_.try_send(boost::system::error_code{});
         }
     }
 
@@ -235,7 +259,7 @@ namespace Prism::Trusttunnel::Detail
         TerminalError_ = Prism::Fault::ToNative(Failure);
         DrainTerminal_ = false;
         DiscardReceive();
-        (void)Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{});
+        (void)Notify_.try_send(boost::system::error_code{});
     }
 
     auto H2Carrier::NotifyReadTerminal(Prism::Fault::Failure Failure)
@@ -252,8 +276,7 @@ namespace Prism::Trusttunnel::Detail
         DrainTerminal_ = true;
         Eof_ = false;
         EofPending_ = false;
-        if (ReadOverflow_.empty())
-            (void)Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{});
+        (void)Notify_.try_send(boost::system::error_code{});
     }
 
     auto H2Carrier::NotifyReset(Prism::Fault::Failure Failure)
@@ -374,13 +397,95 @@ namespace Prism::Trusttunnel::Detail
         -> void
     {
         const auto Discarded = std::exchange(BufferedBytes_, 0U);
-        std::vector<std::byte>{}.swap(ReadCurrent_);
-        std::vector<std::byte>{}.swap(ReadOverflow_);
+        Rx_.clear();
+        std::vector<std::vector<std::byte>>{}.swap(SpareRxPool_);
         ReadOffset_ = 0;
-        while (Notify_.try_receive([](boost::system::error_code, std::vector<std::byte>) {}))
-        {
-        }
         DiscardCredit(Discarded);
+    }
+
+    auto H2Carrier::DrainRxInto(std::span<std::byte> Buffer) noexcept
+        -> std::size_t
+    {
+        constexpr std::size_t MaxRetainedChunkBytes = 64U * 1024U;
+        constexpr std::size_t MaxSpareChunks = 4U;
+        std::size_t Count = 0U;
+        while (!Rx_.empty() && Count < Buffer.size())
+        {
+            auto& Front = Rx_.front();
+            const auto Remaining = Front.size() - ReadOffset_;
+            const auto Part = (std::min)(Buffer.size() - Count, Remaining);
+            std::memcpy(Buffer.data() + Count, Front.data() + ReadOffset_, Part);
+            Count += Part;
+            ReadOffset_ += Part;
+            if (ReadOffset_ == Front.size())
+            {
+                if (SpareRxPool_.size() < MaxSpareChunks && Front.capacity() != 0U &&
+                    Front.capacity() <= MaxRetainedChunkBytes)
+                {
+                    Front.clear();
+                    try
+                    {
+                        SpareRxPool_.push_back(std::move(Front));
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                Rx_.pop_front();
+                ReadOffset_ = 0U;
+            }
+        }
+        BufferedBytes_ -= Count;
+        return Count;
+    }
+
+    auto H2Carrier::ReturnReadCreditSync(const std::size_t Bytes) noexcept
+        -> std::expected<void, Prism::Fault::Failure>
+    {
+        if (Bytes == 0U || CreditReturnedOnReset_ || !DiscardFunction_ || StreamId_ < 0)
+            return {};
+        try
+        {
+            return DiscardFunction_(StreamId_, Bytes);
+        }
+        catch (...)
+        {
+            return std::unexpected(
+                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+        }
+    }
+
+    auto H2Carrier::TryReadPartialSync(std::span<std::byte> Buffer) noexcept
+        -> std::optional<Prism::IoResult>
+    {
+        if (Buffer.empty())
+            return Prism::IoResult{};
+        if (TerminalError_ && !DrainTerminal_)
+            return Prism::IoResult{0U, Prism::Fault::FromNative(TerminalError_)};
+        if (Rx_.empty())
+        {
+            if (TerminalError_ && DrainTerminal_)
+                return Prism::IoResult{0U, Prism::Fault::FromNative(TerminalError_)};
+            if (Closed_ && !DrainTerminal_)
+                return Prism::IoResult{0U, Prism::Fault::FromNative(std::make_error_code(std::errc::not_connected))};
+            if (Eof_ || EofPending_)
+            {
+                EofPending_ = false;
+                Eof_ = true;
+                return Prism::IoResult{0U, Prism::Fault::FromNative(make_error_code(Prism::Error::UnexpectedEof))};
+            }
+            return std::nullopt;
+        }
+        if (ConsumeFunction_ && !DiscardFunction_ && !CreditReturnedOnReset_)
+            return std::nullopt;
+        const auto Count = DrainRxInto(Buffer);
+        if (DiscardFunction_ && !CreditReturnedOnReset_)
+        {
+            const auto Credit = ReturnReadCreditSync(Count);
+            if (!Credit)
+                NotifyReadTerminal(Credit.error());
+        }
+        return Prism::IoResult{Count, {}};
     }
 
     auto H2Carrier::ReadPartial(std::span<std::byte> Buffer, std::error_code& Error)
@@ -394,9 +499,9 @@ namespace Prism::Trusttunnel::Detail
             Error = TerminalError_;
             co_return 0;
         }
-        while (ReadOffset_ >= ReadCurrent_.size())
+        while (Rx_.empty())
         {
-            if (TerminalError_ && (!DrainTerminal_ || (!Notify_.ready() && ReadOverflow_.empty())))
+            if (TerminalError_)
             {
                 Error = TerminalError_;
                 co_return 0;
@@ -406,28 +511,16 @@ namespace Prism::Trusttunnel::Detail
                 Error = std::make_error_code(std::errc::not_connected);
                 co_return 0;
             }
-            if (Eof_)
-            {
-                Error = make_error_code(Prism::Error::UnexpectedEof);
-                co_return 0;
-            }
-            if (!Notify_.ready() && !ReadOverflow_.empty())
-            {
-                ReadCurrent_ = std::move(ReadOverflow_);
-                ReadOverflow_.clear();
-                ReadOffset_ = 0;
-                break;
-            }
-            if (EofPending_ && !Notify_.ready())
+            if (Eof_ || EofPending_)
             {
                 EofPending_ = false;
                 Eof_ = true;
                 Error = make_error_code(Prism::Error::UnexpectedEof);
                 co_return 0;
             }
+            Notify_.reset();
             boost::system::error_code ChannelError;
-            auto Receive = Notify_.async_receive(Net::redirect_error(Net::use_awaitable, ChannelError));
-            auto Block = co_await std::move(Receive);
+            co_await Notify_.async_receive(Net::redirect_error(Net::use_awaitable, ChannelError));
             if (ChannelError)
             {
                 if (TerminalError_)
@@ -443,31 +536,24 @@ namespace Prism::Trusttunnel::Detail
                 Error = TerminalError_;
                 co_return 0;
             }
-            if (Block.empty())
-            {
-                if (TerminalError_)
-                {
-                    Error = TerminalError_;
-                    co_return 0;
-                }
-                Eof_ = true;
-                Error = make_error_code(Prism::Error::UnexpectedEof);
-                co_return 0;
-            }
-            ReadCurrent_ = std::move(Block);
-            ReadOffset_ = 0;
         }
         // 一旦复制前缀，消费信用与结果交付不能被取消拆开。
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        const auto Count = (std::min)(Buffer.size(), ReadCurrent_.size() - ReadOffset_);
-        std::memcpy(Buffer.data(), ReadCurrent_.data() + ReadOffset_, Count);
-        ReadOffset_ += Count;
-        BufferedBytes_ -= Count;
-        if (ConsumeFunction_ && !CreditReturnedOnReset_)
+        const auto Count = DrainRxInto(Buffer);
+        if (!CreditReturnedOnReset_)
         {
-            const auto Credit = co_await ConsumeFunction_(StreamId_, Count);
-            if (!Credit)
-                NotifyReadTerminal(Credit.error());
+            if (DiscardFunction_)
+            {
+                const auto Credit = ReturnReadCreditSync(Count);
+                if (!Credit)
+                    NotifyReadTerminal(Credit.error());
+            }
+            else if (ConsumeFunction_)
+            {
+                const auto Credit = co_await ConsumeFunction_(StreamId_, Count);
+                if (!Credit)
+                    NotifyReadTerminal(Credit.error());
+            }
         }
         co_return Count;
     }
@@ -496,6 +582,54 @@ namespace Prism::Trusttunnel::Detail
         {
             PendingWrite_.insert(PendingWrite_.end(), Buffer.begin(), Buffer.end());
             co_return WriteResult{Buffer.size(), {}};
+        }
+        // 写路径空闲时直连 WriteFunction_ 零拷贝借用写入，省去每写队列副本、通道和 WriteLoop 重起开销。
+        if (!WriterRunning_ && WriteQueue_.empty())
+        {
+            co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+            WriterRunning_ = true;
+            struct DirectWriterRelease final
+            {
+                H2Carrier* Owner;
+
+                ~DirectWriterRelease() noexcept
+                {
+                    Owner->WriterRunning_ = false;
+                    if (!Owner->Closed_ && !Owner->WriteQueue_.empty())
+                    {
+                        try
+                        {
+                            Owner->StartWriter();
+                        }
+                        catch (...)
+                        {
+                            Owner->NotifyOutputFailure(
+                                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+                            Owner->CloseCarrier();
+                        }
+                    }
+                }
+            } Guard{this};
+
+            WriteResult Result;
+            try
+            {
+                const auto Written = co_await WriteFunction_(StreamId_, Buffer);
+                if (!Written)
+                    Result.Failure = Written.error();
+                else
+                    Result.Bytes = Buffer.size();
+            }
+            catch (...)
+            {
+                Result.Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+            }
+            if (Result.Failure.Failed())
+            {
+                NotifyOutputFailure(Result.Failure);
+                CloseCarrier();
+            }
+            co_return Result;
         }
         auto Request = std::make_shared<WriteRequest>(WriteRequestOptions{Executor_, StreamId_, Buffer});
         WriteQueue_.push_back(Request);

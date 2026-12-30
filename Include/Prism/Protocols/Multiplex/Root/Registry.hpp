@@ -1,4 +1,7 @@
-/** @file Registry.hpp @brief 以预创建节点强持有未退休 mux root。 */
+/**
+ * @file Registry.hpp
+ * @brief 以预创建节点强持有未退休 mux root。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Protocols/Multiplex/Root/Session.hpp>

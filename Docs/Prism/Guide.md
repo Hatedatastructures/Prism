@@ -45,7 +45,7 @@ flowchart LR
 
 ## 一条普通 TCP 连接
 
-[WorkGroup::ListenerCursor](../../Src/Prism/Runtime/WorkGroup.cpp) 为每个 TCP 监听器分配错开的起点，之后各端口独立轮转。Windows 每个端口并发预挂 4 个接收请求，分开轮转可以避免各端口的同一接收位置总是选中同一个线程。多线程时先检查轮到的线程，有排队或活跃准入时再比较另一个可接收线程。排空的线程不再作为新目标。等待 accept 时目标可能变化，监听器在真正交接前复核。选中只决定执行域，代次和准入回执仍在 [AdmitOwner](../../Src/Prism/Runtime/Control/AdmissionOwner.cpp) 校验。只有一个工作线程时直接使用它。
+[WorkGroup::ListenerCursor](../../Src/Prism/Runtime/WorkGroup.cpp) 为每个 TCP 监听器分配错开的起点，之后各端口独立轮转。Windows 每个端口并发预挂 16 个接收请求，分开轮转可以避免各端口的同一接收位置总是选中同一个线程。多线程时先检查轮到的线程，有排队或活跃准入时再比较另一个可接收线程。排空的线程不再作为新目标。等待 accept 时目标可能变化，监听器在真正交接前复核。选中只决定执行域，代次和准入回执仍在 [AdmitOwner](../../Src/Prism/Runtime/Control/AdmissionOwner.cpp) 校验。只有一个工作线程时直接使用它。
 
 会话工厂显式返回 `ResourceUnavailable` 时，监听器关闭这条连接，排空后归还额度，继续接受下一条连接。工厂返回其他错误或抛出异常时，监听器将错误交给 `OnFailure`。应用用此回调发起停机。
 
@@ -82,7 +82,7 @@ TcpListen::AcceptLoop
 
 多个内层候选共用一个 TLS 承载时，`ProfileBuilder` 可以组装一层 `InnerProtocolFactory`。外层接入后，这个工厂在解包后的流上选中并调用内层协议。查这种组合从 `MakeInnerProtocolDispatch()` 开始。 [外层候选构造](../../Src/Prism/Application/Composition/Recognition/ProfileBuilder.cpp) · [内层接入](../../Src/Prism/Runtime/Recognition/InnerRoute.cpp)
 
-内层探测当前最多保留 64 KiB，每次读取窗口为 4 KiB；它没有继承外层 profile 的截止时间和认证试探预算。预读终态保留原始领域码与 Native，并随已读取前缀交付。
+内层探测当前最多保留 64 KiB，每次读取窗口为 2 KiB，并执行 5 秒总截止时间、单候选拒绝缓存与 32 次准备试探预算上限。预读终态保留原始领域码与 Native，并随已读取前缀交付。
 
 ### 进入 SOCKS5 模块之后
 
@@ -125,6 +125,10 @@ flowchart TD
 
 `DataRelay::RunStream()` 使用 `SessionServices::Dial` 拨号。该服务通过 `WorkerDial` 进入 `Dialer`，查询 DNS 并连接目标。Runtime 把 `DialStream`、协议装饰动作和一次性应答交给 `Network::Relay::Run()`。Net 准备并登记出站载体，在入站执行域交付回复，等回复的操作回调退栈后再预约转发。 [会话数据面](../../Src/Prism/Runtime/Session/DataRelay.cpp) · [拨号交付类型](../../Include/Prism/Network/Dialer/Stream.hpp) · [DNS 与拨号](../../Src/Prism/Network/Dialer.cpp)
 
+[解析器](../../Src/Prism/Network/Dns/ResolverState.cpp)先在调用方检查数值地址、冻结规则和共享缓存。未命中时进入串行执行域，复查存活状态和缓存。规范化或别名改变了名称时，再按新名称检查字面量和规则。[合并器](../../Include/Prism/Network/Dns/Coalescer.hpp)只为新查询创建拥有型键。最后一位等待者退出时可立即移除已发布的查询，重复清理不会影响后来发起的同名查询。
+
+[UDP 上游传输](../../Src/Prism/Network/Dns/Detail/Upstream/PacketLink.hpp)收包后关闭单次套接字。[单上游查询](../../Src/Prism/Network/Dns/Detail/Resolve/QueryExec.hpp)确认应答匹配且被截断后，按原截止时刻继续 TCP 查询。
+
 `Network::Relay::Run()` 经 `RelaySession` 对实际载体链进行预约；满足移交条件时由 `RelayLane` 驱动两端字节流，并在真实退栈后归还预约。原生出站且两端无 TLS 时，准备失败可归还未提交预约并回退通用双泵；已提交的流在关闭与退休完成前保持 owner。 [载体链预约](../../Src/Prism/Network/Transport/Relay/Session.cpp) · [唯一转发入口](../../Src/Prism/Network/Relay.cpp)
 
 TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存已移交的明文前缀和粘滞终态，底层读、写和半关闭在 TLS 流自己的执行域推进。 [TLS 激活](../../Src/Prism/Network/Transport/Encrypted.cpp) · [前缀交付](../../Src/Prism/Network/Transport/Stream/PrefixIo.cpp)
@@ -136,7 +140,7 @@ TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存�
 | [`PreviewIo`](../../Include/Prism/Network/Transport/Stream/PreviewIo.hpp) | 让下一层先读到预读前缀，再继续读底层传输。`ProbeBuf::Replay()` 在有预读或读取终态时创建它。 |
 | [`ByteStream`](../../Include/Prism/Network/Transport/Stream/ByteStream.hpp) / [`TcpStream`](../../Include/Prism/Network/Transport/Stream/TcpStream.hpp) | 单 owner 字节流接口与 TCP 实现，供连接字节泵驱动。 |
 | [`RelaySession`](../../Include/Prism/Network/Transport/Relay/Session.hpp) | 在载体的原执行域预约并借用可直接读取或移交的载体链，保留预读和收尾所需的状态。 |
-| [`RelaySessionRetirement`](../../Src/Prism/Network/Transport/Relay/Session.cpp) | 持有原生转发预约，在原 worker 确认关闭和归还。worker 暂停时由 `CloseStore` 保留，恢复后在原执行域重试。 |
+| [`RelaySessionRetirement`](../../Src/Prism/Network/Transport/Relay/SessionRetire/Retirement.cpp) | 持有原生转发预约，在原 worker 确认关闭和归还。worker 暂停时由 `CloseStore` 保留，恢复后在原执行域重试。 |
 | [`RelayLane`](../../Include/Prism/Network/Transport/Relay/Lane.hpp) | 驱动一条连接的两个方向各自读写，维护缓冲、空闲超时、写半关闭以及退出等待。 |
 | [`BytePool`](../../Include/Prism/Infra/Memory/Pool/Bytes.hpp) / [`BufferPool`](../../Include/Prism/Network/Transport/Relay/BufferPool.hpp) | 进程内共享的字节资源与 worker 上的转发缓冲租约。查 worker 如何取得它们，见 [Worker 构造](../../Src/Prism/Runtime/Worker.cpp)。 |
 
@@ -154,9 +158,13 @@ TCP 会话在入站准入结束时报告认证结果。QUIC Registry 在接纳�
 | [`Socks5::UdpAssoc`](../../Src/Prism/Protocols/Proxy/Socks5/Packet/Association.cpp) | 走 TCP `UDP ASSOCIATE` 创建的协议会话。它绑定关联专用的 UDP 端口，通过控制连接回复地址，随后处理 SOCKS5 数据报及控制连接退出。 [端口绑定](../../Src/Prism/Protocols/Proxy/Socks5/Packet/AssociationGate.cpp) |
 | [`AssocFactory`](../../Src/Prism/Network/Packet/AssociationFactory.cpp) | Net 创建协议持有的 UDP 出站关联。关联负责向数值目标发送、接收允许来源的回包，并在关闭时确认已接纳操作退出。 |
 
+多协议共用 QUIC 入口时，`QuicRegistry` 在监听执行域按创建顺序回收超过五秒的多包暂存。新接纳和[应用维护](../../Src/Prism/Application/Shutdown/Shutdown.hpp)都可以触发检查。维护定时器以 500 毫秒为间隔，实际回收还取决于控制线程和监听执行器的调度。排空与关闭会[清空余下记录](../../Src/Prism/Network/Boundary/Quic/Registry.cpp)。
+
 ## 管理、重载与关闭
 
 管理入口由 [`Operations::Controller`](../../Include/Prism/Application/Admin/Controller.hpp) 持有独立管理线程、`HttpServer` 和 `Router`。`HttpServer` 管理 HTTP listener 与连接，`Router` 将类型化查询或命令交给启动时装入的 handler。实际读取 Runtime 状态、执行配置重载等操作由 `Application` 的 handler 完成。 [HTTP listener](../../Include/Prism/Application/Admin/Http/Server.hpp) · [路由接口](../../Include/Prism/Application/Admin/Http/Router.hpp) · [Application 装入的 handler](../../Src/Prism/Application/Commands/Startup.hpp)
+
+[管理审计回调](../../Src/Prism/Application/Startup/Tasks/Operations.cpp)在管理线程从发布器读取当时的代次标识，把脱敏事件按值投递到控制线程。控制线程补全进程标识并写入事件环。若停机已经清空发布器，只有控制线程可以读取最后的配置代次。
 
 管理服务启动和配置发布时，[管理查询](../../Src/Prism/Application/Commands/Query/Admin.cpp) 为当前代次配置账户、工作线程、协议和端口的索引。[控制线程的历史采样](../../Src/Prism/Runtime/HistoryGather.cpp) 只处理已消费的数值观察，按资源与指标建立有界时间桶。常驻流量计数器使用各精度共用的采样时段，历史只为实际观察到的增量保留资源记录。淘汰时连同对应时段一起移除。延迟按原桶索引采样，归档只存放首尾非空桶间的计数、真实最大值和超范围样本数。批量读取保持请求顺序。参见[查询实现](../../Src/Prism/Application/Commands/Query/Readings.cpp)和[响应编码](../../Src/Prism/Application/Admin/Routes/Json/Readings.cpp)。
 
@@ -177,11 +185,13 @@ TCP 会话在入站准入结束时报告认证结果。QUIC Registry 在接纳�
 
 进程级关闭从 `ShutdownRuntime()` 开始，协调入口、协议绑定、worker 和管理服务。单条 TCP 会话的关闭从 `Session::Run()` 返回前的收尾代码开始，具体 I/O 退出再沿 `ActTrans` 或协议 owner 追。 [进程停机](../../Src/Prism/Application/Shutdown/Shutdown.hpp) · [会话关闭](../../Src/Prism/Runtime/Session/Session.cpp) · [所有权与异步生命周期](../Standards/Ownership.md)
 
+排查单个工作线程的排空时，从 [WorkGroup::DrainWorker](../../Src/Prism/Runtime/WorkGroup.cpp) 跟到 [Worker::Shutdown](../../Src/Prism/Runtime/Worker.cpp)。控制线程等待工作线程交回结果。进程级停机和启动回滚都在[发布关闭回执](../../Src/Prism/Application/Shutdown/Coordinator/StopRun.hpp)前[取消等待并注销信号](../../Src/Prism/Application/Shutdown/Coordinator/RunResource.hpp)。
+
 ### 按连接和执行线程回收资源
 
 [H2Mux 读循环](../../Src/Prism/Protocols/Multiplex/H2Mux/Server.cpp) 记录连接终态。[根会话](../../Src/Prism/Protocols/Multiplex/RootLife.cpp) 等待实际退休后再交付本次运行结果。[关闭存储](../../Src/Prism/Infra/Executor/CloseStore.cpp) 查询失败保活对象时只读退休标记，实际释放由[应用状态](../../Src/Prism/Application/Startup/State.cpp)发起。
 
-[内存维护](../../Src/Prism/Application/Shutdown/Shutdown.hpp) 在控制线程按预算回收空闲字节段，并由各 [worker](../../Src/Prism/Runtime/Worker.cpp) 归还本地中继缓存和空闲 PMR 池。[Windows 分配器](../../Src/Prism/Application/FastAllocator.cpp) 在原分配线程合并远端归还，8 KiB 页全部空闲后可以撤销提交。Windows 可执行程序的[清单](../../Src/Prism/Application/Prism.manifest)为支持分段堆的系统启用此选项。
+[内存维护](../../Src/Prism/Application/Shutdown/Shutdown.hpp) 在控制线程按预算回收空闲字节段，并由各 [worker](../../Src/Prism/Runtime/Worker.cpp) 归还本地中继缓存和空闲 PMR 池。[Windows 分配器](../../Src/Prism/Application/FastAllocator.cpp) 在原分配线程合并远端归还，32 KiB 页全部空闲后可以撤销提交。Windows 可执行程序的[清单](../../Src/Prism/Application/Prism.manifest)为支持分段堆的系统启用此选项。
 
 ## 从重构前的名字找实现
 

@@ -12,6 +12,10 @@ namespace Prism::Application::Storage
     auto UseLedger::ResolveCycle(const Account::UsageCycleRequest& Request)
         -> std::expected<Account::UsageCycle, Fault::Failure>
     {
+        if (Request.AccountKey.empty())
+        {
+            return Invalid();
+        }
         Prism::Storage::Transaction Transaction(Database_);
         auto Row = Database_.Prepare(
             "SELECT current_start,current_end,active_kind,active_offset,pending_kind,pending_offset FROM "

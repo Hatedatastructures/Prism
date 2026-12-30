@@ -1,4 +1,7 @@
-/** @file ProvAcct.hpp @brief 协议测试使用的真实账户和准入发布夹具。 */
+/**
+ * @file ProvAcct.hpp
+ * @brief 协议测试使用的真实账户和准入发布夹具。
+ */
 #pragma once
 
 #include <Prism/Account/Account.hpp>

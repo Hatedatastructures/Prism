@@ -1,4 +1,7 @@
-/** @file WorkerMemory.cpp @brief worker 内存跟踪 service 生命周期实现。 */
+/**
+ * @file WorkerMemory.cpp
+ * @brief worker 内存跟踪 service 生命周期实现。
+ */
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Resource/WorkerMemory.hpp>
 

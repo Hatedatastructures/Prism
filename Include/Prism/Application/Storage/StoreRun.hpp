@@ -1,4 +1,7 @@
-/** @file StoreRun.hpp @brief 两库、实例身份、单写目录与异步关闭的进程级所有者。 */
+/**
+ * @file StoreRun.hpp
+ * @brief 两库、实例身份、单写目录与异步关闭的进程级所有者。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Resource/Executor.hpp>
@@ -127,6 +130,19 @@ namespace Prism::Application::Storage
         auto Join()
             -> void;
 
+        /** @brief 致命停机路径强制停止存储线程并释放数据库及目录锁。 */
+        auto ForceStopAndJoin() noexcept
+            -> void;
+
+        /**
+         * @brief 在存储线程裁剪已结束预约并做有界 WAL 检查点。
+         * @param BeforeCycleEnd 早于该截止时刻的已结束预约将被裁剪。
+         * @param Limit 单次裁剪的记录上限。
+         * @return 维护完成后返回裁剪记录数，失败返回 typed failure。
+         */
+        [[nodiscard]] auto Maintain(std::int64_t BeforeCycleEnd, std::size_t Limit)
+            -> boost::asio::awaitable<std::expected<std::uint64_t, Fault::Failure>>;
+
     private:
         /**
          * @brief 使用数据库生成随机标识。
@@ -168,8 +184,6 @@ namespace Prism::Application::Storage
 
         /** @brief 打开时提供的存储配置。 */
         StorageOptions Options_;
-        /** @brief 专用于数据库工作的执行域。 */
-        std::shared_ptr<Resource::Storage::Executor> Domain_;
         /** @brief 防止多个进程同时写入存储目录的锁。 */
         std::unique_ptr<Detail::DirLock> Lock_;
         /** @brief 账户用量账本数据库。 */
@@ -180,5 +194,7 @@ namespace Prism::Application::Storage
         std::string InstanceKey_;
         /** @brief 本次运行标识。 */
         std::string Incarnation_;
+        /** @brief 专用于数据库工作的执行域，须最后声明以便析构时先汇合线程再关库。 */
+        std::shared_ptr<Resource::Storage::Executor> Domain_;
     };
 } // namespace Prism::Application::Storage

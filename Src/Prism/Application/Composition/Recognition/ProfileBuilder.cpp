@@ -1,4 +1,7 @@
-/** @file ProfileBuilder.cpp @brief Recognition profile 与 winner resolver 装配实现。 */
+/**
+ * @file ProfileBuilder.cpp
+ * @brief Recognition profile 与 winner resolver 装配实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/CandidateFactory.hpp>
 #include <Prism/Application/Composition/Recognition/ProfileBuilder.hpp>

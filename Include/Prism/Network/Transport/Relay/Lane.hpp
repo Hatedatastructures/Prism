@@ -1,4 +1,7 @@
-/** @file Lane.hpp @brief 两个有序字节流之间的双向连接泵。 */
+/**
+ * @file Lane.hpp
+ * @brief 两个有序字节流之间的双向连接泵。
+ */
 #pragma once
 
 #include <Prism/Infra/Support/FlowSink.hpp>

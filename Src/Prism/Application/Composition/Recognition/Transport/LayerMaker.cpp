@@ -1,4 +1,7 @@
-/** @file LayerMaker.cpp @brief TLS 传输 与内层候选的冷装配。 */
+/**
+ * @file LayerMaker.cpp
+ * @brief TLS 传输 与内层候选的冷装配。
+ */
 
 #include <Prism/Application/Composition/Recognition/Transport/LayerMaker.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/TlsFactory.hpp>

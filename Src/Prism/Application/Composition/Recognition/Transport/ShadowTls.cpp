@@ -1,4 +1,7 @@
-/** @file ShadowTls.cpp @brief ShadowTLS 传输 配置适配实现。 */
+/**
+ * @file ShadowTls.cpp
+ * @brief ShadowTLS 传输 配置适配实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/ShadowTls.hpp>

@@ -1,4 +1,7 @@
-/** @file PasswordHash.cpp @brief BoringSSL scrypt 管理员密码哈希与校验实现。 */
+/**
+ * @file PasswordHash.cpp
+ * @brief BoringSSL scrypt 管理员密码哈希与校验实现。
+ */
 
 #include <Prism/Infra/Crypto/PasswordHash.hpp>
 #include <Prism/Infra/Crypto/Random.hpp>

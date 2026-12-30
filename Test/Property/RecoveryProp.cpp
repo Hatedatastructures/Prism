@@ -4,12 +4,17 @@
  */
 #include <Prism/Application/Assembly/Network.hpp>
 #include <Prism/Application/Commands/Query/Admin.hpp>
+#include <Prism/Application/Commands/Startup.hpp>
+#include <Prism/Application/Shutdown/Shutdown.hpp>
 #include <Prism/Application/Startup/State.hpp>
+#include <Prism/Application/Startup/Tasks/Operations.hpp>
 #include <Prism/Contracts/Services/Quic.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Executor/CloseStore.hpp>
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Infra/Memory/Pool/Idle.hpp>
+#include <Prism/Network/Dns/Detail/Upstream/PacketLink.hpp>
+#include <Prism/Network/Dns/TryExpiry.hpp>
 #include <Prism/Network/Dns/Upstream/Upstream.hpp>
 #include <Prism/Protocols/Multiplex/H2Mux/Server.hpp>
 #include <Prism/Protocols/Multiplex/Session/State.hpp>
@@ -22,16 +27,22 @@
 
 #include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
 #include <TestSupport/Fixtures/Stream/MemStream.hpp>
+#include <TestSupport/Prism/Ingress/ProvAcct.hpp>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/read.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
+#include <boost/asio/write.hpp>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -77,6 +88,58 @@ namespace
 
         bool Retired{false};
     };
+
+    TEST(RecoveryPropertyTest, AuditRetainsPublishedGenerationUntilControlDelivery)
+    {
+        namespace Operations = Prism::Application::Startup::OperationsPhase;
+        auto State = std::make_shared<AppState>(AppState::Options{});
+        const auto Callback = Operations::MakeAuditCallback(State);
+        const auto Publisher = State->GenerationPublisher;
+        for (std::uint64_t Id = 1U; Id <= 2U; ++Id)
+        {
+            auto Candidate = std::make_shared<Prism::Testing::ProviderGeneration>(Prism::GenerationId{Id});
+            auto Token = Publisher->Prepare(Publisher->Current(), Candidate, {});
+            ASSERT_TRUE(Token.has_value());
+            ASSERT_TRUE(Publisher->Publish(*Token));
+            std::jthread Management(
+                [&Callback] { Callback({.Kind = Prism::Operations::AuthAuditKind::LoggedOut}); });
+            Management.join();
+        }
+        ASSERT_TRUE(Publisher->Clear());
+        EXPECT_TRUE(State->Events->Snapshot().empty());
+        State->Io.run();
+        const auto Events = State->Events->Snapshot();
+        ASSERT_EQ(Events.size(), 2U);
+        EXPECT_EQ(Events[0].Generation, Prism::GenerationId{1U});
+        EXPECT_EQ(Events[1].Generation, Prism::GenerationId{2U});
+        EXPECT_EQ(Events[0].Process, State->Process->Id());
+        EXPECT_EQ(Events[1].Kind, Prism::Statistics::EventKind::OperationCompleted);
+        State.reset();
+        Callback({.Kind = Prism::Operations::AuthAuditKind::LoggedOut});
+    }
+
+    TEST(RecoveryPropertyTest, RollbackDisarmsSignalsBeforeFinalizingRetainedState)
+    {
+        namespace Application = Prism::Application;
+        auto State = std::make_shared<AppState>(AppState::Options{});
+        ASSERT_TRUE(Application::OperationsStartup::ArmSignals(State));
+        ASSERT_TRUE(State->SignalsArmed.load(std::memory_order_acquire));
+        std::size_t Canceled = 0U;
+        State->Signals.async_wait(
+            [&Canceled](boost::system::error_code Error, int)
+            {
+                EXPECT_EQ(Error, Net::error::operation_aborted);
+                ++Canceled;
+            });
+        Application::Shutdown::RunStartupRollback(State);
+        EXPECT_TRUE(State->StopCompleted.load(std::memory_order_acquire));
+        EXPECT_TRUE(State->ResourcesFinalized.load(std::memory_order_acquire));
+        EXPECT_FALSE(State->SignalsArmed.load(std::memory_order_acquire));
+        EXPECT_EQ(Canceled, 1U);
+        Application::Shutdown::RunStartupRollback(State);
+        EXPECT_EQ(Canceled, 1U);
+        EXPECT_FALSE(State->ShutdownFailure.has_value());
+    }
 
     TEST(RecoveryPropertyTest, FailureOwnerDoesNotReenterCloseStoreDuringCollection)
     {
@@ -258,6 +321,149 @@ namespace
         const auto Offset = Size - 11U;
         std::copy(Address.begin(), Address.end(), Packet.data() + Offset);
         return Offset + Address.size();
+    }
+
+    /**
+     * @brief 保持传输对象存活，分别验证一次收包和到期返回后的句柄状态。
+     * @param Peer 由测试持有并在超时时关闭的回环套接字。
+     * @return 等待单次应答和过期路径结束，传输异常由测试读取。
+     */
+    [[nodiscard]] auto CheckDnsSocketRelease(Net::ip::udp::socket& Peer)
+        -> Net::awaitable<void>
+    {
+        namespace Dns = Prism::Network::Dns;
+        using Dns::Detail::TryExpiry;
+        const auto Deadline = TryExpiry::FromBudget(std::chrono::seconds{1});
+        const auto Endpoint = Peer.local_endpoint();
+        Dns::Server Server;
+        Dns::UdpLink Link(Peer.get_executor());
+        const auto ConnectError = co_await Link.Connect(Endpoint, Server, Deadline);
+        EXPECT_FALSE(ConnectError);
+        if (ConnectError)
+            co_return;
+        const std::array<std::uint8_t, 1> Payload{0x42U};
+        const auto SendError = co_await Link.Send(Payload, Deadline);
+        EXPECT_FALSE(SendError);
+        if (SendError)
+            co_return;
+        Net::ip::udp::endpoint Client;
+        std::array<std::uint8_t, 1> Buffer{};
+        co_await Peer.async_receive_from(Net::buffer(Buffer), Client, Net::use_awaitable);
+        co_await Peer.async_send_to(Net::buffer(Buffer), Client, Net::use_awaitable);
+        EXPECT_TRUE(Link.IsOpen());
+        const auto Reply = co_await Link.Receive(Deadline);
+        EXPECT_TRUE(Reply && Reply->size() == Payload.size() && Reply->front() == Payload.front());
+        EXPECT_FALSE(Link.IsOpen());
+
+        const auto ReconnectError = co_await Link.Connect(Endpoint, Server, Deadline);
+        EXPECT_FALSE(ReconnectError);
+        EXPECT_TRUE(Link.IsOpen());
+        const auto Expired = co_await Link.Receive(TryExpiry::FromBudget(std::chrono::milliseconds{0}));
+        EXPECT_TRUE(!Expired && Expired.error() == Prism::make_error_code(Prism::Error::Timeout));
+        EXPECT_FALSE(Link.IsOpen());
+    }
+
+    TEST(RecoveryPropertyTest, DnsSingleReceiveClosesSocketBeforeReturning)
+    {
+        Net::io_context Io;
+        Net::ip::udp::socket Peer(Io, {Net::ip::address_v4::loopback(), 0});
+        auto Done = Net::co_spawn(Io, CheckDnsSocketRelease(Peer), Net::use_future);
+        Io.run_for(std::chrono::seconds{2});
+        Peer.close();
+        Io.restart();
+        Io.run();
+        Done.get();
+    }
+
+    /**
+     * @brief 在回环上返回截断提示，验证后续 TCP 查询并通过 TCP 送回应答。
+     * @param Datagram 持有到测试结束的 UDP 服务端套接字。
+     * @param Listener 与 UDP 服务使用相同端口的 TCP 监听器。
+     * @return 等待 TCP 查询的响应写完，传输异常由测试读取。
+     */
+    [[nodiscard]] auto ServeDnsFallback(Net::ip::udp::socket& Datagram, Net::ip::tcp::acceptor& Listener)
+        -> Net::awaitable<void>
+    {
+        std::array<std::uint8_t, 512> Packet{};
+        Net::ip::udp::endpoint Client;
+        const auto Size = co_await Datagram.async_receive_from(Net::buffer(Packet), Client, Net::use_awaitable);
+        EXPECT_GE(Size, 23U);
+        if (Size < 23U)
+            co_return;
+        Packet[2] = 0x83U;
+        Packet[3] = 0x80U;
+        co_await Datagram.async_send_to(Net::buffer(Packet.data(), Size), Client, Net::use_awaitable);
+
+        auto Stream = co_await Listener.async_accept(Net::use_awaitable);
+        std::array<std::uint8_t, 2> Length{};
+        co_await Net::async_read(Stream, Net::buffer(Length), Net::use_awaitable);
+        const auto Count = static_cast<std::size_t>(Length[0]) * 256U + Length[1];
+        EXPECT_EQ(Count, Size);
+        if (Count != Size || Count > Packet.size() - 5U)
+            co_return;
+        co_await Net::async_read(Stream, Net::buffer(Packet.data(), Count), Net::use_awaitable);
+        const auto Bytes = ReplyWithOneAddress(Packet, Count);
+        Length[0] = static_cast<std::uint8_t>(Bytes >> 8U);
+        Length[1] = static_cast<std::uint8_t>(Bytes & 0xffU);
+        const std::array Buffers{Net::buffer(Length), Net::buffer(Packet.data(), Bytes)};
+        co_await Net::async_write(Stream, Buffers, Net::use_awaitable);
+    }
+
+    TEST(RecoveryPropertyTest, DnsTruncatedDatagramFallsBackToTcp)
+    {
+        namespace Dns = Prism::Network::Dns;
+        Net::io_context Io;
+        const auto Address = Net::ip::address_v4::loopback();
+        Net::ip::udp::socket Datagram(Io);
+        Net::ip::tcp::acceptor Listener(Io);
+        // 先按端口 0 申请，若 Windows Hyper-V 连续 100 端口排除段重叠则按大步长跳出排除段。
+        boost::system::error_code BindError;
+        const auto Seed = static_cast<std::uint16_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count() & 0x3FFFU);
+        for (std::size_t Try = 0U; Try < 64U; ++Try)
+        {
+            std::uint16_t Candidate = 0U;
+            if (Try >= 4U)
+            {
+                Candidate = static_cast<std::uint16_t>(
+                    20000U + ((static_cast<std::size_t>(Seed) + Try * 257U) % 40000U));
+            }
+            Listener.open(Net::ip::tcp::v4());
+            Listener.bind({Address, Candidate}, BindError);
+            if (!BindError)
+            {
+                Datagram.open(Net::ip::udp::v4());
+                Datagram.bind({Address, Listener.local_endpoint().port()}, BindError);
+            }
+            if (!BindError)
+                break;
+            ASSERT_TRUE(BindError == Net::error::address_in_use || BindError == Net::error::access_denied)
+                << BindError.value();
+            if (Datagram.is_open())
+                Datagram.close();
+            if (Listener.is_open())
+                Listener.close();
+        }
+        ASSERT_FALSE(BindError) << BindError.value();
+        Listener.listen();
+        Dns::Server Server;
+        Server.Address = "127.0.0.1";
+        Server.Port = Listener.local_endpoint().port();
+        Server.TimeoutMs = 1000U;
+        Dns::Upstream Upstream(Io.get_executor());
+        Upstream.SetServers({Server});
+        auto Served = Net::co_spawn(Io, ServeDnsFallback(Datagram, Listener), Net::use_future);
+        auto Result = Net::co_spawn(Io, Upstream.Resolve("fallback.invalid", Dns::QType::A), Net::use_future);
+        Io.run_for(std::chrono::seconds{2});
+        Datagram.close();
+        Listener.close();
+        Io.restart();
+        Io.run();
+        Served.get();
+        const auto Outcome = Result.get();
+        EXPECT_TRUE(Outcome.Error.Succeeded());
+        ASSERT_EQ(Outcome.Response.Ips.Size(), 1U);
+        EXPECT_EQ(Outcome.Response.Ips[0], Net::ip::make_address("192.0.2.1"));
     }
 
     TEST(RecoveryPropertyTest, ApplicationDnsCancelsSilentUpstreamAfterValidAnswer)

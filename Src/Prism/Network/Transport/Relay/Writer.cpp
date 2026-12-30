@@ -1,4 +1,7 @@
-/** @file Writer.cpp @brief 按序写入状态机与异步归还实现。 */
+/**
+ * @file Writer.cpp
+ * @brief 按序写入状态机与异步归还实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Detail/WriteState.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>

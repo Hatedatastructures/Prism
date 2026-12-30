@@ -1,4 +1,7 @@
-/** @file Cache.cpp @brief DNS 结果缓存与 LRU 实现。 */
+/**
+ * @file Cache.cpp
+ * @brief DNS 结果缓存与 LRU 实现。
+ */
 #include <Prism/Network/Dns/Cache.hpp>
 
 #include <algorithm>
@@ -83,12 +86,13 @@ namespace Prism::Network::Dns
     auto Cache::Put(const PutInput& Input)
         -> void
     {
-        auto Ttl = Input.Ttl;
+        constexpr auto AbsoluteMaxTtl = std::chrono::seconds{86400 * 7};
+        auto Ttl = (std::min)(Input.Ttl, AbsoluteMaxTtl);
         if (Options_.TtlMax > std::chrono::seconds{0})
         {
-            Ttl = std::min(Ttl, Options_.TtlMax);
+            Ttl = (std::min)(Ttl, Options_.TtlMax);
         }
-        Ttl = std::max(Ttl, Options_.TtlMin);
+        Ttl = (std::max)(Ttl, (std::min)(Options_.TtlMin, AbsoluteMaxTtl));
         if (!Input.Failed && Ttl <= std::chrono::seconds::zero())
         {
             return;

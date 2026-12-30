@@ -8,13 +8,16 @@
 #include <Prism/Infra/Crypto/PasswordHash.hpp>
 #include <Prism/Infra/Support/IngressGuard.hpp>
 
+#include <boost/asio/awaitable.hpp>
 #include <boost/asio/ip/address.hpp>
+#include <boost/asio/thread_pool.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -180,6 +183,15 @@ namespace Prism::Operations
             -> LoginOutcome;
 
         /**
+         * @brief 将 scrypt 密码校验卸载到独立单线程 KDF 池，避免阻塞管理事件循环。
+         * @param Password 按值接管的候选密码文本；校验结束后立即安全擦除。
+         * @param Peer 调用方源 IP 地址。
+         * @return 等待 KDF 校验结束后交付登录结果；已有 KDF 在途时立即返回 Busy。
+         */
+        [[nodiscard]] auto LoginAsync(std::string Password, const boost::asio::ip::address& Peer)
+            -> boost::asio::awaitable<LoginOutcome>;
+
+        /**
          * @brief 使用指定单调时钟时刻校验管理员密码并签发会话（便于确定性测试）。
          * @param Password 同步借用的候选密码文本。
          * @param Peer 调用方源 IP 地址。
@@ -316,6 +328,10 @@ namespace Prism::Operations
         TimePoint GlobalWindowStart_{};
         /** @brief 全局锁定截止时刻。 */
         TimePoint GlobalLockedUntil_{};
+        /** @brief 保护惰性初始化单线程 KDF 工作池的互斥锁。 */
+        std::mutex KdfPoolMutex_{};
+        /** @brief 执行异步 scrypt 校验的单线程池。 */
+        std::unique_ptr<boost::asio::thread_pool> KdfPool_{};
     };
 
 } // namespace Prism::Operations

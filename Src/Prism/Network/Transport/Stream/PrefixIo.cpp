@@ -1,4 +1,7 @@
-/** @file PrefixIo.cpp @brief 已建立连接的有序预读与数据面组合。 */
+/**
+ * @file PrefixIo.cpp
+ * @brief 已建立连接的有序预读与数据面组合。
+ */
 #include <Prism/Network/Transport/Stream/PrefixIo.hpp>
 
 #include <boost/asio/co_spawn.hpp>

@@ -1,4 +1,7 @@
-/** @file FlowDelta.cpp @brief 工作线程流量增量的收集与刷新实现。 */
+/**
+ * @file FlowDelta.cpp
+ * @brief 工作线程流量增量的收集与刷新实现。
+ */
 #include <Prism/Telemetry/Statistics/FlowDelta.hpp>
 
 #include <algorithm>

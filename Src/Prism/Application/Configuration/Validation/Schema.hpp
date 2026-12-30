@@ -9,12 +9,16 @@
 #include <Prism/Application/Configuration/Validation/Rule.hpp>
 #include <Prism/Application/Configuration/Validation/Secret.hpp>
 #include <Prism/Infra/Support/WorkCount.hpp>
+#include <Prism/Network/DomainName.hpp>
 
 #include <boost/asio/ip/address.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <variant>
 #include <vector>
@@ -461,6 +465,15 @@ namespace Prism::Application::Configuration::Validation
     }
 
     /**
+     * @brief 校验单个 DNS 上游条目语法、协议前缀、主机和可选端口。
+     * @param Entry 调用期间借用的上游服务器字符串。
+     * @param Path 调用期间借用的配置路径。
+     * @return 合法时返回空值，否则返回 InvalidValue 配置错误。
+     */
+    [[nodiscard]] auto ValidateDnsServerEntry(std::string_view Entry, const std::string& Path)
+        -> Result;
+
+    /**
      * @brief 校验 DNS 及与协议无关的公开设置。
      * @param Configuration 调用期间借用的完整配置。
      * @return 全部有效时成功，否则返回首个 DNS、日志、管理或超时错误。
@@ -470,10 +483,11 @@ namespace Prism::Application::Configuration::Validation
     {
         for (std::size_t Index = 0; Index < Configuration.Dns.Servers.size(); ++Index)
         {
-            if (Configuration.Dns.Servers[Index].empty())
+            const auto Path = "Dns.Servers[" + std::to_string(Index) + "]";
+            if (const auto ResultValue = ValidateDnsServerEntry(Configuration.Dns.Servers[Index], Path);
+                !ResultValue)
             {
-                return Failure(ConfigurationErrorCode::InvalidValue,
-                    "Dns.Servers[" + std::to_string(Index) + "]", "DNS server must not be empty");
+                return ResultValue;
             }
         }
         if (const auto ResultValue = PublishCheck::ValidateTimeout(Configuration.Dns.Timeout, "Dns.Timeout");

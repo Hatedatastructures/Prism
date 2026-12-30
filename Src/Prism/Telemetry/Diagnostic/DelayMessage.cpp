@@ -4,6 +4,8 @@
  */
 #include <Prism/Telemetry/Diagnostic/Context/LogMessage.hpp>
 
+#include <Prism/Infra/Crypto/Operation.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>

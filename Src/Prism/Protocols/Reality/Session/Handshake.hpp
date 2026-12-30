@@ -21,6 +21,8 @@
 #include <openssl/hmac.h>
 #include <openssl/x509.h>
 
+#include <openssl/crypto.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -428,15 +430,25 @@ namespace Prism::Reality::Detail
     {
         Bytes ClientFinishedRecord;
         std::optional<Prism::Fault::Failure> PendingTerminal;
-        do
+        constexpr std::size_t MaxChangeCipherSpecRecords{4U};
+        std::size_t ChangeCipherSpecCount = 0;
+        while (true)
         {
             const auto Read = co_await ReadRecordInto(Inbound, PendingTerminal, ClientFinishedRecord);
             if (Read.Failure.Failed())
             {
                 co_return Read.Failure;
             }
+            if (ClientFinishedRecord.empty() || ClientFinishedRecord[0] != 0x14)
+            {
+                break;
+            }
+            ++ChangeCipherSpecCount;
+            if (ChangeCipherSpecCount > MaxChangeCipherSpecRecords)
+            {
+                co_return Prism::Fault::Failure{Prism::Fault::Code::BadMessage};
+            }
         }
-        while (!ClientFinishedRecord.empty() && ClientFinishedRecord[0] == 0x14);
 
         auto [FinishedDecryptError, ClientFinished] =
             DecryptTlsRecord(Tls13RecordOpenInput{ClientFinishedRecord, Handshake.Keys.ClientHandshakeKey,
@@ -458,7 +470,8 @@ namespace Prism::Reality::Detail
             ClientFinished.Data.size() != 4 + ExpectedFinished->size() || ClientFinished.Data[0] != 0x14 ||
             ClientFinished.Data[1] != 0x00 || ClientFinished.Data[2] != 0x00 ||
             ClientFinished.Data[3] != 0x20 ||
-            !std::equal(ExpectedFinished->begin(), ExpectedFinished->end(), ClientFinished.Data.begin() + 4))
+            CRYPTO_memcmp(ExpectedFinished->data(), ClientFinished.Data.data() + 4,
+                ExpectedFinished->size()) != 0)
         {
             co_return Prism::Fault::Failure{Prism::Fault::Code::Unauth};
         }

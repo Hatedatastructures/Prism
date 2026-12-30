@@ -1,4 +1,7 @@
-/** @file Delivery.hpp @brief 控制命令在原执行域的交付状态。 */
+/**
+ * @file Delivery.hpp
+ * @brief 控制命令在原执行域的交付状态。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Detail/IoControl.hpp>

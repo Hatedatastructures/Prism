@@ -1,4 +1,7 @@
-/** @file Frame.hpp @brief AnyTLS 独立 SETTINGS/SYN/PSH/FIN wire 与精确读取。 */
+/**
+ * @file Frame.hpp
+ * @brief AnyTLS 独立 SETTINGS/SYN/PSH/FIN wire 与精确读取。
+ */
 #pragma once
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>

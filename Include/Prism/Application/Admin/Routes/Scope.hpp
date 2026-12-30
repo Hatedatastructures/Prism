@@ -1,4 +1,7 @@
-/** @file Scope.hpp @brief Streams/Tasks 完整父作用域 collection route。 */
+/**
+ * @file Scope.hpp
+ * @brief Streams/Tasks 完整父作用域 collection route。
+ */
 #pragma once
 
 #include <Prism/Application/Admin/Model/QueryPage.hpp>

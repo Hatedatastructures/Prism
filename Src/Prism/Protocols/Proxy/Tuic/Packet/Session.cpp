@@ -1,4 +1,7 @@
-/** @file Session.cpp @brief TUIC 持久 UDP association 会话生命周期与排空入口。 */
+/**
+ * @file Session.cpp
+ * @brief TUIC 持久 UDP association 会话生命周期与排空入口。
+ */
 #include <Prism/Protocols/Proxy/Tuic/Detail/PacketState.hpp>
 
 namespace Prism::Tuic
@@ -230,8 +233,11 @@ namespace Prism::Tuic
             if (Error)
             {
                 const auto Wake = Self->ObserveCancellationWakeFailure();
-                co_return std::unexpected(
-                    Wake.Failed() ? Wake : Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+                if (Wake.Failed())
+                {
+                    co_return std::unexpected(Wake);
+                }
+                co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
             }
         }
         std::exception_ptr Error;

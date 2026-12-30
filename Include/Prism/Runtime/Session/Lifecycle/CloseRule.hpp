@@ -1,4 +1,7 @@
-/** @file CloseRule.hpp @brief 安装预建会话关闭动作，调用线程不接管传输关闭权。 */
+/**
+ * @file CloseRule.hpp
+ * @brief 安装预建会话关闭动作，调用线程不接管传输关闭权。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Runtime/Network/ActiveTransport.hpp>

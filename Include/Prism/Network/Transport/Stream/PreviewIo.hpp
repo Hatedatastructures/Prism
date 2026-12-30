@@ -1,4 +1,7 @@
-/** @file PreviewIo.hpp @brief 持有预读前缀，并通过正式入口转发部分 I/O。 */
+/**
+ * @file PreviewIo.hpp
+ * @brief 持有预读前缀，并通过正式入口转发部分 I/O。
+ */
 #pragma once
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Network/Transport/Activity/Owner.hpp>

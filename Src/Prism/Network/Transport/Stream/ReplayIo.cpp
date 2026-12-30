@@ -1,4 +1,7 @@
-/** @file ReplayIo.cpp @brief 有界候选捕获、重放、提交与关闭权限实现。 */
+/**
+ * @file ReplayIo.cpp
+ * @brief 有界候选捕获、重放、提交与关闭权限实现。
+ */
 #include <Prism/Network/Transport/Detail/IoLease.hpp>
 #include <Prism/Network/Transport/Detail/PrefixRelayStream.hpp>
 #include <Prism/Network/Transport/Detail/Tls/Direct.hpp>

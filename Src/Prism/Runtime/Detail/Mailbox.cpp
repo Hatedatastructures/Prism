@@ -1,4 +1,7 @@
-/** @file Mailbox.cpp @brief 固定容量 MPSC mailbox 的顺序提交与回收。 */
+/**
+ * @file Mailbox.cpp
+ * @brief 固定容量 MPSC mailbox 的顺序提交与回收。
+ */
 #include <Prism/Runtime/Detail/Mailbox.hpp>
 
 #include <utility>

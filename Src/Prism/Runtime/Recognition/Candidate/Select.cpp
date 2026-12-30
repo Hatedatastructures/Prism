@@ -1,4 +1,7 @@
-/** @file Select.cpp @brief Profile 路由候选和 TLS 预读边界选择实现。 */
+/**
+ * @file Select.cpp
+ * @brief Profile 路由候选和 TLS 预读边界选择实现。
+ */
 #include <Prism/Runtime/Recognition/Candidate/Select.hpp>
 #include <Prism/Runtime/Recognition/Tls.hpp>
 

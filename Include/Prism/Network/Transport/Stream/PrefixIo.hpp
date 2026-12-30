@@ -1,4 +1,7 @@
-/** @file PrefixIo.hpp @brief 已建立连接的有序预读与数据面组合。 */
+/**
+ * @file PrefixIo.hpp
+ * @brief 已建立连接的有序预读与数据面组合。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
@@ -66,7 +69,11 @@ namespace Prism::Transport
             for (auto Index = SegmentIndex_; Index < Segments_.size(); ++Index)
             {
                 const auto& Segment = Segments_[Index];
-                const auto Offset = (Index == SegmentIndex_) ? PrefixOffset_ : std::size_t{0};
+                std::size_t Offset = 0U;
+                if (Index == SegmentIndex_)
+                {
+                    Offset = PrefixOffset_;
+                }
                 if (Offset < Segment.Bytes.size() || Segment.Terminal.Failed())
                     return nullptr;
             }

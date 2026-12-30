@@ -1,4 +1,7 @@
-/** @file Binding.cpp @brief VLESS account credential 与 provider binding 实现。 */
+/**
+ * @file Binding.cpp
+ * @brief VLESS account credential 与 provider binding 实现。
+ */
 #include <Prism/Infra/Text/Hex.hpp>
 #include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
 #include <Prism/Protocols/Proxy/Vless/Binding.hpp>

@@ -1,4 +1,7 @@
-/** @file StreamCatalog.cpp @brief 多路复用子流值目录及精确退休实现。 */
+/**
+ * @file StreamCatalog.cpp
+ * @brief 多路复用子流值目录及精确退休实现。
+ */
 #include <Prism/Contracts/Plane/StreamCatalog.hpp>
 
 #include <algorithm>

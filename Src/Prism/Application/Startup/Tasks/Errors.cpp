@@ -1,4 +1,7 @@
-/** @file Errors.cpp @brief 启动错误值与异常描述实现。 */
+/**
+ * @file Errors.cpp
+ * @brief 启动错误值与异常描述实现。
+ */
 
 #include <Prism/Application/Startup/Tasks/Errors.hpp>
 

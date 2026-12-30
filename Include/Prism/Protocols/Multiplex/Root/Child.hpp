@@ -1,4 +1,7 @@
-/** @file Child.hpp @brief Mux root 子流生命周期操作的窄接口。 */
+/**
+ * @file Child.hpp
+ * @brief Mux root 子流生命周期操作的窄接口。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

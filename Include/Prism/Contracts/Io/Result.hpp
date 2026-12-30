@@ -1,4 +1,7 @@
-/** @file Result.hpp @brief 流与包 I/O 传输字节及独立失败结果。 */
+/**
+ * @file Result.hpp
+ * @brief 流与包 I/O 传输字节及独立失败结果。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

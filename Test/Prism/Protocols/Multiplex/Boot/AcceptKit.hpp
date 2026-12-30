@@ -1,4 +1,7 @@
-/** @file AcceptKit.hpp @brief Mux root 测试输入和真实父任务 owner。 */
+/**
+ * @file AcceptKit.hpp
+ * @brief Mux root 测试输入和真实父任务 owner。
+ */
 #pragma once
 
 #include <Prism/Contracts/Plane/StreamFactory.hpp>

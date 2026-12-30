@@ -14,7 +14,10 @@
 namespace Prism::Recognition
 {
 
-    /** @enum ProfileError @brief Profile 编译失败原因。 */
+    /**
+     * @enum ProfileError
+     * @brief Profile 编译失败原因。
+     */
     enum class ProfileError : std::uint8_t
     {
         /** @brief 识别模式不受支持，或空候选表重复发布失败。 */
@@ -120,7 +123,10 @@ namespace Prism::Recognition
         }
     };
 
-    /** @struct ProfileSpec @brief Profile 编译输入。 */
+    /**
+     * @struct ProfileSpec
+     * @brief Profile 编译输入。
+     */
     struct ProfileSpec
     {
         /** @brief 要编译的识别模式。 */

@@ -1,4 +1,7 @@
-/** @file GateSession.cpp @brief SS2022 UDP 会话收发、空闲与排空。 */
+/**
+ * @file GateSession.cpp
+ * @brief SS2022 UDP 会话收发、空闲与排空。
+ */
 #include "Detail/GateSession.hpp"
 #include <optional>
 
@@ -481,15 +484,12 @@ namespace Prism::Shadowsocks2022
             return;
         }
         Peer->Reading[Index] = true;
-        ++Readers_;
         const auto State = shared_from_this();
         try
         {
             auto Finished = [State, Peer, Index](std::exception_ptr Failure)
             {
                 Peer->Reading[Index] = false;
-                if (--State->Readers_ == 0)
-                    State->Scratch_.reset();
                 if (Failure)
                     State->StopSession(Peer);
                 if (IsStopping(*State, *Peer))
@@ -501,8 +501,6 @@ namespace Prism::Shadowsocks2022
         catch (...)
         {
             Peer->Reading[Index] = false;
-            if (--Readers_ == 0)
-                Scratch_.reset();
             StopSession(Peer);
         }
     }
@@ -514,9 +512,12 @@ namespace Prism::Shadowsocks2022
         const auto Settings = State->Value.load();
         const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
             Settings->Input.Generation->Id(), Peer->Lease.AccountId());
+        constexpr auto BufferSize = Prism::Contract::DatagramAssoc::ReceiveBufferBytes;
+        auto ReceiveBuffer = std::make_unique_for_overwrite<std::uint8_t[]>(BufferSize);
+        const std::span<std::uint8_t> ReceiveSpan{ReceiveBuffer.get(), BufferSize};
         while (!IsStopping(*State, *Peer))
         {
-            auto Reply = co_await Peer->Link->ReceivePacket(Family, State->ReceiveScratch());
+            auto Reply = co_await Peer->Link->ReceivePacket(Family, ReceiveSpan);
             if (IsStopping(*State, *Peer))
             {
                 break;
@@ -687,17 +688,6 @@ namespace Prism::Shadowsocks2022
             return;
         }
         RequestPreparedRelease();
-    }
-
-    auto GateState::ReceiveScratch()
-        -> std::span<std::uint8_t>
-    {
-        constexpr auto Size = Prism::Contract::DatagramAssoc::ReceiveBufferBytes;
-        if (!Scratch_)
-        {
-            Scratch_ = std::make_unique_for_overwrite<std::uint8_t[]>(Size);
-        }
-        return {Scratch_.get(), Size};
     }
 
     auto GateState::ArmExpiry(const Clock::time_point Due)

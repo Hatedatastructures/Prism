@@ -1,4 +1,7 @@
-/** @file Stream.cpp @brief H2Mux 子流状态与 I/O 实现。 */
+/**
+ * @file Stream.cpp
+ * @brief H2Mux 子流状态与 I/O 实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Multiplex/H2Mux/Stream.hpp>
@@ -354,12 +357,28 @@ namespace Prism::Mux::H2Mux
     {
         if (Closed_ || RemoteClosed_ || Data.empty())
             return false;
-        constexpr std::size_t ChunkLimit = 16U * 1024U;
+        constexpr std::size_t ChunkLimit = 64U * 1024U;
+        constexpr std::size_t InitialChunkReserve = 16U * 1024U;
         std::size_t Offset = 0;
         while (Offset < Data.size())
         {
-            if (Rx_.empty() || Rx_.back().size() == ChunkLimit)
-                Rx_.emplace_back();
+            if (Rx_.empty() || Rx_.back().size() >= ChunkLimit)
+            {
+                if (!SpareRxPool_.empty())
+                {
+                    auto Recycled = std::move(SpareRxPool_.back());
+                    SpareRxPool_.pop_back();
+                    Recycled.clear();
+                    Rx_.push_back(std::move(Recycled));
+                }
+                else
+                {
+                    Rx_.emplace_back();
+                    const auto Initial =
+                        (std::min)(ChunkLimit, (std::max)(InitialChunkReserve, Data.size() - Offset));
+                    Rx_.back().reserve(Initial);
+                }
+            }
             auto& Chunk = Rx_.back();
             const auto Count = (std::min)(ChunkLimit - Chunk.size(), Data.size() - Offset);
             const auto Part = Data.subspan(Offset, Count);
@@ -389,6 +408,7 @@ namespace Prism::Mux::H2Mux
             Bytes += Chunk.size();
         Bytes -= RxOffset_;
         Rx_.clear();
+        std::vector<std::vector<std::byte>>{}.swap(SpareRxPool_);
         RxOffset_ = 0;
         ConsumeReceived(Bytes);
     }
@@ -659,17 +679,11 @@ namespace Prism::Mux::H2Mux
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto Http2Stream::TryReadPartialSync(const std::span<std::byte> Buffer) noexcept
-        -> std::optional<Prism::IoResult>
+    auto Http2Stream::DrainRxInto(const std::span<std::byte> Buffer) noexcept
+        -> std::size_t
     {
-        if (Buffer.empty())
-        {
-            return Prism::IoResult{};
-        }
-        if (!Prism::Executor::RunningInThisThread(Executor_) || Rx_.empty())
-        {
-            return std::nullopt;
-        }
+        constexpr std::size_t MaxRetainedChunkBytes = 64U * 1024U;
+        constexpr std::size_t MaxSpareChunks = 4U;
         std::size_t Count = 0;
         while (!Rx_.empty() && Count < Buffer.size())
         {
@@ -682,10 +696,37 @@ namespace Prism::Mux::H2Mux
             RxOffset_ += Part;
             if (RxOffset_ == Front.size())
             {
+                if (SpareRxPool_.size() < MaxSpareChunks && Front.capacity() != 0U &&
+                    Front.capacity() <= MaxRetainedChunkBytes)
+                {
+                    Front.clear();
+                    try
+                    {
+                        SpareRxPool_.push_back(std::move(Front));
+                    }
+                    catch (...)
+                    {
+                    }
+                }
                 Rx_.pop_front();
                 RxOffset_ = 0;
             }
         }
+        return Count;
+    }
+
+    auto Http2Stream::TryReadPartialSync(const std::span<std::byte> Buffer) noexcept
+        -> std::optional<Prism::IoResult>
+    {
+        if (Buffer.empty())
+        {
+            return Prism::IoResult{};
+        }
+        if (!Prism::Executor::RunningInThisThread(Executor_) || Rx_.empty())
+        {
+            return std::nullopt;
+        }
+        const auto Count = DrainRxInto(Buffer);
         ConsumeReceived(Count);
         if (Rx_.empty())
         {
@@ -706,22 +747,7 @@ namespace Prism::Mux::H2Mux
         {
             if (!Rx_.empty())
             {
-                std::size_t Count = 0;
-                while (!Rx_.empty() && Count < Buffer.size())
-                {
-                    auto& Front = Rx_.front();
-                    const auto Remaining = Front.size() - RxOffset_;
-                    const auto Part = (std::min)(Buffer.size() - Count, Remaining);
-                    std::copy_n(Front.begin() + static_cast<std::ptrdiff_t>(RxOffset_), Part,
-                        Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
-                    Count += Part;
-                    RxOffset_ += Part;
-                    if (RxOffset_ == Front.size())
-                    {
-                        Rx_.pop_front();
-                        RxOffset_ = 0;
-                    }
-                }
+                const auto Count = DrainRxInto(Buffer);
                 ConsumeReceived(Count);
                 if (Rx_.empty())
                     TryQueueRetirement();
@@ -789,7 +815,12 @@ namespace Prism::Mux::H2Mux
         std::size_t Offset = 0;
         while (Offset < Buffer.size())
         {
-            auto Count = (std::min)(std::size_t{16U * 1024U}, Buffer.size() - Offset);
+            auto Count = (std::min)(std::size_t{64U * 1024U}, Buffer.size() - Offset);
+            if (const auto Available = State_->Session->WritableBytes(StreamId_);
+                Available != 0U && Available < Count)
+            {
+                Count = Available;
+            }
             auto Submitted = State_->Session->SubmitData(StreamId_, Buffer.subspan(Offset, Count), false);
             while (Submitted == Prism::Http2::SubmitDataStatus::Blocked)
             {

@@ -227,27 +227,48 @@ namespace Prism::Xhttp::Detail
         }
     }
 
+    /**
+     * @brief 尝试在预算内同步读取 XHTTP 数据面，避免就绪路径协程分配。
+     * @param Plane 借用的数据面指针；为空时返回 IoError。
+     * @param Buffer 借用的读取缓冲。
+     * @param[in,out] SyncReads 连续同步读取计数。
+     * @return 同步取得结果或数据面缺失时返回值，否则返回空。
+     */
+    [[nodiscard]] auto TryReadServerPlaneSync(Prism::Transport::ByteStream* Plane,
+        std::span<std::byte> Buffer, std::size_t& SyncReads) noexcept
+        -> std::optional<Prism::IoResult>
+    {
+        if (!Plane)
+            return Prism::IoResult{0U, {Prism::Fault::Code::IoError}};
+        if (SyncReads < 4U)
+        {
+            if (const auto Sync = Plane->TryReadSomeSync(Buffer))
+            {
+                ++SyncReads;
+                return Sync;
+            }
+        }
+        SyncReads = 0U;
+        return std::nullopt;
+    }
+
     [[nodiscard]] auto DriveServerSession(const std::shared_ptr<ServerState>& State,
         std::span<std::byte> Buffer, ServerDriverOutcome& Outcome)
         -> Net::awaitable<void>
     {
         bool CleanEof = false;
+        std::size_t SyncReads = 0U;
         while (true)
         {
-            Prism::IoResult Part;
             Prism::Transport::ByteStream* Plane = nullptr;
             if (State->Wire)
-            {
                 Plane = State->Wire->Plane();
-            }
-            if (Plane)
-            {
-                Part = co_await Plane->ReadSome(Buffer);
-            }
+            auto SyncPart = TryReadServerPlaneSync(Plane, Buffer, SyncReads);
+            Prism::IoResult Part;
+            if (SyncPart)
+                Part = *SyncPart;
             else
-            {
-                Part.Failure = {Prism::Fault::Code::IoError};
-            }
+                Part = co_await Plane->ReadSome(Buffer);
             const auto Read = Part.Bytes;
             if (Read != 0U && Part.Failure.Code == Prism::Fault::Code::Eof)
                 State->Transport->PreserveAcceptedDataForOutputFailure();
@@ -317,7 +338,7 @@ namespace Prism::Xhttp::Detail
             }
             if (State->Session->PendingOutputBytes() != 0)
             {
-                const auto Written = co_await State->Wire->FlushControl();
+                const auto Written = State->Wire->PostControl();
                 if (!Written)
                 {
                     Outcome.Failed = true;
@@ -353,7 +374,7 @@ namespace Prism::Xhttp::Detail
     auto RunServerDriver(std::shared_ptr<ServerState> State)
         -> Net::awaitable<void>
     {
-        std::array<std::byte, 16384> Buffer{};
+        std::vector<std::byte> Buffer(65536U);
         ServerDriverOutcome Outcome;
         co_await DriveServerSession(State, Buffer, Outcome);
         if (State->Transport->DrainTerminalPending())

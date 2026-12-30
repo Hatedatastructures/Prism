@@ -1,4 +1,7 @@
-/** @file TransportDomain.cpp @brief 载体执行域证据校验实现。 */
+/**
+ * @file TransportDomain.cpp
+ * @brief 载体执行域证据校验实现。
+ */
 #include <Prism/Runtime/Network/TransportDomain.hpp>
 
 #include <utility>

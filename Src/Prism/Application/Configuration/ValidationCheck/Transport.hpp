@@ -179,6 +179,16 @@ namespace Prism::Application::Configuration::Validation
         {
             return ResultValue;
         }
+        if (!TypedOptions.StrictMode)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, Context.OptionsPath + ".StrictMode",
+                "ShadowTls StrictMode must be true");
+        }
+        if (TypedOptions.HandshakeTimeoutMs != 5000U)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, Context.OptionsPath + ".HandshakeTimeoutMs",
+                "ShadowTls HandshakeTimeoutMs must be 5000");
+        }
         return PublishCheck::ValidateTimeout(TypedOptions.HandshakeTimeoutMs,
             Context.OptionsPath + ".HandshakeTimeoutMs");
     }
@@ -243,6 +253,11 @@ namespace Prism::Application::Configuration::Validation
         {
             return Failure(ConfigurationErrorCode::InvalidValue, Context.OptionsPath + ".RestlsScript",
                 "RestlsScript does not match the supported rule syntax");
+        }
+        if (TypedOptions.HandshakeTimeoutMs != 5000U)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, Context.OptionsPath + ".HandshakeTimeoutMs",
+                "Restls HandshakeTimeoutMs must be 5000");
         }
         return PublishCheck::ValidateTimeout(TypedOptions.HandshakeTimeoutMs,
             Context.OptionsPath + ".HandshakeTimeoutMs");

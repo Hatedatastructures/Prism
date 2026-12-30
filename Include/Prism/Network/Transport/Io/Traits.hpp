@@ -1,4 +1,7 @@
-/** @file Traits.hpp @brief 载体共享句柄及调用接口约束。 */
+/**
+ * @file Traits.hpp
+ * @brief 载体共享句柄及调用接口约束。
+ */
 #pragma once
 
 #include <Prism/Network/Transport/IoTransport.hpp>

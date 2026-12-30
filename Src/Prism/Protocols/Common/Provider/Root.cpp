@@ -1,4 +1,7 @@
-/** @file Root.cpp @brief Provider mux root slot 状态实现。 */
+/**
+ * @file Root.cpp
+ * @brief Provider mux root slot 状态实现。
+ */
 
 #include <Prism/Protocols/Common/Provider/Root.hpp>
 

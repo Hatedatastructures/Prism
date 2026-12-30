@@ -1,4 +1,7 @@
-/** @file PacketSession.hpp @brief Vmess 协议拥有的包帧与 UDP 交换。 */
+/**
+ * @file PacketSession.hpp
+ * @brief Vmess 协议拥有的包帧与 UDP 交换。
+ */
 #pragma once
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Target.hpp>

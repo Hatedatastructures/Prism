@@ -94,6 +94,10 @@ namespace Prism::Mux
                 CloseTransport(HeaderRead.Failure);
                 co_return;
             }
+            if (Payload.capacity() == 0U)
+            {
+                Payload = Pools_.AcquireRx();
+            }
             Payload.clear();
             constexpr std::size_t ChunkBytes = 64U * 1024U;
             Prism::IoResult PayloadRead{};

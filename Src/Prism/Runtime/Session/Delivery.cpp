@@ -1,4 +1,7 @@
-/** @file Delivery.cpp @brief Session 执行器投递屏障实现。 */
+/**
+ * @file Delivery.cpp
+ * @brief Session 执行器投递屏障实现。
+ */
 #include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Session/Delivery.hpp>
 

@@ -1,4 +1,7 @@
-/** @file RequestParser.cpp @brief Operations HTTP/1.1 请求头增量解析实现。 */
+/**
+ * @file RequestParser.cpp
+ * @brief Operations HTTP/1.1 请求头增量解析实现。
+ */
 #include <Prism/Application/Admin/Http/Limits.hpp>
 #include <Prism/Application/Admin/Http/Request.hpp>
 #include <Prism/Application/Admin/Routes/RequestParser.hpp>

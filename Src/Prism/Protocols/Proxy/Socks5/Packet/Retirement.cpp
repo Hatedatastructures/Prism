@@ -1,4 +1,7 @@
-/** @file Retirement.cpp @brief SOCKS5 UDP 关联的首因与原生失败记录。 */
+/**
+ * @file Retirement.cpp
+ * @brief SOCKS5 UDP 关联的首因与原生失败记录。
+ */
 #include <Prism/Protocols/Proxy/Socks5/Packet/Retirement.hpp>
 
 #include <boost/system/system_error.hpp>

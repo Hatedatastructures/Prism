@@ -1,4 +1,7 @@
-/** @file PacketState.hpp @brief TUIC UDP 会话共享状态与内部辅助定义。 */
+/**
+ * @file PacketState.hpp
+ * @brief TUIC UDP 会话共享状态与内部辅助定义。
+ */
 #pragma once
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>

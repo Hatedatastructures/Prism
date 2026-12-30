@@ -1,4 +1,7 @@
-/** @file RootSession.cpp @brief VLESS XUDP 根会话读帧循环与入口接收实现。 */
+/**
+ * @file RootSession.cpp
+ * @brief VLESS XUDP 根会话读帧循环与入口接收实现。
+ */
 #include <Prism/Protocols/Proxy/Vless/Packet/Xudp.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/Assoc.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/FrameRead.hpp>

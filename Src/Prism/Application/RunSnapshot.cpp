@@ -1,4 +1,7 @@
-/** @file RunSnapshot.cpp @brief 代次服务冻结与真实退休实现。 */
+/**
+ * @file RunSnapshot.cpp
+ * @brief 代次服务冻结与真实退休实现。
+ */
 
 #include <Prism/Application/RunSnapshot.hpp>
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>

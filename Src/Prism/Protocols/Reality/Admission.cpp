@@ -3,14 +3,18 @@
  * @brief Reality 传输 准备与准入实现。
  */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Infra/Crypto/ReplayFilter.hpp>
 #include <Prism/Protocols/Reality.hpp>
 #include <Prism/Protocols/Reality/Crypto/Record.hpp>
 #include <Prism/Protocols/Reality/Crypto/SessionId.hpp>
 #include <Prism/Protocols/Reality/Session/Handshake.hpp>
 #include <Prism/Protocols/Reality/Session/TlsStream.hpp>
 
+#include <chrono>
+#include <cstdint>
 #include <exception>
 #include <memory>
+#include <span>
 #include <utility>
 
 namespace Prism::Reality
@@ -48,6 +52,12 @@ namespace Prism::Reality
             {
                 EVP_AEAD_CTX_cleanup(&WriteAead_);
             }
+        }
+        [[nodiscard]] auto ServerSessionReplayFilter() noexcept
+            -> Prism::Crypto::ReplayFilter&
+        {
+            static Prism::Crypto::ReplayFilter Filter;
+            return Filter;
         }
     } // namespace Detail
 
@@ -93,6 +103,22 @@ namespace Prism::Reality
                 co_return std::unexpected(co_await Admission.Retire(Authenticated.error()));
             }
             ClientMaterial = *Authenticated;
+        }
+        const auto NowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+                                    .count();
+        std::int64_t ReplayWindowSeconds{240};
+        if (Request.Config.MaxTimeDiffSeconds > 0U)
+        {
+            ReplayWindowSeconds = static_cast<std::int64_t>(Request.Config.MaxTimeDiffSeconds) * 2;
+        }
+        const auto ReplayToken =
+            std::span<const std::uint8_t, SessionIdAuthLen>(ClientMaterial.SessionId).last<16>();
+        if (!Detail::ServerSessionReplayFilter().CheckAndInsert(
+                ReplayToken, NowSeconds, ReplayWindowSeconds))
+        {
+            co_return std::unexpected(
+                co_await Admission.Retire(Prism::Fault::Failure{Prism::Fault::Code::Unauth}));
         }
         auto Handshake = Detail::BuildServerHandshake(Request, ClientMaterial);
         if (!Handshake)

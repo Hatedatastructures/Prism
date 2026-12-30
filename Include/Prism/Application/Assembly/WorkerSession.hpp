@@ -1,4 +1,7 @@
-/** @file WorkerSession.hpp @brief 每个 worker 的 generation-owned 会话服务准备接口。 */
+/**
+ * @file WorkerSession.hpp
+ * @brief 每个 worker 的 generation-owned 会话服务准备接口。
+ */
 #pragma once
 
 #include <Prism/Infra/Fault/Failure.hpp>

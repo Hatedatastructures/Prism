@@ -1,4 +1,7 @@
-/** @file Writer.cpp @brief VLESS XUDP 串行回包写入与任务域失败状态实现。 */
+/**
+ * @file Writer.cpp
+ * @brief VLESS XUDP 串行回包写入与任务域失败状态实现。
+ */
 #include <Prism/Protocols/Proxy/Vless/Packet/Xudp.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/Assoc.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/FrameRead.hpp>

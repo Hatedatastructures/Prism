@@ -1,4 +1,7 @@
-/** @file Reliable.cpp @brief TCP socket ownership、deadline I/O 与 half-close 实现。 */
+/**
+ * @file Reliable.cpp
+ * @brief TCP socket ownership、deadline I/O 与 half-close 实现。
+ */
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -456,6 +459,25 @@ namespace Prism::Transport
             if (Lease_->IsRevoked() || !Owner_->Socket_ || !Owner_->Socket_->is_open())
                 return {};
             return Owner_->AcquireDirectOperation();
+        }
+
+        /**
+         * @brief 在已固定的双向租约上零分配登记叶直通操作计数。
+         * @return 双向租约有效且叶未封止时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto TryBeginDuplexOperation() noexcept
+            -> bool override
+        {
+            if (!IsDuplexValid() || !IsRelayWorker(Owner_->Executor()))
+                return false;
+            return Owner_->TryBeginDirectOperation();
+        }
+
+        /** @brief 归还一次叶直通操作计数，必要时推进延迟关闭。 */
+        auto EndDuplexOperation() noexcept
+            -> void override
+        {
+            Owner_->ReleaseDirectOperation();
         }
 
     private:

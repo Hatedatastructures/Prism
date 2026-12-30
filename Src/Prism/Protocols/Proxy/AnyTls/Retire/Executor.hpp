@@ -1,4 +1,7 @@
-/** @file Executor.hpp @brief AnyTLS 传输链退休的原 executor 与 Activity 层选择。 */
+/**
+ * @file Executor.hpp
+ * @brief AnyTLS 传输链退休的原 executor 与 Activity 层选择。
+ */
 #pragma once
 
 #include <Prism/Contracts/Transport/MuxSession.hpp>

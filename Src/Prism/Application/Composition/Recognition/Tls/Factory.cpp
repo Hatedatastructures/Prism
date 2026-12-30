@@ -1,4 +1,7 @@
-/** @file Factory.cpp @brief TLS 传输 Recognition binding 构造实现。 */
+/**
+ * @file Factory.cpp
+ * @brief TLS 传输 Recognition binding 构造实现。
+ */
 
 #include <Prism/Application/Composition/Recognition/Detail/TlsProbe.hpp>
 #include <Prism/Application/Composition/Recognition/Transport/TlsAdmission.hpp>

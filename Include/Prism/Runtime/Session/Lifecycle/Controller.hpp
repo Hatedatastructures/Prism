@@ -1,4 +1,7 @@
-/** @file Controller.hpp @brief 会话固定父身份、预建关闭交付与真实任务排空。 */
+/**
+ * @file Controller.hpp
+ * @brief 会话固定父身份、预建关闭交付与真实任务排空。
+ */
 #pragma once
 #include <Prism/Contracts/Plane/StreamCatalog.hpp>
 #include <Prism/Infra/Executor/PrepareAction.hpp>

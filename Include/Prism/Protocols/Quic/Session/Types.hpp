@@ -1,4 +1,7 @@
-/** @file Types.hpp @brief 原生 QUIC 解析、包写入和循环推进结果。 */
+/**
+ * @file Types.hpp
+ * @brief 原生 QUIC 解析、包写入和循环推进结果。
+ */
 #pragma once
 
 #include <boost/asio/ip/udp.hpp>
@@ -172,5 +175,7 @@ namespace Prism::Quic::Detail
         static constexpr std::size_t MaxPendingWriteWaiters{256U};
         /** @brief 包回执等待操作允许登记的最大等待者数。 */
         static constexpr std::size_t MaxPendingReceiptWaiters{256U};
+        /** @brief 未被本地接受的对端流队列单向容量上限。 */
+        static constexpr std::size_t MaxPendingIncomingStreams{256U};
     };
 } // namespace Prism::Quic::Detail

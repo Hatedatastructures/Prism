@@ -1,4 +1,7 @@
-/** @file StartTransaction.hpp @brief 启动期间资源的唯一回滚合同。 */
+/**
+ * @file StartTransaction.hpp
+ * @brief 启动期间资源的唯一回滚合同。
+ */
 #pragma once
 
 #include <Prism/Application/App.hpp>

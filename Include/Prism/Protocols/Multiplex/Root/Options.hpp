@@ -1,4 +1,7 @@
-/** @file Options.hpp @brief Mux root 的正式 wire、service 与代次选项。 */
+/**
+ * @file Options.hpp
+ * @brief Mux root 的正式 wire、service 与代次选项。
+ */
 #pragma once
 #include <Prism/Account/Auth/Lease.hpp>
 #include <Prism/Contracts/Services/Stream.hpp>

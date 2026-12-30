@@ -1,4 +1,7 @@
-/** @file FatalState.cpp @brief 原 execution_context 的异常源实现。 */
+/**
+ * @file FatalState.cpp
+ * @brief 原 execution_context 的异常源实现。
+ */
 #include <Prism/Infra/Executor/FatalState.hpp>
 
 #include <boost/asio/execution_context.hpp>

@@ -5,6 +5,7 @@
 
 #include <Prism/Application/Storage/Store/DirectoryLock.hpp>
 #include <Prism/Application/Storage/StoreRun.hpp>
+#include <Prism/Application/Storage/UseLedger.hpp>
 
 #include <system_error>
 #include <utility>
@@ -13,8 +14,8 @@
 namespace Prism::Application::Storage
 {
     StoreRun::StoreRun(StorageOptions Options)
-        : Options_(std::move(Options)), Domain_(std::make_shared<Resource::Storage::Executor>()),
-          Lock_(std::make_unique<Detail::DirLock>())
+        : Options_(std::move(Options)), Lock_(std::make_unique<Detail::DirLock>()),
+          Domain_(std::make_shared<Resource::Storage::Executor>())
     {
     }
 
@@ -59,6 +60,35 @@ namespace Prism::Application::Storage
         Domain_->Join();
     }
 
+    auto StoreRun::ForceStopAndJoin() noexcept
+        -> void
+    {
+        if (Domain_)
+        {
+            Domain_->ForceStopAndJoin();
+        }
+        History_.Close();
+        Ledger_.Close();
+        if (Lock_)
+        {
+            Lock_->Close();
+        }
+    }
+
+    auto StoreRun::Maintain(const std::int64_t BeforeCycleEnd, const std::size_t Limit)
+        -> boost::asio::awaitable<std::expected<std::uint64_t, Fault::Failure>>
+    {
+        const auto Owner = shared_from_this();
+        co_return co_await Domain_->Execute(
+            [Owner, BeforeCycleEnd, Limit]() -> std::expected<std::uint64_t, Fault::Failure>
+            {
+                const auto Pruned = UseLedger(Owner->Ledger_).PruneClosedReservations(BeforeCycleEnd, Limit);
+                Owner->Ledger_.Execute("PRAGMA wal_checkpoint(PASSIVE)");
+                Owner->History_.Execute("PRAGMA wal_checkpoint(PASSIVE)");
+                return Pruned;
+            });
+    }
+
     auto StoreRun::RandomKey(Prism::Storage::Database& Database)
         -> std::string
     {
@@ -78,8 +108,9 @@ namespace Prism::Application::Storage
         History_.Open(Options_.Directory / "history.sqlite3");
         CheckVersion(Ledger_);
         CheckVersion(History_);
-        Ledger_.Execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
-        History_.Execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL");
+        Ledger_.Execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA journal_size_limit=16777216");
+        History_.Execute(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=16777216");
         InitializeLedger();
         InitializeHistory();
         auto Query = Ledger_.Prepare("SELECT value FROM storage_meta WHERE key='instance_key'");

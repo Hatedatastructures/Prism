@@ -1,4 +1,7 @@
-/** @file Request.hpp @brief 载体读、写和半关闭请求的内部值类型。 */
+/**
+ * @file Request.hpp
+ * @brief 载体读、写和半关闭请求的内部值类型。
+ */
 #pragma once
 
 #include <cstddef>

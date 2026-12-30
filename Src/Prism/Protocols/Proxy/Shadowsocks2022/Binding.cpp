@@ -1,4 +1,7 @@
-/** @file Binding.cpp @brief SS2022 provider、凭据绑定及最终关闭 owner 实现。 */
+/**
+ * @file Binding.cpp
+ * @brief SS2022 provider、凭据绑定及最终关闭 owner 实现。
+ */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Protocols/Common/Provider/CredentialPin.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Binding.hpp>
