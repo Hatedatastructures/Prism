@@ -63,8 +63,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
-      CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
       CCACHE_COMPRESS: '1'
       CCACHE_COMPRESSLEVEL: '1'
@@ -73,6 +71,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Configure ccache environment
+        shell: pwsh
+        run: |
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CCACHE_DIR=$(Join-Path $env:RUNNER_TEMP 'ccache')" -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" -Encoding utf8
 
       - name: Setup MSYS2 UCRT64
         id: msys2
@@ -211,8 +215,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
-      CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
       CCACHE_COMPRESS: '1'
       CCACHE_COMPRESSLEVEL: '1'
@@ -221,6 +223,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Configure ccache environment
+        run: |
+          echo "CCACHE_DIR=${RUNNER_TEMP}/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}" >> "$GITHUB_ENV"
 
       - name: Install Dependencies
         run: |
@@ -323,8 +330,6 @@ jobs:
     timeout-minutes: 120
     env:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
-      CCACHE_DIR: ${{ runner.temp }}/ccache
-      CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
       CCACHE_COMPRESS: '1'
       CCACHE_COMPRESSLEVEL: '1'
@@ -333,6 +338,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Configure ccache environment
+        run: |
+          echo "CCACHE_DIR=${RUNNER_TEMP}/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}" >> "$GITHUB_ENV"
 
       - name: Install Dependencies
         run: |
