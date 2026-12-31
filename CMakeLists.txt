@@ -401,7 +401,8 @@ if(PRISM_ENABLE_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 if(PRISM_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
+    # 使用 -g1 保留完整文件与行号栈信息，同时显著降低 Debug+ASan 的内存、磁盘与链接开销。
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g1)
     add_link_options(-fsanitize=address)
 endif()
 

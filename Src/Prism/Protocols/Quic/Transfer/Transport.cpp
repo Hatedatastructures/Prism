@@ -110,6 +110,15 @@ namespace Prism::Quic::Detail
                 Error == Net::error::host_unreachable || Error == Net::error::network_unreachable;
         }
 
+        /** @brief 仅在允许批内延后冲刷时采样共享时间戳，避免未握手阶段时间戳倒退。 */
+        [[nodiscard]] auto BurstSampleTime(const bool DeferFlush) noexcept
+            -> ngtcp2_tstamp
+        {
+            if (!DeferFlush)
+                return 0;
+            return Now();
+        }
+
         /** @brief 为原生 UDP 套接字配置非阻塞、大内核缓冲并屏蔽 Windows ICMP 重置。 */
         auto ConfigureNativeUdpSocket(Udp::socket& Socket) noexcept
             -> void
@@ -409,7 +418,7 @@ namespace Prism::Quic::Detail
         ngtcp2_pkt_info PacketInfo{};
         const auto ConnectionFlowCredit = ngtcp2_conn_get_max_data_left2(Conn_);
         auto SampleTime = Options.Timestamp;
-        if (SampleTime == 0)
+        if (SampleTime == 0 || InitializedServer || !Options.DeferFlush || !HandshakeSignaled_)
             SampleTime = Now();
         Paths_.Reading = true;
         const auto Result = ngtcp2_conn_read_pkt(Conn_, Path, &PacketInfo,
@@ -560,7 +569,7 @@ namespace Prism::Quic::Detail
                     break;
                 }
                 const bool BurstDefer = HandshakeSignaled_;
-                const auto BurstTime = Now();
+                const auto BurstTime = BurstSampleTime(BurstDefer);
                 std::size_t DecodedPackets = 0U;
                 bool Fatal = false;
                 auto Current = First;
@@ -618,7 +627,7 @@ namespace Prism::Quic::Detail
                 break;
             }
             const bool BurstDefer = HandshakeSignaled_ && Socket_->non_blocking();
-            const auto BurstTime = Now();
+            const auto BurstTime = BurstSampleTime(BurstDefer);
             if (DecodeAndRead(From, std::span<const std::byte>(Buffer.data(), Length),
                     DecodeReadOptions{BurstDefer, BurstTime}) == DecodeResult::Fatal)
             {

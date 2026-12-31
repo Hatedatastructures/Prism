@@ -283,7 +283,7 @@ namespace Prism::Quic::Detail
         /** @brief Linux UDP_GRO 控制消息缓冲。 */
         std::array<std::uint8_t, CMSG_SPACE(sizeof(std::uint16_t))> Control{};
 
-        [[nodiscard]] static auto ExtractLinuxSegmentSize(const msghdr& Msg,
+        [[nodiscard]] static auto ExtractLinuxSegmentSize(msghdr& Msg,
             const std::size_t TotalBytes) noexcept -> std::size_t
         {
             for (auto* Header = CMSG_FIRSTHDR(&Msg); Header != nullptr; Header = CMSG_NXTHDR(&Msg, Header))

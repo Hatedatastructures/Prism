@@ -351,10 +351,13 @@ namespace Prism::Quic::Detail
                 EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketReceived,
                     static_cast<std::int64_t>(Packet.Payload.size()));
                 const bool DeferFlush = HandshakeSignaled_;
-                if (BurstTime == 0)
+                if (DeferFlush && BurstTime == 0)
                     BurstTime = Now();
+                ngtcp2_tstamp PacketTime = 0;
+                if (DeferFlush)
+                    PacketTime = BurstTime;
                 const auto Result =
-                    DecodeAndRead(Packet.Peer, Packet.Payload, DecodeReadOptions{DeferFlush, BurstTime});
+                    DecodeAndRead(Packet.Peer, Packet.Payload, DecodeReadOptions{DeferFlush, PacketTime});
                 if (Result == DecodeResult::Fatal)
                 {
                     SignalHandshake(false);

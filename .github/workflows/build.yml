@@ -62,6 +62,14 @@ jobs:
     needs: gate
     runs-on: windows-latest
     timeout-minutes: 120
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_COMPRESS: '1'
+      CCACHE_COMPRESSLEVEL: '1'
+      CCACHE_MAXSIZE: '1.5G'
+      CCACHE_SLOPPINESS: 'pch_defines,time_macros,include_file_mtime,include_file_ctime'
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -74,7 +82,8 @@ jobs:
           update: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ccache
             mingw-w64-ucrt-x86_64-nasm
 
       - name: Setup CMake
@@ -84,9 +93,29 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build/_deps
-          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/Deps/*.cmake') }}
+          key: ${{ runner.os }}-ninja-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/Deps/*.cmake') }}
           restore-keys: |
-            ${{ runner.os }}-cmake-deps-
+            ${{ runner.os }}-ninja-cmake-deps-
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ runner.os }}-ccache-release-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-release-
+
+      - name: Configure Defender exclusions
+        shell: pwsh
+        run: |
+          try {
+            $CcachePath = [System.IO.Path]::GetFullPath($env:CCACHE_DIR)
+            $BuildPath = [System.IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE 'build'))
+            Add-MpPreference -ExclusionPath $BuildPath, $CcachePath -ErrorAction Stop
+            Write-Host "Added Windows Defender exclusions: $BuildPath, $CcachePath"
+          } catch {
+            Write-Host "Skipped Windows Defender exclusions: $($_.Exception.Message)"
+          }
 
       - name: G7 Header Registration Check
         run: node Scripts/Architecture/HeaderOwnership.mjs
@@ -99,17 +128,39 @@ jobs:
           $UcrtBin = Join-Path $env:PRISM_MSYS2_ROOT 'ucrt64/bin'
           $env:Path = "$UcrtBin;$env:Path"
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $UcrtBin -Encoding utf8
+          $TotalMemMB = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
+          $BudgetMB = [int][Math]::Floor($TotalMemMB * 0.8)
+          $CpuCount = [Environment]::ProcessorCount
+          $CompileJobs = [Math]::Max(1, [Math]::Min($CpuCount, [int][Math]::Floor($BudgetMB / 2400)))
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PRISM_COMPILE_JOBS=$CompileJobs" -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PRISM_MEM_BUDGET_MB=$BudgetMB" -Encoding utf8
+          Write-Host "Host RAM: ${TotalMemMB} MiB | 80% budget: ${BudgetMB} MiB | CPUs: $CpuCount | compile=$CompileJobs link=1"
           $ConfigureArgs = @(
-            '-S', '.', '-B', 'build', '-G', 'MinGW Makefiles',
+            '-S', '.', '-B', 'build', '-G', 'Ninja',
             '-DCMAKE_BUILD_TYPE=Release', '-DPRISM_ENABLE_BENCHMARK=OFF',
             "-DCMAKE_C_COMPILER=$(Join-Path $UcrtBin 'gcc.exe')",
             "-DCMAKE_CXX_COMPILER=$(Join-Path $UcrtBin 'g++.exe')",
-            "-DCMAKE_MAKE_PROGRAM=$(Join-Path $UcrtBin 'mingw32-make.exe')"
+            "-DCMAKE_MAKE_PROGRAM=$(Join-Path $UcrtBin 'ninja.exe')",
+            "-DCMAKE_C_COMPILER_LAUNCHER=$(Join-Path $UcrtBin 'ccache.exe')",
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=$(Join-Path $UcrtBin 'ccache.exe')",
+            "-DCMAKE_JOB_POOLS=compile=$CompileJobs;link=1",
+            '-DCMAKE_JOB_POOL_COMPILE=compile',
+            '-DCMAKE_JOB_POOL_LINK=link'
           )
           & cmake @ConfigureArgs
 
       - name: Build
-        run: cmake --build build --config Release --parallel 4
+        shell: pwsh
+        run: |
+          ccache --zero-stats
+          & cmake --build build --config Release --parallel $env:PRISM_COMPILE_JOBS
+          $buildExit = $LASTEXITCODE
+          ccache --show-stats
+          $Os = Get-CimInstance Win32_OperatingSystem
+          $FreeMB = [int]($Os.FreePhysicalMemory / 1KB)
+          $TotalMB = [int]($Os.TotalVisibleMemorySize / 1KB)
+          Write-Host "Post-build RAM used: $($TotalMB - $FreeMB)/${TotalMB} MiB (budget: $env:PRISM_MEM_BUDGET_MB MiB)"
+          exit $buildExit
 
       - name: Run Tests
         shell: pwsh
@@ -159,6 +210,14 @@ jobs:
     needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_COMPRESS: '1'
+      CCACHE_COMPRESSLEVEL: '1'
+      CCACHE_MAXSIZE: '1.5G'
+      CCACHE_SLOPPINESS: 'pch_defines,time_macros,include_file_mtime,include_file_ctime'
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -166,24 +225,60 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake g++-14 nasm
+          sudo apt-get install -y build-essential cmake g++-14 nasm ninja-build ccache lld
 
       - name: Cache CMake dependencies
         uses: actions/cache@v5
         with:
           path: build/_deps
-          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/Deps/*.cmake') }}
+          key: ${{ runner.os }}-ninja-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/Deps/*.cmake') }}
           restore-keys: |
-            ${{ runner.os }}-cmake-deps-
+            ${{ runner.os }}-ninja-cmake-deps-
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ runner.os }}-ccache-release-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-release-
 
       - name: G7 Header Registration Check
         run: node Scripts/Architecture/HeaderOwnership.mjs
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 -DPRISM_ENABLE_BENCHMARK=OFF
+        run: |
+          TOTAL_MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          BUDGET_MB=$((TOTAL_MEM_MB * 80 / 100))
+          CPU_COUNT=$(nproc)
+          BY_MEM=$((BUDGET_MB / 2400))
+          COMPILE_JOBS=$((BY_MEM < CPU_COUNT ? BY_MEM : CPU_COUNT))
+          if [ "$COMPILE_JOBS" -lt 1 ]; then COMPILE_JOBS=1; fi
+          echo "PRISM_COMPILE_JOBS=${COMPILE_JOBS}" >> "$GITHUB_ENV"
+          echo "PRISM_MEM_BUDGET_MB=${BUDGET_MB}" >> "$GITHUB_ENV"
+          echo "Host RAM: ${TOTAL_MEM_MB} MiB | 80% budget: ${BUDGET_MB} MiB | CPUs: ${CPU_COUNT} | compile=${COMPILE_JOBS} link=1"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DPRISM_ENABLE_BENCHMARK=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
+            -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld \
+            "-DCMAKE_JOB_POOLS=compile=${COMPILE_JOBS};link=1" \
+            -DCMAKE_JOB_POOL_COMPILE=compile \
+            -DCMAKE_JOB_POOL_LINK=link
 
       - name: Build
-        run: cmake --build build --config Release --parallel 4
+        run: |
+          set +e
+          ccache --zero-stats
+          cmake --build build --config Release --parallel "$PRISM_COMPILE_JOBS"
+          build_exit=$?
+          ccache --show-stats
+          free -m
+          exit "$build_exit"
 
       - name: Run Tests
         run: |
@@ -228,6 +323,13 @@ jobs:
     timeout-minutes: 120
     env:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_COMPRESS: '1'
+      CCACHE_COMPRESSLEVEL: '1'
+      CCACHE_MAXSIZE: '1.5G'
+      CCACHE_SLOPPINESS: 'pch_defines,time_macros,include_file_mtime,include_file_ctime'
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -235,18 +337,63 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake g++-14 nasm
+          sudo apt-get install -y build-essential cmake g++-14 nasm ninja-build ccache lld
+
+      - name: Cache CMake dependencies
+        uses: actions/cache@v5
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-ninja-asan-cmake-deps-${{ hashFiles('CMakeLists.txt', 'Scripts/Deps/*.cmake') }}
+          restore-keys: |
+            ${{ runner.os }}-ninja-asan-cmake-deps-
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ runner.os }}-ccache-asan-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-asan-
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++-14 -DPRISM_ENABLE_ASAN=ON -DPRISM_ENABLE_BENCHMARK=OFF
+        run: |
+          TOTAL_MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          BUDGET_MB=$((TOTAL_MEM_MB * 80 / 100))
+          CPU_COUNT=$(nproc)
+          BY_MEM=$((BUDGET_MB / 3300))
+          COMPILE_JOBS=$((BY_MEM < CPU_COUNT ? BY_MEM : CPU_COUNT))
+          if [ "$COMPILE_JOBS" -lt 1 ]; then COMPILE_JOBS=1; fi
+          echo "PRISM_COMPILE_JOBS=${COMPILE_JOBS}" >> "$GITHUB_ENV"
+          echo "PRISM_MEM_BUDGET_MB=${BUDGET_MB}" >> "$GITHUB_ENV"
+          echo "Host RAM: ${TOTAL_MEM_MB} MiB | 80% budget: ${BUDGET_MB} MiB | CPUs: ${CPU_COUNT} | compile=${COMPILE_JOBS} link=1"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DPRISM_ENABLE_ASAN=ON \
+            -DPRISM_ENABLE_BENCHMARK=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
+            -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld \
+            "-DCMAKE_JOB_POOLS=compile=${COMPILE_JOBS};link=1" \
+            -DCMAKE_JOB_POOL_COMPILE=compile \
+            -DCMAKE_JOB_POOL_LINK=link
 
       - name: Build Property Tests
-        run: >-
-          cmake --build build --parallel 4 --target
-          CryptoPropertyTest ProtocolCodecPropertyTest TransportPropertyTest
-          LifecyclePropertyTest RecoveryPropertyTest ConcurrencyPropertyTest
-          RecognitionPropertyTest CompositePropertyTest SecurityPropertyTest
-          PublicNetPropertyTest QuicNetPropertyTest AuditPropertyTest GovernPropertyTest
+        run: |
+          set +e
+          ccache --zero-stats
+          cmake --build build --parallel "$PRISM_COMPILE_JOBS" --target \
+            CryptoPropertyTest ProtocolCodecPropertyTest TransportPropertyTest \
+            LifecyclePropertyTest RecoveryPropertyTest ConcurrencyPropertyTest \
+            RecognitionPropertyTest CompositePropertyTest SecurityPropertyTest \
+            PublicNetPropertyTest QuicNetPropertyTest AuditPropertyTest \
+            AuditCorePropertyTest AuditProtoPropertyTest GovernPropertyTest
+          build_exit=$?
+          ccache --show-stats
+          free -m
+          exit "$build_exit"
 
       - name: Run Tests
         run: >-

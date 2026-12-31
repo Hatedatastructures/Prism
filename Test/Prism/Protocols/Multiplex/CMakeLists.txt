@@ -34,6 +34,10 @@ if(PRISM_ENABLE_BENCHMARK)
         PrismFoundation PrismAccount PrismIoContracts PrismIngressContract PrismLifecycle
         PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
         PrismProtocolHttp2 PrismProtocolMux PrismProtocolTrojan PrismRuntime PrismTestSupport)
+    AddPrismPerfTest(../../../Performance/Protocol/Mux/Multi/SingFirst.cpp SingMuxFirstResponsePerf 60 RUN_SERIAL)
+    target_link_libraries(SingMuxFirstResponsePerf PRIVATE
+        PrismAccount PrismFoundation PrismLifecycle PrismRuntime PrismTransport
+        PrismProtocolTrojan PrismProtocolMux PrismTestSupport)
     list(APPEND _mux_root_fixture_targets MuxPerf MuxRealRootMatrix MuxEgressTopologyPerf)
 endif()
 
@@ -58,8 +62,3 @@ foreach(_case IN LISTS _mux_root_fixture_targets)
         Session/TopoEgress.hpp
         Topo/TopoModes.hpp)
 endforeach()
-
-AddPrismPerfTest(../../../Performance/Protocol/Mux/Multi/SingFirst.cpp SingMuxFirstResponsePerf 60 RUN_SERIAL)
-target_link_libraries(SingMuxFirstResponsePerf PRIVATE
-    PrismAccount PrismFoundation PrismLifecycle PrismRuntime PrismTransport
-    PrismProtocolTrojan PrismProtocolMux PrismTestSupport)
